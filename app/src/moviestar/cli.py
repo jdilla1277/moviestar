@@ -19645,6 +19645,18 @@ def _overlay_result(
     }
 
 
+def _caption_timing_metadata(cues: list[dict], *, derived: bool) -> dict:
+    """Caption inspection distinguishes text derivation from scene ownership."""
+    attached = sum("scene" in cue for cue in cues)
+    fixed = len(cues) - attached
+    return {
+        "follows_timeline_edits": derived or (attached > 0 and fixed == 0),
+        **({"timing_model": "mixed" if fixed else "scene-local",
+            "scene_attached_cues_count": attached, "fixed_cues_count": fixed}
+           if attached else {}),
+    }
+
+
 def _status_overlays_block(
     overlays: list[dict],
     recipe_tracks: set[str] | None = None,
@@ -19727,11 +19739,11 @@ def _status_overlays_block(
             derived = track in (recipe_tracks or set())
             summary_extra = {
                 "caption_model": "derived" if derived else "materialized",
-                "follows_timeline_edits": derived,
+                **_caption_timing_metadata(track_overlays, derived=derived),
             }
             # #412: staleness is queryable from status, not just the
             # motion-set warning. Derived tracks are never stale.
-            if derived:
+            if summary_extra["follows_timeline_edits"]:
                 summary_extra["stale"] = False
             elif frozen_stale is not None and track in frozen_stale:
                 summary_extra["stale"] = frozen_stale[track]
@@ -19744,7 +19756,8 @@ def _status_overlays_block(
                 "coverage": coverage,
                 "timing_spaces": sorted(
                     {
-                        (overlay.get("timing") or {}).get("space", "result")
+                        ("scene" if "scene" in overlay else
+                         (overlay.get("timing") or {}).get("space", "result"))
                         for overlay in track_overlays
                     }
                 ),
@@ -20490,12 +20503,12 @@ def _caption_placement_preview(
 @project_workspace_option
 @click.option("--track", default="captions", help="Caption track to dump.")
 def captions_dump(track: str) -> None:
-    """Show a caption track's derived cues with provenance.
+    """Show current caption placement and authored provenance.
 
     \b
     Each cue names:
-      - its result-time range on the current timeline;
-      - the scene that owns it;
+      - its current result-time range, or why it is inactive;
+      - its scene owner and authored local range when attached;
       - the source words it was derived from;
       - which placement rule fired.
 
@@ -20540,6 +20553,22 @@ def captions_dump(track: str) -> None:
         if derived
         else None
     )
+    attached_count = sum("scene" in cue for cue in cues)
+    fixed_count = len(cues) - attached_count
+    resolved_by_id = {}
+    clipped_by_id = {}
+    owner_names = {}
+    if attached_count:
+        try:
+            timeline = resolve_project(project, spec)
+            state = resolve_overlays(timeline, cues)
+        except (ResolvedProjectError, SpecValidationError) as exc:
+            _error_exit(command, str(exc))
+        resolved_by_id = {cue["id"]: cue for cue in state.records}
+        clipped_by_id = {cue["id"]: cue for cue in state.clipped}
+        owner_names = {span.scene_id: span.scene_name for span in timeline.spans}
+        if not fixed_count:
+            stale_block = {"stale": False}
     cue_views = []
     for cue in cues:
         from_s = parse_timecode(cue["from"]) if isinstance(
@@ -20548,30 +20577,66 @@ def captions_dump(track: str) -> None:
         to_s = parse_timecode(cue["to"]) if isinstance(
             cue["to"], str
         ) else float(cue["to"])
-        cue_views.append(
-            {
-                "id": cue["id"],
-                "text": cue["text"],
-                "result_range": {
-                    "from": format_timecode(from_s),
-                    "to": format_timecode(to_s),
-                },
-                "scene": _caption_scene_at(
-                    project, spec, (from_s + to_s) / 2
+        view = {
+            "id": cue["id"],
+            "text": cue["text"],
+            "result_range": {
+                "from": format_timecode(from_s),
+                "to": format_timecode(to_s),
+            },
+            "scene": (owner_names.get(cue["scene"]) if "scene" in cue else
+                      _caption_scene_at(project, spec, (from_s + to_s) / 2)),
+            "source": cue.get("source"),
+            "tokens_count": len(cue.get("tokens", [])),
+            "placement": {
+                "position": (cue.get("position") or {}).get(
+                    "preset", "custom"
                 ),
-                "source": cue.get("source"),
-                "tokens_count": len(cue.get("tokens", [])),
-                "placement": {
-                    "position": (cue.get("position") or {}).get(
-                        "preset", "custom"
-                    ),
-                    "rule": (
-                        placement((from_s + to_s) / 2)[1]
-                        if placement is not None
-                        else "frozen"
-                    ),
-                },
-            }
+                "rule": (
+                    placement((from_s + to_s) / 2)[1]
+                    if placement is not None
+                    else "frozen"
+                ),
+            },
+        }
+        if "scene" in cue:
+            resolved = resolved_by_id.get(cue["id"])
+            clipped = clipped_by_id.get(cue["id"])
+            view.update(
+                scene_id=cue["scene"],
+                local_range={"from": format_timecode(from_s), "to": format_timecode(to_s)},
+                follows_timeline_edits=True,
+                visibility=("clipped" if clipped else "visible") if resolved else "inactive",
+                result_range=({"from": format_timecode(parse_timecode(resolved["from"])),
+                               "to": format_timecode(parse_timecode(resolved["to"]))} if resolved else None),
+            )
+            if resolved is None:
+                view["inactive_reason"] = "outside_scene" if clipped else "scene_removed"
+            view["placement"]["rule"] = "scene-attached"
+        elif attached_count:
+            view["follows_timeline_edits"] = False
+        cue_views.append(view)
+    if derived:
+        hint = (
+            "Cues re-derive from the current timeline on every render. "
+            "Fix text with 'moviestar captions rules add', boundaries with "
+            "'moviestar captions break' or 'join', and unwanted spans with "
+            "'moviestar captions suppress'."
+        )
+    elif attached_count:
+        hint = (
+            "Scene-attached cues follow their owner and clip at its end; "
+            "removed or outside-scene cues are inactive. Text and local "
+            "timestamps stay authored. Edit via 'moviestar overlays dump' "
+            "-> 'moviestar overlays set'."
+        )
+        if fixed_count:
+            hint += " This mixed track also contains fixed-time cues that require manual review after edits."
+    else:
+        hint = (
+            "This track is frozen: cues are plain overlays that do not follow "
+            "timeline edits. Edit via 'moviestar overlays dump' -> 'moviestar "
+            "overlays set', or re-run 'moviestar captions generate' for a derived track."
         )
     click.echo(
         json.dumps(
@@ -20582,7 +20647,7 @@ def captions_dump(track: str) -> None:
                 "caption_model": (
                     "derived" if derived else "materialized"
                 ),
-                "follows_timeline_edits": derived,
+                **_caption_timing_metadata(cues, derived=derived),
                 **stale_block,
                 "cues_count": len(cue_views),
                 "cues": cue_views,
@@ -20602,17 +20667,7 @@ def captions_dump(track: str) -> None:
                     if recipe is not None
                     else {}
                 ),
-                "hint": (
-                    "Cues re-derive from the current timeline on every "
-                    "render. Fix text with 'moviestar captions rules add', "
-                    "boundaries with 'moviestar captions break' or 'join', "
-                    "and unwanted spans with 'moviestar captions suppress'."
-                    if derived
-                    else "This track is frozen: cues are plain overlays "
-                    "that do not follow timeline edits. Edit via 'moviestar "
-                    "overlays dump' -> 'moviestar overlays set', or re-run "
-                    "'moviestar captions generate' for a derived track."
-                ),
+                "hint": hint,
             },
             indent=2,
         )

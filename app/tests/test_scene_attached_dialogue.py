@@ -243,3 +243,98 @@ def test_scene_shortening_keeps_authored_fades_and_loop_intent(caption_project):
     assert result['tracks'][0]['placed_range']['duration']['seconds']==.25
     assert result['tracks'][0]['fade_in']==result['tracks'][0]['fade_out']==2
     assert persisted_audio_mix(result)==audio
+
+
+@pytest.mark.parametrize('change,expected,visibility',[
+    ('import',(2.25,3.0),'visible'),('reorder',(.25,1.0),'visible'),
+    ('rename',(2.25,3.0),'visible'),('clip',(2.25,2.5),'clipped'),('outside',None,'inactive'),('remove',None,'inactive')])
+def test_caption_dump_resolves_owned_cues_and_keeps_editable_local_time(
+        caption_project,tmp_path,monkeypatch,change,expected,visibility):
+    from click.testing import CliRunner
+    from moviestar.cli import cli
+    from moviestar.project import save_project
+    from moviestar.spec import load_spec,save_spec
+    spec,project=caption_project
+    spec['overlays']=[]
+    (tmp_path/'moviestar').mkdir()
+    save_project(project,cwd=tmp_path);save_spec(spec,cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path=tmp_path/'attached.srt';path.write_text('1\n00:00:00,250 --> 00:00:01,000\nAttached cue.\n')
+    runner=CliRunner()
+    def command(*args):
+        result=runner.invoke(cli,list(args));assert result.exit_code==0,result.stdout
+        return json.loads(result.stdout)
+    command('captions','import',str(path),'--scene','second')
+    current=load_spec(tmp_path)
+    if change=='reorder':current['composition'].reverse()
+    elif change=='rename':current['composition'][1]['name']='Renamed speaker'
+    elif change=='clip':current['composition'][1]['slots'][0]['source_to']='0:00:00.500'
+    elif change=='outside':current['composition'][1]['slots'][0]['source_to']='0:00:00.100'
+    elif change=='remove':current['composition'].pop()
+    document={'canvas':'640x360','scenes':[
+        {'id':scene['id'],'name':scene['name'],'layout':'single',
+         'slots':[{'slot':slot['slot'],'source':slot['source'],
+                   'from':slot['source_from'],'to':slot['source_to']} for slot in scene['slots']]}
+        for scene in current['composition']]}
+    (tmp_path/'scenes.json').write_text(json.dumps(document))
+    if change!='import':command('scenes','set','scenes.json')
+    before=(tmp_path/'moviestar/spec.json').read_bytes()
+    dumped=command('captions','dump');cue=dumped['cues'][0]
+    assert cue['scene_id']=='second'
+    assert cue['scene']==(None if change=='remove' else 'Renamed speaker' if change=='rename' else 'second')
+    assert cue['local_range']['from']['seconds']==.25
+    assert cue['local_range']['to']['seconds']==1
+    assert cue['visibility']==visibility
+    assert cue['follows_timeline_edits'] is True
+    if expected:
+        assert (cue['result_range']['from']['seconds'],cue['result_range']['to']['seconds'])==expected
+    else:
+        assert cue['result_range'] is None
+        assert cue['inactive_reason']==('scene_removed' if change=='remove' else 'outside_scene')
+    assert dumped['follows_timeline_edits'] is True and dumped['stale'] is False
+    assert dumped['timing_model']=='scene-local'
+    assert 'do not follow timeline edits' not in dumped['hint']
+    assert (tmp_path/'moviestar/spec.json').read_bytes()==before
+    command('overlays','dump','--out','editable.json')
+    editable=json.loads((tmp_path/'editable.json').read_text())['overlays'][0]
+    assert editable['scene']=='second' and editable['from']=='0:00:00.250' and editable['to']=='0:00:01.000'
+
+
+def test_caption_dump_distinguishes_mixed_fixed_and_owned_cues(caption_project,tmp_path,monkeypatch):
+    from click.testing import CliRunner
+    from moviestar.cli import cli
+    from moviestar.project import save_project
+    from moviestar.spec import save_spec
+    spec,project=caption_project
+    owned=dict(spec['overlays'][0],id='owned',scene='second')
+    fixed=dict(spec['overlays'][0],id='fixed')
+    spec['overlays']=[owned,fixed]
+    (tmp_path/'moviestar').mkdir();save_project(project,cwd=tmp_path);save_spec(spec,cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result=CliRunner().invoke(cli,['captions','dump']);assert result.exit_code==0,result.stdout
+    data=json.loads(result.stdout);by_id={cue['id']:cue for cue in data['cues']}
+    assert data['timing_model']=='mixed' and data['follows_timeline_edits'] is False
+    assert data['scene_attached_cues_count']==data['fixed_cues_count']==1
+    assert by_id['owned']['scene_id']=='second' and by_id['owned']['follows_timeline_edits'] is True
+    assert by_id['owned']['result_range']['from']['seconds']==2.25
+    assert by_id['fixed']['scene']=='first' and by_id['fixed']['follows_timeline_edits'] is False
+    assert by_id['fixed']['result_range']['from']['seconds']==.25
+    assert 'mixed track' in data['hint']
+
+
+def test_status_reports_attached_and_mixed_caption_timing(composed_interview,tmp_path):
+    root=tmp_path/'status';shutil.copytree(composed_interview,root)
+    (root/'owned.srt').write_text('1\n00:00:00,250 --> 00:00:01,000\nAttached cue.\n')
+    _command(root,'captions','import','owned.srt','--scene','reply')
+    track=next(t for t in _command(root,'status')['overlays']['track_summaries'] if t['track']=='captions')
+    assert track['follows_timeline_edits'] is True and track['timing_model']=='scene-local'
+    assert track['timing_spaces']==['scene']
+    assert track['coverage']['from']['seconds']==3.25
+    _command(root,'overlays','dump','--out','cues.json')
+    document=json.loads((root/'cues.json').read_text())
+    fixed=dict(document['overlays'][0],id='fixed');fixed.pop('scene')
+    document['overlays'].append(fixed)
+    (root/'cues.json').write_text(json.dumps(document));_command(root,'overlays','set','cues.json')
+    track=next(t for t in _command(root,'status')['overlays']['track_summaries'] if t['track']=='captions')
+    assert track['follows_timeline_edits'] is False and track['timing_model']=='mixed'
+    assert track['timing_spaces']==['result','scene']

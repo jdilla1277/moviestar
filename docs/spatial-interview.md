@@ -213,6 +213,12 @@ Attached fades keep their authored lengths and are truncated with the scene,
 not rescaled. Clipped captions retain their literal text; attachment does not
 rewrite words.
 
+Use `captions dump` to inspect current global `result_range` values alongside
+attached cue `scene_id` and authored `local_range`. Inactive cues have a null
+result range and an `inactive_reason`. Mixed tracks distinguish fixed and
+attached cues; `status` uses the same following/timing-space metadata. The
+editable `overlays dump` keeps attached cue and token timestamps local.
+
 Scene edits report `audio_scene_attachments` with placement, clipping and
 inactivity. Caption clipping/detachment uses the existing overlay reports.
 Fixed audio receives `result_clock_changed_audio_review_required` when the
