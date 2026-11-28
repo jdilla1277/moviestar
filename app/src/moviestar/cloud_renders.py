@@ -57,6 +57,36 @@ def valid_artifact(value,project,artifact=None,revision=None):
             and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=(67108864 if value['kind']=='final' else 16777216))
 
 
+def _same_origin(left,right):
+    return (left.scheme,left.netloc)==(right.scheme,right.netloc)
+
+
+def _storage_target(url,connected):
+    local=(connected.scheme=='http' and connected.hostname in ('localhost','127.0.0.1','::1') and _same_origin(url,connected))
+    return (local or url.scheme=='https' and url.hostname and url.hostname.endswith('.r2.cloudflarestorage.com') and url.port in (None,443)) and not (url.username or url.password or url.fragment)
+
+
+def _first_party_download(url,connected):
+    return (_same_origin(url,connected) and (url.scheme=='https' or url.scheme=='http' and url.hostname in ('localhost','127.0.0.1','::1'))
+            and re.fullmatch(r'/api/downloads/render/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}',url.path)
+            and not (url.username or url.password or url.fragment or url.query))
+
+
+def _open_download(raw,connected):
+    # Only our exact same-origin handoff may redirect, once, to private storage.
+    # Neither hop receives an account credential, cookie or authorization header.
+    opener=build_opener(_NoRedirectHandler())
+    try:
+        return opener.open(Request(raw),timeout=60)
+    except HTTPError as error:
+        location=error.headers.get('Location')
+        allowed=error.code==307 and _first_party_download(urlsplit(raw),connected)
+        error.close()
+        if not allowed or not location or not _storage_target(urlsplit(location),connected):
+            raise ValueError('Invalid download redirect')
+        return opener.open(Request(location),timeout=60)
+
+
 def download(body,project,artifact,out,service_url):
     grant=body.get('download')
     if (not valid_artifact(body,project,artifact) or body.get('content_type')!='video/mp4'
@@ -67,13 +97,10 @@ def download(body,project,artifact,out,service_url):
     try:
         url=urlsplit(grant['url'])
         expires=datetime.fromisoformat(grant['expires_at'].replace('Z','+00:00'))
-        if expires.utcoffset() is None or not 0<(expires-datetime.now(timezone.utc)).total_seconds()<=120:
+        if expires.utcoffset() is None or not 0<(expires-datetime.now(timezone.utc)).total_seconds()<=604800:
             raise ValueError('Expired or invalid grant')
         connected=urlsplit(service_url)
-        same_local=(connected.scheme=='http' and connected.hostname in ('localhost','127.0.0.1','::1')
-                    and url.scheme=='http' and url.netloc==connected.netloc)
-        if (not (same_local or url.scheme=='https' and url.hostname and url.hostname.endswith('.r2.cloudflarestorage.com'))
-                or url.username or url.password or url.fragment):
+        if not (_first_party_download(url,connected) or _storage_target(url,connected)):
             raise ValueError('Invalid private storage URL')
         target=out.expanduser().absolute()
         if os.path.lexists(target) or not target.parent.is_dir():
@@ -83,7 +110,7 @@ def download(body,project,artifact,out,service_url):
             fd,name=tempfile.mkstemp(prefix='.preview-',suffix='.part',dir=target.parent);temporary=Path(name)
             sha=hashlib.sha256();size=0
             # Storage gets only its grant; no Moviestar account credential.
-            with os.fdopen(fd,'wb') as output, build_opener(_NoRedirectHandler()).open(Request(grant['url']),timeout=60) as response:
+            with os.fdopen(fd,'wb') as output, _open_download(grant['url'],connected) as response:
                 if response.status!=200 or response.headers.get_content_type()!='video/mp4':
                     raise ValueError('Unexpected transfer')
                 length=response.headers.get('Content-Length')

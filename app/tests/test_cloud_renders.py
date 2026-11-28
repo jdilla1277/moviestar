@@ -148,3 +148,41 @@ def test_render_help_explains_saved_dialogue_and_no_mix_override():
 def test_submit_help_separates_accepted_receipt_from_terminal_replay_state():
     text=' '.join(CliRunner().invoke(cli,['cloud','renders','submit','--help']).output.split())
     assert 'job.state' in text and 'replay' in text and 'terminal' in text
+
+
+@pytest.mark.parametrize('redirect_target', ['same-storage', 'foreign-origin', 'second-redirect'])
+def test_download_follows_only_one_first_party_handoff_and_checks_seven_day_file(tmp_path, redirect_target):
+    import hashlib
+    import threading
+    from datetime import datetime, timedelta, timezone
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    from moviestar.cloud_renders import download
+    import click
+    content=b'\x00\x00\x00\x18ftypisom'+b'verified-output'
+    seen=[]
+    token='signed_payload.'+'a'*43
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path,dict(self.headers)))
+            if self.path.startswith('/api/downloads/render/'):
+                self.send_response(307)
+                self.send_header('Location',origin+'/storage' if redirect_target!='foreign-origin' else 'https://foreign.invalid/video.mp4')
+                self.end_headers()
+            elif redirect_target=='second-redirect':
+                self.send_response(307);self.send_header('Location',origin+'/again');self.end_headers()
+            else:
+                self.send_response(200);self.send_header('Content-Type','video/mp4');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
+        def log_message(self,*args):pass
+    server=HTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever);thread.start()
+    origin=f'http://127.0.0.1:{server.server_port}'
+    body=dict(id=A,project_id=P,revision_id=R,job_id=J,attempt_id=J,kind='preview',engine_version='b'*40,content_type='video/mp4',size_bytes=len(content),sha256=hashlib.sha256(content).hexdigest(),download=dict(method='GET',url=origin+'/api/downloads/render/'+token,required_headers={},expires_at=(datetime.now(timezone.utc)+timedelta(days=7,seconds=-1)).isoformat()))
+    out=tmp_path/'output.mp4'
+    try:
+        if redirect_target=='same-storage':
+            assert download(body,P,A,out,origin+'/api/v1/account/cloud')==str(out)
+            assert out.read_bytes()==content and len(seen)==2
+        else:
+            with pytest.raises(click.exceptions.Exit):download(body,P,A,out,origin+'/api/v1/account/cloud')
+            assert not out.exists() and len(seen)==(1 if redirect_target=='foreign-origin' else 2)
+        assert not any(k.lower() in ('authorization','cookie','x-moviestar-client') for _,headers in seen for k in headers)
+    finally:server.shutdown();server.server_close();thread.join()
