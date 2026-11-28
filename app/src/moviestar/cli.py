@@ -1332,7 +1332,7 @@ def _result_clock_overlays(spec: dict) -> list[dict]:
         if not (
             (
                 overlay.get("kind") == "caption"
-                and overlay.get("track") in recipe_tracks
+                and (overlay.get("track") in recipe_tracks or "scene" in overlay)
             )
             or (
                 overlay.get("kind") == "manual"
@@ -1413,14 +1413,15 @@ def _validate_audio_timeline_mutation(command: str, project: dict, old_spec: dic
     if not mix.get("tracks") and not source.get("fade_in") and not source.get("fade_out"):
         return
     try:
-        duration = resolve_project(project, new_spec).duration_s
+        new_timeline = resolve_project(project, new_spec)
+        duration = new_timeline.duration_s
         old_duration = resolve_project(project, old_spec).duration_s
     except (ResolvedProjectError, SpecValidationError) as exc:
         _error_exit(command, str(exc))
     if duration >= old_duration and mix == old_spec.get("audio_mix"):
         return
     try:
-        resolve_audio_mix(mix, result_duration=duration,
+        resolve_audio_mix(mix, result_duration=duration, timeline=new_timeline,
                           base_dir=get_project_dir().parent, probe_audio=_audio_probe_file)
     except AudioSurfaceValidationError as exc:
         tracks = mix.get("tracks", [])
@@ -1451,7 +1452,7 @@ def _attach_overlay_timeline_mutation(
 ) -> None:
     """Report overlay effects of a write that may move the result clock."""
     overlays = new_spec.get("overlays") or []
-    if not overlays:
+    if not overlays and not (new_spec.get("audio_mix") or {}).get("tracks"):
         return
     try:
         old_timeline = resolve_project(project, old_spec)
@@ -1461,6 +1462,27 @@ def _attach_overlay_timeline_mutation(
         new_timeline = resolve_project(project, new_spec)
     except (ResolvedProjectError, SpecValidationError):
         return
+    audio = new_spec.get("audio_mix") or {}
+    owned = [track for track in audio.get("tracks", []) if "scene" in track]
+    if owned:
+        try:
+            resolved = resolve_audio_mix(audio, result_duration=new_timeline.duration_s,
+                timeline=new_timeline, base_dir=get_project_dir().parent, probe_audio=_audio_probe_file)
+            result["audio_scene_attachments"] = [
+                {"id": track["id"], "scene": track["scene"], "placed_range": track["placed_range"],
+                 "inactive_reason": track.get("inactive_reason"),
+                 "clipped_at_scene_end": track["clipped_at_scene_end"]}
+                for track in resolved["tracks"] if "scene" in track]
+        except AudioSurfaceValidationError as exc:
+            _add_warnings(result, [_warning("audio_attachment_resolution_failed",
+                "Could not inspect attached audio; review the audio document.", errors=exc.errors)])
+    def clocks(timeline):
+        return [(span.scene_id, span.scene_start_s, span.scene_end_s) for span in timeline.spans]
+    fixed = [track["id"] for track in audio.get("tracks", []) if "scene" not in track]
+    if old_timeline is not None and fixed and clocks(old_timeline) != clocks(new_timeline):
+        _add_warnings(result, [_warning("result_clock_changed_audio_review_required",
+            "Scene timing changed; fixed-time audio stays at its authored positions. Review sync.",
+            affected_track_ids=fixed, hint="Use 'moviestar audio dump' to review or explicitly attach tracks to scenes.")])
     _attach_overlay_lifecycle(result, resolve_overlays(new_timeline, overlays))
     if old_timeline is None:
         return
@@ -1832,6 +1854,9 @@ def _caption_recipe_tracks(spec: dict) -> set[str]:
 def _caption_staleness(project: dict, spec: dict, recipe: dict) -> bool:
     """A frozen track is stale when the timeline or rules moved since
     it froze — the same fingerprint the derivation cache uses."""
+    cues = [cue for cue in spec.get("overlays", []) if cue.get("track") == recipe["track"]]
+    if cues and all("scene" in cue for cue in cues):
+        return False
     return _caption_cache_fingerprint(project, spec, recipe) != recipe.get(
         "cache_fingerprint"
     )
@@ -4959,7 +4984,8 @@ def watch(
     # extraction contract shared with clip.
     if source_arg is None and composition is None:
         resolved_audio_mix = _resolve_project_audio_mix(
-            "watch", spec, duration_seconds, get_project_dir()
+            "watch", spec, duration_seconds, get_project_dir(),
+            project=project,
         )
 
     # Resolve output path. Auto-name suffixes _2, _3, ... on collision
@@ -5424,7 +5450,8 @@ def _watch_scene_layout_composition(
         command="watch",
     )
     resolved_audio_mix = _resolve_project_audio_mix(
-        "watch", spec, plan["composition_duration"], get_project_dir()
+        "watch", spec, plan["composition_duration"], get_project_dir(),
+        project=project,
     )
     if output is None:
         base = f"watch_{round(from_s, 3)}s_{round(to_s, 3)}s.mp4"
@@ -17803,6 +17830,7 @@ def _resolve_project_audio_mix(
     spec: dict,
     result_duration: float,
     project_dir: Path,
+    *, project: dict | None = None,
 ) -> dict:
     try:
         return resolve_audio_mix(
@@ -17810,6 +17838,8 @@ def _resolve_project_audio_mix(
             result_duration=result_duration,
             base_dir=project_dir.parent,
             probe_audio=_audio_probe_file,
+            timeline=(resolve_project(project if project is not None else load_project(project_dir.parent), spec)
+                      if any("scene" in track for track in spec["audio_mix"]["tracks"]) else None),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -17817,7 +17847,9 @@ def _resolve_project_audio_mix(
 
 def _audio_summary(audio_mix: dict) -> dict:
     result = audio_mix_summary(audio_mix)
-    result["timeline_space"] = "finished-video result time"
+    result["timeline_space"] = ("scene-local attachments resolved onto finished-video result time"
+                                if any("scene" in track for track in audio_mix.get("tracks", []))
+                                else "finished-video result time")
     result["schema_resolver_note"] = AUDIO_SCHEMA_RESOLVER_NOTE
     result["renders_audio_mix"] = True
     result["renderer_status"] = "complete"
@@ -18227,7 +18259,9 @@ def audio(ctx: click.Context) -> None:
     \b
     Result time is the finished video's clock: 0:00 is the beginning
     after trims, scenes, speed changes, and holds. External audio stays
-    on this clock; it does not retime with an underlying video source.
+    on this clock by default. 'audio add --scene ID' makes --at scene-local:
+    that track follows the scene and stops at its end. This does not
+    time-stretch speech with the underlying video source.
 
     \b
     Common command-first path:
@@ -18321,7 +18355,8 @@ def audio_source(
     command = "audio source"
     _project, spec, result_duration, project_dir = _audio_surface_context(command)
     audio_mix = _resolve_project_audio_mix(
-        command, spec, result_duration, project_dir
+        command, spec, result_duration, project_dir,
+        project=_project,
     )
     changed = any(value is not None for value in (gain_db, muted, fade_in, fade_out))
     if not changed:
@@ -18357,6 +18392,7 @@ def audio_source(
             result_duration=result_duration,
             base_dir=project_dir.parent,
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -18388,6 +18424,7 @@ def audio_source(
 @click.argument("audio_file", type=click.Path())
 @click.option("--as", "track_id", required=True, help="Stable track ID.")
 @click.option("--kind", type=click.Choice(sorted(AUDIO_KINDS)), required=True)
+@click.option("--scene", default=None, help="Stable scene ID; --at becomes scene-local result time.")
 @click.option("--at", "at_tc", default="0", help="Finished-video start time.")
 @click.option("--from", "source_from", default="0", help="Start in the audio file.")
 @click.option("--to", "source_to", default=None, help="End in the audio file.")
@@ -18421,6 +18458,7 @@ def audio_source(
 def audio_add(
     audio_file: str,
     track_id: str,
+    scene: str | None,
     kind: str,
     at_tc: str,
     source_from: str,
@@ -18435,7 +18473,8 @@ def audio_add(
 ) -> None:
     """Add one local audio file as an independent result-time track.
 
-    --at uses the finished video's clock. --from/--to select material
+    --at uses the finished video's clock; with --scene it uses that
+    scene's local result clock and follows its stable ID across edits. --from/--to select material
     inside AUDIO_FILE. A non-looping track ends naturally; --loop repeats
     the selected range to the video end. --duck-under is directional:
     adding it to music means "turn music down while this speech layer is
@@ -18447,6 +18486,8 @@ def audio_add(
     """
     command = "audio add"
     _project, spec, result_duration, project_dir = _audio_surface_context(command)
+    if scene is not None and not any(item.get("id") == scene for item in spec.get("composition") or []):
+        _error_exit_with_hint(command, f"Unknown scene ID {scene!r}.", "Use 'moviestar scenes list' to choose a stable scene ID.")
     document = editable_audio_document(spec["audio_mix"])
     ducking = None
     if duck_under or ducking_preset:
@@ -18456,6 +18497,7 @@ def audio_add(
         }
     document["audio_mix"]["tracks"].append(
         {
+            **({"scene": scene} if scene is not None else {}),
             "id": track_id,
             "kind": kind,
             "path": os.path.realpath(audio_file),
@@ -18476,6 +18518,7 @@ def audio_add(
             result_duration=result_duration,
             base_dir=Path.cwd(),
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -18584,6 +18627,7 @@ def audio_set(audio_file: str, dry_run: bool) -> None:
             result_duration=result_duration,
             base_dir=Path(abs_file).parent,
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors, source_file=abs_file)
@@ -22922,6 +22966,7 @@ def captions_generate(
 @captions.command("import")
 @project_workspace_option
 @click.argument("caption_file")
+@click.option("--scene", default=None, help="Stable scene ID; cue times become scene-local result time.")
 @click.option("--track", default="captions", help="Overlay track to create.")
 @click.option(
     "--position",
@@ -22933,6 +22978,7 @@ def captions_generate(
 @click.option("--css", default=None, help="CSS-like declaration subset.")
 def captions_import(
     caption_file: str,
+    scene: str | None,
     track: str,
     position: str,
     style: str,
@@ -22940,7 +22986,8 @@ def captions_import(
 ) -> None:
     """Import SRT/VTT cues as a frozen caption track.
 
-    Cue timing is interpreted as composition result-time. Line breaks
+    Cue timing is composition result-time, or scene-local result-time with
+    --scene. Attached cues follow that stable scene ID and clip at its end. Line breaks
     inside cues are preserved. Replaces any existing overlays on
     --track; edit afterwards with 'moviestar overlays dump' ->
     'moviestar overlays set'.
@@ -22959,6 +23006,8 @@ def captions_import(
             "Caption import accepts .srt or .vtt files.",
         )
     _project, spec = _overlay_project_spec("captions import")
+    if scene is not None and not any(item.get("id") == scene for item in spec.get("composition") or []):
+        _error_exit_with_hint("captions import", f"Unknown scene ID {scene!r}.", "Use 'moviestar scenes list' to choose a stable scene ID.")
     abs_file = os.path.realpath(caption_file)
     try:
         content = Path(abs_file).read_text(encoding="utf-8", errors="replace")
@@ -23000,6 +23049,9 @@ def captions_import(
         highlight_color=None,
         command="captions import",
     )
+    if scene is not None:
+        for record in records:
+            record["scene"] = scene
     # Importing produces fixed-timestamp cues with no transcript to
     # re-derive from: the track is frozen from here. A frozen recipe
     # stub keeps staleness queryable (#412) exactly like materialize.
@@ -23040,6 +23092,10 @@ def captions_import(
     result["replaced_overlays"] = replaced
     if notes:
         result["notes"] = notes
+    if scene is not None:
+        result["caption_import"].update(scene=scene, time_space="scene-local result time")
+        _attach_overlay_lifecycle(result, resolve_overlays(resolve_project(_project, new_spec), new_spec["overlays"]))
+
     click.echo(json.dumps(result, indent=2))
 
 
@@ -23142,7 +23198,7 @@ def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
     if source is not None and (not isinstance(source, str) or not source):
         raise ValueError("Overlay 'source' must be a non-empty string when set.")
 
-    return _overlay_record(
+    record = _overlay_record(
         overlay_id=overlay_id,
         track=track,
         kind=kind,
@@ -23156,6 +23212,12 @@ def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
         tokens=raw.get("tokens"),
         source=source,
     )
+
+    if "scene" in raw:
+        if kind != "caption" or not isinstance(raw["scene"], str) or not raw["scene"]:
+            raise ValueError("Only captions may attach to a stable scene ID.")
+        record["scene"] = raw["scene"]
+    return record
 
 
 def _preview_timing_overlay(
@@ -25268,7 +25330,8 @@ def status() -> None:
         result["audio_mix"] = unresolved
     else:
         resolved_audio = _resolve_project_audio_mix(
-            "status", spec, audio_result_duration, get_project_dir()
+            "status", spec, audio_result_duration, get_project_dir(),
+            project=project,
         )
         result["audio_mix"] = _audio_summary(resolved_audio)
 
@@ -26047,7 +26110,8 @@ def _export_scene_layout_composition(
         command="export",
     )
     resolved_audio_mix = _resolve_project_audio_mix(
-        "export", spec, plan["composition_duration"], get_project_dir()
+        "export", spec, plan["composition_duration"], get_project_dir(),
+        project=project,
     )
     default_output = output is None
     if default_output:
@@ -26650,7 +26714,8 @@ def export_cmd(
     segments = timeline.source_segments
     duration = timeline.effective_duration
     resolved_audio_mix = _resolve_project_audio_mix(
-        "export", spec, duration, get_project_dir()
+        "export", spec, duration, get_project_dir(),
+        project=project,
     )
     source_canvas = None
     if source.get("width") is not None and source.get("height") is not None:

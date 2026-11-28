@@ -786,7 +786,7 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
     place_media(expanded["children"])
     caption_time = (max(span.scene_start_s, min(lookup_time, span.scene_end_s - .000001))
                     if transition_handles else lookup_time)
-    _place_captions(spec, expanded["children"], caption_time, diagnostics)
+    _place_captions(spec, expanded["children"], caption_time, diagnostics, timeline)
     return {
         **expanded,
         "result_time_s": round(result_time_s, 6),
@@ -800,14 +800,18 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
     }
 
 
-def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: list[dict]) -> None:
+def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: list[dict], timeline) -> None:
     """Select existing result-time cues; caption elements introduce no new clock."""
     from moviestar.spec import parse_timecode_string
 
     tracks = {recipe["track"] for recipe in spec.get("captions", [])}
     cues_by_track: dict[str, list[dict]] = {}
     records = {}
-    for record in spec.get("overlays", []):
+    records_to_place = spec.get("overlays", [])
+    if any(record.get("kind") == "caption" and "scene" in record for record in records_to_place):
+        from moviestar.resolved import resolve_overlays
+        records_to_place = resolve_overlays(timeline, records_to_place).records
+    for record in records_to_place:
         if record.get("kind") != "caption":
             continue
         track = record["track"]
