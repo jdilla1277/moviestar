@@ -97,7 +97,7 @@ def download(body,project,artifact,out,service_url):
     try:
         url=urlsplit(grant['url'])
         expires=datetime.fromisoformat(grant['expires_at'].replace('Z','+00:00'))
-        if expires.utcoffset() is None or not 0<(expires-datetime.now(timezone.utc)).total_seconds()<=604800:
+        if expires.utcoffset() is None or not 0<(expires-datetime.now(timezone.utc)).total_seconds()<=604800+60:
             raise ValueError('Expired or invalid grant')
         connected=urlsplit(service_url)
         if not (_first_party_download(url,connected) or _storage_target(url,connected)):

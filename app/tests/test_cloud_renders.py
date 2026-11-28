@@ -150,7 +150,7 @@ def test_submit_help_separates_accepted_receipt_from_terminal_replay_state():
     assert 'job.state' in text and 'replay' in text and 'terminal' in text
 
 
-@pytest.mark.parametrize('redirect_target', ['same-storage', 'foreign-origin', 'second-redirect'])
+@pytest.mark.parametrize('redirect_target', ['same-storage', 'foreign-origin', 'second-redirect', 'expired', 'overlong', 'clock-skew'])
 def test_download_follows_only_one_first_party_handoff_and_checks_seven_day_file(tmp_path, redirect_target):
     import hashlib
     import threading
@@ -176,13 +176,17 @@ def test_download_follows_only_one_first_party_handoff_and_checks_seven_day_file
     server=HTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever);thread.start()
     origin=f'http://127.0.0.1:{server.server_port}'
     body=dict(id=A,project_id=P,revision_id=R,job_id=J,attempt_id=J,kind='preview',engine_version='b'*40,content_type='video/mp4',size_bytes=len(content),sha256=hashlib.sha256(content).hexdigest(),download=dict(method='GET',url=origin+'/api/downloads/render/'+token,required_headers={},expires_at=(datetime.now(timezone.utc)+timedelta(days=7,seconds=-1)).isoformat()))
+    if redirect_target in ('expired','overlong','clock-skew'):
+        seconds={'expired':-1,'overlong':604861,'clock-skew':604830}[redirect_target]
+        body['download']['expires_at']=(datetime.now(timezone.utc)+timedelta(seconds=seconds)).isoformat()
     out=tmp_path/'output.mp4'
     try:
-        if redirect_target=='same-storage':
+        if redirect_target in ('same-storage','clock-skew'):
             assert download(body,P,A,out,origin+'/api/v1/account/cloud')==str(out)
             assert out.read_bytes()==content and len(seen)==2
         else:
             with pytest.raises(click.exceptions.Exit):download(body,P,A,out,origin+'/api/v1/account/cloud')
-            assert not out.exists() and len(seen)==(1 if redirect_target=='foreign-origin' else 2)
+            expected=0 if redirect_target in ('expired','overlong') else 1 if redirect_target=='foreign-origin' else 2
+            assert not out.exists() and len(seen)==expected
         assert not any(k.lower() in ('authorization','cookie','x-moviestar-client') for _,headers in seen for k in headers)
     finally:server.shutdown();server.server_close();thread.join()
