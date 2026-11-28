@@ -18425,7 +18425,7 @@ def audio_source(
 @click.option("--as", "track_id", required=True, help="Stable track ID.")
 @click.option("--kind", type=click.Choice(sorted(AUDIO_KINDS)), required=True)
 @click.option("--scene", default=None, help="Stable scene ID; --at becomes scene-local result time.")
-@click.option("--at", "at_tc", default="0", help="Finished-video start time.")
+@click.option("--at", "at_tc", default="0", help="Finished-video start time, or scene-local with --scene.")
 @click.option("--from", "source_from", default="0", help="Start in the audio file.")
 @click.option("--to", "source_to", default=None, help="End in the audio file.")
 @click.option(
@@ -22992,11 +22992,11 @@ def captions_import(
     --track; edit afterwards with 'moviestar overlays dump' ->
     'moviestar overlays set'.
 
-    Imported tracks are frozen, not derived: an SRT/VTT file carries
-    fixed timestamps with no transcript to re-derive from, so the
-    track does not follow timeline edits and pacing changes warn when
-    it goes stale — the same contract as 'captions materialize'. For
-    captions that follow the timeline automatically, use 'moviestar
+    Imported tracks are frozen text, not re-derived from a transcript.
+    Without --scene, their fixed result timestamps can become stale
+    after timeline edits. With --scene, their local timestamps follow
+    scene placement and clip at its end; their words are not rewritten.
+    For captions derived from a source transcript, use 'moviestar
     captions generate'.
     """
     suffix = Path(caption_file).suffix.lower()
