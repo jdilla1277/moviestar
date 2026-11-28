@@ -145,10 +145,14 @@ the pictures. Source audio routed by a scene's `audio_from` is a separate case.
 
 `scenes set` warns about stored captions remaining at their old positions.
 Do not interpret the absence of an audio warning as confirmation of sync.
-There is also a known validity failure: removing enough footage can leave an
-external track starting after the new ending. `scenes set` currently accepts
-that state, but audio resolution then fails ([#330](https://github.com/jdilla1277/moviestar/issues/330)).
-Undo the scene change to recover before trying a revised edit.
+If shortening or removing a scene would leave an external track starting at
+or after the new ending, the command rejects the whole edit, including in
+`--dry-run`. It reports affected track IDs and field errors; the saved project
+and undo history stay unchanged. Explicitly retime or remove those tracks with
+`audio dump` → edit → `audio set`, then retry. Muted and looped tracks count too;
+the command never silently deletes or moves them. The same check applies to
+source trim/cut, concat, pacing replacement and spec replacement when they
+shorten the result. Audio fades must also fit the proposed result.
 
 Rebuild or re-import captions against the new cut and explicitly retime external
 tracks through `audio dump` → edit → `audio set`. Review a rendered export with
@@ -169,5 +173,5 @@ generated three-picture footage. They also render the actual export audio mix
 and measure separate voice/music tones. These checks establish current clock
 semantics; they do not claim that automatic cross-track retiming is implemented.
 
-The suite retains a strict expected failure for #330. Automatic scene-attached
+The #330 invalid-edit cases now require atomic rejection. Automatic scene-attached
 dialogue/caption editing is tracked separately in [#331](https://github.com/jdilla1277/moviestar/issues/331).
