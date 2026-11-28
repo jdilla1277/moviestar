@@ -1401,6 +1401,45 @@ def _stale_result_clock_overlay_warning(
     )
 
 
+def _validate_audio_timeline_mutation(command: str, project: dict, old_spec: dict, new_spec: dict) -> None:
+    """Reject a prospective timeline change before it can strand saved audio.
+
+    Read the same complete mix as export, including fades and ducking. Fixed
+    tracks are never silently moved or deleted. No probing for visual-only or
+    unchanged-duration edits with unchanged audio intent.
+    """
+    mix = new_spec.get("audio_mix") or {}
+    source = mix.get("source_audio") or {}
+    if not mix.get("tracks") and not source.get("fade_in") and not source.get("fade_out"):
+        return
+    try:
+        duration = resolve_project(project, new_spec).duration_s
+        old_duration = resolve_project(project, old_spec).duration_s
+    except (ResolvedProjectError, SpecValidationError) as exc:
+        _error_exit(command, str(exc))
+    if duration >= old_duration and mix == old_spec.get("audio_mix"):
+        return
+    try:
+        resolve_audio_mix(mix, result_duration=duration,
+                          base_dir=get_project_dir().parent, probe_audio=_audio_probe_file)
+    except AudioSurfaceValidationError as exc:
+        tracks = mix.get("tracks", [])
+        affected = set()
+        for error in exc.errors:
+            match = re.match(r"audio_mix\.tracks\[(\d+)\]", error["path"])
+            if match:
+                affected.add(tracks[int(match.group(1))]["id"])
+        _error_exit_with_hint(
+            command, "Edit would leave invalid audio: " + "; ".join(
+                f"{error['path']}: {error['error']}" for error in exc.errors),
+            "Project unchanged. Use 'moviestar audio dump --out audio.json', "
+            "retime or remove affected tracks (or adjust fades), then "
+            "'moviestar audio set audio.json' before retrying this edit.",
+            errors=exc.errors, affected_track_ids=sorted(affected),
+            proposed_result_duration=format_timecode(duration), writes_spec=False,
+        )
+
+
 def _attach_overlay_timeline_mutation(
     result: dict,
     *,
@@ -8225,6 +8264,7 @@ def trim(
 
     try:
         new_spec = append_trim(spec, source_id, from_s, to_s, source_duration)
+        _validate_audio_timeline_mutation("trim", project, spec, new_spec)
         save_spec(new_spec, command="trim")
     except SpecValidationError as exc:
         _error_exit("trim", str(exc))
@@ -8354,6 +8394,7 @@ def cut(
 
     try:
         new_spec = append_cut(spec, source_id, from_s, to_s, source_duration)
+        _validate_audio_timeline_mutation("cut", project, spec, new_spec)
         save_spec(new_spec, command="cut")
     except SpecValidationError as exc:
         _error_exit("cut", str(exc))
@@ -12468,6 +12509,7 @@ def scenes_set(
     if scene_file is not None and file_schema_errors:
         _scene_file_validation_exit(scene_file, file_schema_errors)
 
+    _validate_audio_timeline_mutation("scenes set", project, spec, new_spec)
     if not dry_run:
         try:
             save_spec(new_spec, command="scenes set")
@@ -17552,6 +17594,7 @@ def scenes_motion_set(motion_file: str, dry_run: bool) -> None:
             "and animated camera plan."
         ),
     }
+    _validate_audio_timeline_mutation(command, project, spec, new_spec)
     if not dry_run:
         save_spec(new_spec, command="scenes motion set")
     _add_warnings(result, warnings)
@@ -24135,6 +24178,7 @@ def concat(
                 "without --source to verify and render the composed layout."
             )
         )
+        _validate_audio_timeline_mutation("concat", project, spec, new_spec)
         if not dry_run:
             save_spec(new_spec, command="concat")
         _attach_overlay_timeline_mutation(
@@ -24325,6 +24369,7 @@ def concat(
             "until you re-concat."
         )
     )
+    _validate_audio_timeline_mutation("concat", project, spec, new_spec)
     if not dry_run:
         save_spec(new_spec, command="concat")
     _attach_overlay_timeline_mutation(
@@ -24755,6 +24800,7 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
     # validation fires the same way. Below is the side-effect
     # boundary; dry-run stops short.
     new_timeline = resolve_source(new_spec, source_id, source_duration)
+    _validate_audio_timeline_mutation("spec", project, current_spec, new_spec)
     if dry_run:
         result = {
             "dry_run": True,

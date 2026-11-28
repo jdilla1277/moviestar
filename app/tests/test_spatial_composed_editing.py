@@ -3,7 +3,6 @@
 Imported captions and external audio deliberately keep result-time positions.
 Scene identity owns the reusable layout and its scene-relative motion.
 """
-from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
@@ -13,7 +12,7 @@ import sys
 import numpy as np
 import pytest
 
-from moviestar.audio_surface import AudioSurfaceValidationError, resolve_audio_mix
+from moviestar.audio_surface import resolve_audio_mix
 from moviestar.cli import _audio_probe_file
 from moviestar.ffmpeg import build_mix_audio_command
 from moviestar.project import load_project
@@ -87,6 +86,12 @@ def test_scene_edits_keep_owned_motion_fixed_tracks_and_exact_undo(
         composed_interview, tmp_path, edit, duration, scene_at_half, intro_start):
     root = tmp_path / 'edit'
     shutil.copytree(composed_interview, root)
+    if edit == 'remove':
+        _command(root, 'audio', 'dump', '--out', 'mix.json')
+        mix = json.loads((root / 'mix.json').read_text())
+        mix['audio_mix']['tracks'][0]['at'] = '0.5'
+        (root / 'mix.json').write_text(json.dumps(mix))
+        _command(root, 'audio', 'set', 'mix.json')
     before = load_spec(root)
     document = json.loads((root / 'scenes-640x360.json').read_text())
     if edit == 'shorten':
@@ -175,22 +180,121 @@ def test_shortened_mix_renders_voice_at_explicit_time_and_music_to_new_end(compo
     assert amplitude(4.8, 220) > .01, 'Looped music survives through the shortened ending'
 
 
-@pytest.mark.xfail(strict=True, raises=AudioSurfaceValidationError,
-                   reason='https://github.com/jdilla1277/moviestar/issues/330: scene removal saves an invalid mix')
-def test_successful_scene_removal_leaves_a_resolvable_mix(composed_interview, tmp_path):
+@pytest.mark.parametrize('dry_run', [False, True])
+@pytest.mark.parametrize('captions', [False, True])
+@pytest.mark.parametrize('change', ['remove', 'shorten'])
+def test_invalid_scene_edit_rejected_atomically(composed_interview, tmp_path, dry_run, captions, change):
+    from moviestar.spec import save_spec
     root = tmp_path / 'validity'
     shutil.copytree(composed_interview, root)
+    if not captions:
+        spec = load_spec(root)
+        spec['overlays'] = []
+        save_spec(spec, cwd=root, record=False)
     before = (root / 'moviestar/spec.json').read_bytes()
     document = json.loads((root / 'scenes-640x360.json').read_text())
-    document['scenes'].pop(0)
+    if change == 'remove':
+        document['scenes'].pop(0)
+    else:
+        document['scenes'][0]['slots'][0]['to'] = '1.25'
     (root / 'changed.json').write_text(json.dumps(document))
-    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', 'scenes', 'set', 'changed.json'],
+    args = ['scenes', 'set', 'changed.json'] + (['--dry-run'] if dry_run else [])
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', *args],
                             cwd=root, capture_output=True, text=True, timeout=45)
-    if result.returncode:
-        # Rejecting the prospective invalid edit atomically is also acceptable.
-        assert 'audio' in result.stdout.lower()
-        assert (root / 'moviestar/spec.json').read_bytes() == before
-        return
+    assert result.returncode == 1
+    error = json.loads(result.stdout)
+    assert error['command'] == 'scenes set'
+    assert error['affected_track_ids'] == ['voice']
+    assert error['errors'][0]['path'] == 'audio_mix.tracks[0].at'
+    assert 'audio dump' in error['hint']
+    assert (root / 'moviestar/spec.json').read_bytes() == before
+    # Failed edit leaves the old mix resolvable and the whole project renderable.
     spec = load_spec(root)
-    resolve_audio_mix(spec['audio_mix'], result_duration=3, base_dir=root,
+    resolve_audio_mix(spec['audio_mix'], result_duration=6, base_dir=root,
                       probe_audio=_audio_probe_file)
+
+
+@pytest.mark.parametrize('args', [
+    ['trim', '--from', '0', '--to', '6'],
+    ['cut', '--from', '0', '--to', '2'],
+    ['concat', '--segment', 'alice', '--from', '0', '--to', '6', '--dry-run'],
+    ['concat', '--segment', 'alice', '--from', '0', '--to', '6'],
+    ['spec', '--edit', 'candidate.json', '--dry-run'],
+    ['spec', '--edit', 'candidate.json'],
+])
+def test_source_and_concat_shrinks_cannot_strand_audio(composed_interview, tmp_path, args):
+    root = tmp_path / 'source'
+    root.mkdir()
+    _command(root, 'load', str(composed_interview / 'media/alice.mp4'), '--as', 'alice',
+             '--no-transcribe', '--no-frames')
+    _command(root, 'audio', 'add', str(composed_interview / 'voice.wav'),
+             '--as', 'late', '--kind', 'voiceover', '--at', '7')
+    from moviestar.spec import append_trim
+    candidate = append_trim(load_spec(root), 'alice', 0, 6, 8)
+    (root / 'candidate.json').write_text(json.dumps(candidate))
+    before = (root / 'moviestar/spec.json').read_bytes()
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', *args], cwd=root,
+                            capture_output=True, text=True, timeout=45)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)['affected_track_ids'] == ['late']
+    assert (root / 'moviestar/spec.json').read_bytes() == before
+
+
+@pytest.mark.parametrize('flags', [['--mute'], ['--loop'], ['--fade-in', '.4']])
+def test_muted_looped_or_faded_tracks_are_not_silently_discarded(composed_interview, tmp_path, flags):
+    root = tmp_path / 'special'
+    shutil.copytree(composed_interview, root)
+    _command(root, 'audio', 'add', str(composed_interview / 'voice.wav'),
+             '--as', 'special', '--kind', 'other', '--at', '5', *flags)
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', 'scenes', 'set',
+                            'scenes-640x360.json'], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout  # unchanged duration is still valid
+    document = json.loads((root / 'scenes-640x360.json').read_text())
+    document['scenes'][0]['slots'][0]['to'] = '3'  # new end is exactly special.at
+    (root / 'changed.json').write_text(json.dumps(document))
+    baseline = (root / 'moviestar/spec.json').read_bytes()
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', 'scenes', 'set',
+                            'changed.json'], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)['affected_track_ids'] == ['special']
+    assert (root / 'moviestar/spec.json').read_bytes() == baseline
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_pacing_cannot_strand_audio(composed_interview, tmp_path, dry_run):
+    root = tmp_path / 'pacing'
+    shutil.copytree(composed_interview, root)
+    _command(root, 'scenes', 'motion', 'dump', '--out', 'motion-plan.json')
+    document = json.loads((root / 'motion-plan.json').read_text())
+    for scene in document['scenes']:
+        for slot in scene['slots']:
+            slot['pacing'] = [{'id': 'fast_' + scene['scene_id'], 'mode': 'speed', 'speed': 4,
+                              'range': {'from': '0', 'to': '3', 'space': 'source-local'}}]
+    (root / 'motion-plan.json').write_text(json.dumps(document))
+    before = (root / 'moviestar/spec.json').read_bytes()
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', 'scenes', 'motion',
+                            'set', 'motion-plan.json', *(['--dry-run'] if dry_run else [])],
+                            cwd=root, capture_output=True, text=True, timeout=45)
+    assert result.returncode == 1
+    assert json.loads(result.stdout)['affected_track_ids'] == ['voice']
+    assert (root / 'moviestar/spec.json').read_bytes() == before
+
+
+@pytest.mark.parametrize('layer', ['source', 'track'])
+def test_shrinking_result_validates_fades_too(composed_interview, tmp_path, layer):
+    root = tmp_path / 'fades'
+    shutil.copytree(composed_interview, root)
+    if layer == 'source':
+        _command(root, 'audio', 'source', '--fade-in', '5.5')
+    else:
+        _command(root, 'audio', 'add', str(composed_interview / 'voice.wav'),
+                 '--as', 'tail', '--kind', 'voiceover', '--at', '4.5', '--fade-in', '.8')
+    document = json.loads((root / 'scenes-640x360.json').read_text())
+    document['scenes'][0]['slots'][0]['to'] = '3'
+    (root / 'shorter.json').write_text(json.dumps(document))
+    before = (root / 'moviestar/spec.json').read_bytes()
+    result = subprocess.run([sys.executable, '-m', 'moviestar.cli', 'scenes', 'set',
+                            'shorter.json'], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert any(e['path'].endswith('.fade_in') for e in json.loads(result.stdout)['errors'])
+    assert (root / 'moviestar/spec.json').read_bytes() == before
