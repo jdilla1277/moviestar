@@ -19,6 +19,8 @@ service versions; an older service may return unavailable.
 | Field inside `usage` | Meaning |
 | --- | --- |
 | `plan`, `observed_at` | Current Free/Plus plan and snapshot time |
+| `entitlement.source` (optional) | Server-reported `subscription`, `complimentary_test`, or `free`; access provenance, not proof of payment |
+| `entitlement.test_grant` (optional) | Active complimentary grant UUID, UTC `expires_at`, and `kind=complimentary_test`, or null |
 | `period_start`, `resets_at` | Exact UTC boundaries of the current calendar month |
 | `limits` | Monthly processing milliseconds, output bytes, and simultaneous jobs |
 | `usage` | Settled processing/output, separately reserved amounts, and executing jobs |
@@ -32,6 +34,17 @@ operation's configured weight. They are not video duration, worker queue time,
 or a dollar estimate. Bytes are exact integer counts (1 GB = 1,000,000,000 bytes).
 Storage remains occupied until released; it does not reset each month. A
 snapshot does not reserve capacity or guarantee that another job will fit.
+
+When the service supplies entitlement metadata, both `account status` and
+`account usage` preserve it. Complimentary access may temporarily enable Plus
+capacity without a checkout, invoice or charge. The server determines the
+effective plan and grant expiry; the CLI does not calculate eligibility from
+its local clock, reset actual usage, or change a grant. After expiry or
+revocation, read again for the current plan and remaining allowance. Existing
+outputs remain subject to the same access checks. Older services may omit the
+metadata; absence does not establish a purchase or an active test grant.
+Malformed supplied metadata is reported as unavailable rather than inferred.
+Operator identity, grant reasons and private billing fields are not returned.
 
 ## Explain usage with Activity
 

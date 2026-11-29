@@ -1,6 +1,7 @@
 """Validate the hosted finished-video plan read without inferring entitlements."""
 
 from datetime import datetime
+import re
 
 
 def _number(value: object) -> bool:
@@ -30,6 +31,31 @@ def _fields(value: object, fields: dict) -> dict | None:
     return {name: value[name] for name in fields}
 
 
+def public_entitlement(value: object) -> dict | None:
+    """Keep the server's access provenance, never operator/payment internals.
+
+    Expiry and the effective plan are calculated by the service, not this
+    client's clock. Older service responses may omit this optional metadata.
+    """
+    result = _fields(value, {
+        "source": _choice("subscription", "complimentary_test", "free"),
+        "test_grant": lambda v: v is None or isinstance(v, dict),
+    })
+    if result is None:
+        return None
+    grant = result["test_grant"]
+    if grant is not None:
+        grant = _fields(grant, {
+            "id": lambda v: isinstance(v, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", v, re.I) is not None,
+            "expires_at": _date,
+            "kind": _choice("complimentary_test"),
+        })
+        if grant is None:
+            return None
+    result["test_grant"] = grant
+    return result
+
+
 def public_plan(value: object) -> dict | None:
     """Return only known v1 fields; malformed or newer contracts stay unknown.
 
@@ -44,6 +70,11 @@ def public_plan(value: object) -> dict | None:
     })
     if result is None:
         return None
+    if "entitlement" in value:
+        entitlement = public_entitlement(value["entitlement"])
+        if entitlement is None:
+            return None
+        result["entitlement"] = entitlement
     groups = {
         "limits": dict.fromkeys(("stored_videos", "total_bytes", "per_video_bytes"), _number),
         "usage": dict.fromkeys(("stored_videos", "stored_bytes", "pending_uploads", "pending_bytes", "used_videos", "used_bytes"), _number),
