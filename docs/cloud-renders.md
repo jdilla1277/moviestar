@@ -177,3 +177,32 @@ Unrendered compositions, storyboards and time windows are outside this action.
 
 Local `inspect` uses the same observed decoded-time helper. Local `screenshot`
 uses seek-based requested-time reporting; it is not an observed-PTS parity claim.
+
+### When allowance cannot cover a reservation
+
+A positive monthly balance does not guarantee admission. Before queueing,
+preview reserves up to 240,000 ms processing and 16,785,408 output bytes;
+full quality reserves up to 480,000 ms and 67,117,056 output bytes (including
+8 KiB metadata). These are reservation ceilings, not actual processing
+consumption or video duration. Actual usage settles after execution.
+
+For example, 324,552 ms remaining cannot cover a 480,000 ms final reservation.
+The API, remote CLI and MCP error give `details.reason`,
+`required_reservation`, `remaining`, `resets_at` (UTC), the retained `request`
+and `recovery`. Processing/output allowance, concurrency and the retained
+project job cap have distinct reasons. An allowance rejection is not an
+instruction to automatically retry: preserve the exact project, revision, kind
+and idempotency key, resolve the blocker, then retry that request. Rejection
+creates no render job or new usage reservation. Existing outputs can still be
+listed and downloaded.
+
+Eligible Free requests may include `details.upgrade` only when the observed
+Plus capacity fits and the other admission gates permit the request. Offer
+that returned action rather than guessing a checkout URL or promising a plan
+change fixes unrelated limits. Currently this is an upgrade inquiry through
+the existing support/account flow. An inquiry is not a checkout link or
+confirmation that checkout is available for the account. Opening the handoff does not send email, purchase a plan, charge money or retry a render.
+Wait for the UTC reset or for reservations to settle as appropriate; admission
+is always checked again. Paid users and requests that Plus cannot accommodate
+receive no upgrade offer. Local export still executes locally and does not
+use Cloud allowance.
