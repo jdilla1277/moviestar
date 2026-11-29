@@ -47,22 +47,52 @@ def ffmpeg_color(value: str, alpha: float = 1.0) -> str:
     # Multiplying by overlay/background opacity must leave it invisible.
     if value.lower() == "transparent":
         return "0x000000@0.0"
-    match = _RGBA_RE.match(value)
+    match = _RGBA_RE.fullmatch(value)
+    if value.lower().startswith(("rgb(", "rgba(")) and match is None:
+        raise ValueError(f"Invalid RGB/RGBA color {value!r}.")
     if match:
         r, g, b = (int(match.group(i)) for i in (1, 2, 3))
+        if max(r, g, b) > 255:
+            raise ValueError(f"RGB channels must be between 0 and 255: {value!r}.")
         if match.group(4) is not None:
-            alpha *= float(match.group(4))
+            color_alpha = float(match.group(4))
+            if not math.isfinite(color_alpha) or not 0 <= color_alpha <= 1:
+                raise ValueError(f"RGBA alpha must be between 0 and 1: {value!r}.")
+            alpha *= color_alpha
         value = f"0x{r:02x}{g:02x}{b:02x}"
     elif value.startswith("#"):
         hex_part = value[1:]
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", hex_part):
+            raise ValueError(
+                f"Invalid hex color {value!r}; use #RGB, #RRGGBB or #RRGGBBAA."
+            )
         if len(hex_part) == 3:
             hex_part = "".join(ch * 2 for ch in hex_part)
         if len(hex_part) == 8:
             alpha *= int(hex_part[6:8], 16) / 255.0
             hex_part = hex_part[:6]
         value = f"0x{hex_part.lower()}"
+    elif "(" in value or ")" in value:
+        raise ValueError(
+            f"Unsupported color syntax {value!r}; use a color name, hex, rgb() or rgba()."
+        )
     alpha = min(max(alpha, 0.0), 1.0)
     return f"{value}@{round(alpha, 4)}"
+
+
+def validate_style_colors(resolved: dict) -> None:
+    """Reject malformed CSS colors before saving, preserving the style path."""
+    colors = {key: resolved[key] for key in (
+        "color", "background_color", "stroke_color", "highlight_color"
+    ) if resolved.get(key) is not None}
+    shadow = _SHADOW_RE.fullmatch(str(resolved.get("text_shadow", "")))
+    if shadow:
+        colors["text_shadow"] = shadow.group(4)
+    for key, value in colors.items():
+        try:
+            ffmpeg_color(value)
+        except ValueError as exc:
+            raise ValueError(f"style.resolved.{key}: {exc}") from exc
 
 
 # CSS viewport units resolve against the render canvas, so one stored
