@@ -48,18 +48,24 @@ def level_steps(tmp_path_factory, request):
     return root, path, rate, channels, pcm
 
 
-@pytest.mark.parametrize("start,end", [
-    (0, .5), (.5, 1), (1, 1.5), (.1, .4), (.6, .9),
-    (1.499, 1.501), (3.2, 3.7), (4.2, 4.7), (5.5, 6), (0, 6),
-])
-def test_bounded_probe_matches_independently_sliced_pcm(level_steps, start, end):
-    root, path, rate, channels, pcm = level_steps
+def _selected_pcm_reference(level_steps, start, end):
+    root, _, rate, channels, pcm = level_steps
     reference = root / f"reference-{start}-{end}.wav"
     frame_bytes = channels * 2
     selected = pcm[round(start * rate) * frame_bytes:round(end * rate) * frame_bytes]
     with wave.open(str(reference), "wb") as stream:
         stream.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
         stream.writeframes(selected)
+    return reference
+
+
+@pytest.mark.parametrize("start,end", [
+    (0, .5), (.5, 1), (1, 1.5), (.1, .4), (.6, .9),
+    (1.499, 1.501), (3.2, 3.7), (4.2, 4.7), (5.5, 6), (0, 6),
+])
+def test_bounded_probe_matches_independently_sliced_pcm(level_steps, start, end):
+    _, path, _, _, _ = level_steps
+    reference = _selected_pcm_reference(level_steps, start, end)
     actual, _ = run_loudness_probe(str(path), start_time=start, duration=end - start)
     expected, _ = run_loudness_probe(str(reference))
     assert actual["true_peak_dbtp"] == pytest.approx(expected["true_peak_dbtp"], abs=.08)
@@ -71,19 +77,36 @@ def test_bounded_probe_matches_independently_sliced_pcm(level_steps, start, end)
         assert actual["integrated_lufs"] is None
 
 
-def test_cli_keeps_range_and_measures_distinct_adjacent_windows(level_steps):
+@pytest.mark.parametrize("inset", [0, .1], ids=["exact-boundaries", "interior-levels"])
+def test_cli_range_matches_decoded_source(level_steps, inset):
     from click.testing import CliRunner
     from moviestar.cli import cli
 
     _, path, _, _, _ = level_steps
     runner = CliRunner()
     peaks = []
-    for start in (0, .5, 1):
-        result = runner.invoke(cli, ["probe", str(path), "--loudness", "--from", str(start), "--to", str(start + .5)])
+    for boundary in (0, .5, 1):
+        start, end = boundary + inset, boundary + .5 - inset
+        result = runner.invoke(cli, ["probe", str(path), "--loudness", "--from", str(start), "--to", str(end)])
         assert result.exit_code == 0, result.output
         loudness = json.loads(result.stdout)["loudness"]
         assert loudness["range"]["from"]["seconds"] == start
-        assert loudness["range"]["duration"]["seconds"] == .5
+        assert loudness["range"]["to"]["seconds"] == end
+        assert loudness["range"]["duration"]["seconds"] == pytest.approx(end - start)
+        # The reference decodes the entire compressed source then selects exact
+        # PCM samples, independently of the seek/duration pipeline under test.
+        # AAC can introduce pre-echo inside a boundary window: equal neighboring
+        # peaks may be correct even though the original WAV levels doubled.
+        expected, _ = run_loudness_probe(str(_selected_pcm_reference(level_steps, start, end)))
+        assert loudness["true_peak_dbtp"] == pytest.approx(expected["true_peak_dbtp"], abs=.08)
+        if expected["integrated_lufs"] is None:
+            assert loudness["integrated_lufs"] is None
+        else:
+            assert loudness["integrated_lufs"] == pytest.approx(expected["integrated_lufs"], abs=.08)
         peaks.append(loudness["true_peak_dbtp"])
-    assert peaks[1] - peaks[0] > 5
-    assert peaks[2] - peaks[1] > 5
+    if inset:
+        # Away from the AAC transition transient, retain a strict check against
+        # the deliberately doubled signal levels; do not hide the original bug
+        # by skipping AAC or weakening the existing measurement tolerance.
+        for first, second in zip(peaks, peaks[1:]):
+            assert second - first == pytest.approx(20 * math.log10(2), abs=.5)

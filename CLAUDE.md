@@ -35,6 +35,24 @@ suite. Run `bin/preflight` before every push.
 - Do not add a dependency or bundled asset without recording and checking its
   redistribution terms.
 
+## CI failures block readiness
+
+Before marking a PR ready or recommending merge, run `gh pr checks PR --watch
+--fail-fast` and inspect the completed checks for the exact current head. Passing
+focused/local tests does not establish that broad CI passed. A failed test is a
+blocker even when it also fails on main: diagnose and fix it, then rerun the
+actual failing platform and broad suite. Do not carry it into the next feature
+as an accepted baseline or call the PR ready with an unrelated failure note.
+Never skip/xfail a regression, weaken a valid assertion, or suppress a failed
+check just to get green. If a test expectation is wrong, replace it with a
+stronger independent oracle and preserve coverage of the original behavior.
+
+Pending, cancelled or unavailable CI is not green. Keep the checkpoint explicitly
+blocked/draft if checks cannot run; report infrastructure failures separately
+from test failures. An owner may explicitly choose an exception; an agent must
+not infer one from a request to make progress. Manual merge/release boundaries
+still apply.
+
 ## Pull requests
 
 Open every pull request with two plain-language sentences before any headings or
