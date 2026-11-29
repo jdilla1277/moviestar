@@ -137,3 +137,16 @@ def test_v071_hotfix_notes_explain_the_transcription_fix() -> None:
     assert "metadata_errors" in notes
     assert "pip install --upgrade \"moviestar==0.7.1\"" in notes
     assert "SYSTRAN/faster-whisper/issues/1492" in notes
+
+
+def test_media_ci_gates_broad_suites_on_loudness_regressions() -> None:
+    workflow = TEST_WORKFLOW.read_text(encoding="utf-8")
+    gate = workflow.index("- name: Check bounded loudness before broad suites")
+    fast = workflow.index("- name: Run fast tests", gate)
+    full = workflow.index("- name: Run full suite", gate)
+    block = workflow[gate:fast]
+    assert gate < fast < full
+    assert "app/tests/test_loudness_probe_windows.py" in block
+    assert "app/tests/test_loudness_probe_json.py" in block
+    assert "continue-on-error" not in block
+    assert "if:" not in block

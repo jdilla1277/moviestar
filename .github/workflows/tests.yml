@@ -160,6 +160,14 @@ jobs:
           pip install -e "./app[url-captions]"
           bin/check-dependency-licenses --extra transcribe --extra url-captions
 
+      # Fail early on the real PCM/AAC window and strict-JSON contracts on
+      # this Linux/FFmpeg build; a macOS-only focused pass is not sufficient.
+      - name: Check bounded loudness before broad suites
+        run: |
+          app/.venv/bin/python -m pytest \
+            app/tests/test_loudness_probe_windows.py \
+            app/tests/test_loudness_probe_json.py -q
+
       # Fast path: everything except slow (whisper) tests. Gives quick
       # signal on most failures even if the slow path breaks.
       - name: Run fast tests
