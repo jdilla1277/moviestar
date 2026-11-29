@@ -190,3 +190,33 @@ def test_download_follows_only_one_first_party_handoff_and_checks_seven_day_file
             assert not out.exists() and len(seen)==expected
         assert not any(k.lower() in ('authorization','cookie','x-moviestar-client') for _,headers in seen for k in headers)
     finally:server.shutdown();server.server_close();thread.join()
+
+
+def test_allowance_rejection_retains_actionable_details_and_request_identity(remote,monkeypatch):
+    calls=[]
+    details={
+        'reason':'processing_allowance','plan':'free',
+        'required_reservation':{'processing_ms':480000,'output_bytes':67117056},
+        'remaining':{'processing_ms':324552,'output_bytes':1000000000},
+        'resets_at':'2026-12-01T00:00:00Z',
+        'reservation_basis':'Maximum execution/output ceiling, not actual processing consumption or video duration.',
+        'plus_capacity_sufficient':True,'job_created':False,
+        'request':{'project_id':P,'revision_id':R,'kind':'final','idempotency_key':'retained'},
+        'recovery':{'reuse_request':True,'automatic_retry':False,'usage_url':'https://service.invalid/activity?view=usage'},
+        'upgrade':{'plan':'plus','action':'request_upgrade','label':'Ask about upgrading to Plus','url':'mailto:support@example.invalid','capacity_sufficient':True,'checkout_available':False},
+    }
+    error={'code':'cloud_job_limit','message':'Required reservation: 480000 ms; remaining: 324552 ms.','details':details,'retryable':False}
+    def request(url,credential,**kwargs):
+        calls.append(kwargs)
+        return 429,{'error':error,'request_id':'synthetic-admission'}
+    monkeypatch.setattr(cloud,'_request',request)
+    command=['cloud','renders','submit',P,'--revision',R,'--kind','final','--idempotency-key','retained']
+    for _ in range(2):
+        result=CliRunner().invoke(cli,command)
+        body=json.loads(result.stdout)
+        assert result.exit_code==1
+        assert body['error']==error
+        assert body['request_id']=='synthetic-admission'
+        assert body['idempotency_key']=='retained'
+        assert '--idempotency-key retained' in body['recovery_command']
+    assert calls==[{'payload':{'revision_id':R,'kind':'final'},'key':'retained'}]*2
