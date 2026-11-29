@@ -135,13 +135,14 @@ moviestar composition model preview --at 0.5 --out changed.png
 moviestar undo
 ```
 
-This is **not yet an automatic edit of all related tracks**. Imported SRT cues
+By default, imported SRT cues
 keep their explicit finished-video timestamps. External microphone recordings,
 voiceovers and music added with `audio add` do too. For example, shortening the
 first scene by one second moves Bob's pictures from 3s to 2s, but an imported
 caption or external voiceover placed at 3s still starts at 3s. A looping music
 bed still runs to the new project end; that does not mean narration has followed
-the pictures. Source audio routed by a scene's `audio_from` is a separate case.
+the pictures. Source audio routed by a scene's `audio_from` is a separate case. For opt-in
+attachment that follows scenes, see the next section.
 
 `scenes set` warns about stored captions remaining at their old positions.
 Do not interpret the absence of an audio warning as confirmation of sync.
@@ -171,7 +172,65 @@ The repeatable acceptance cases in `app/tests/test_spatial_composed_editing.py`
 cover scene shortening, removal, reordering, source-cut scope and exact undo on
 generated three-picture footage. They also render the actual export audio mix
 and measure separate voice/music tones. These checks establish current clock
-semantics; they do not claim that automatic cross-track retiming is implemented.
+semantics. Opt-in attachment is qualified separately in
+`app/tests/test_scene_attached_dialogue.py`.
 
-The #330 invalid-edit cases now require atomic rejection. Automatic scene-attached
-dialogue/caption editing is tracked separately in [#331](https://github.com/jdilla1277/moviestar/issues/331).
+The #330 invalid-edit cases require atomic rejection for fixed-time tracks.
+Attached items use the scene-boundary behavior below.
+
+## Attach dialogue and captions to a scene
+
+Use the stable scene ID when an item should travel with that scene:
+
+```sh
+moviestar audio add reply-mic.wav --as reply-mic --kind voiceover \
+  --scene reply --at 0.25 --from 0 --to 3
+moviestar captions import reply.srt --track dialogue --scene reply
+```
+
+With `--scene`, `--at` and imported cue timestamps are **scene-local result
+time**. Without it they keep their existing finished-video timestamps. A music
+bed can stay fixed at `--at 0` while dialogue follows its scene.
+
+Each caption import still replaces its whole track. Use separate tracks or the
+bulk overlay document to retain cues from several scenes on one shared track.
+
+For an existing mix, run `audio dump --out audio.json`, add `"scene": "reply"`
+to the desired track and change `at` to its offset within that scene, then
+`audio set audio.json --dry-run` and `audio set audio.json`. Do the equivalent
+for frozen captions through `overlays dump` → edit → `overlays set`: add `scene`
+and express `from`, `to` and word-token times relative to that scene. Split cues
+crossing scene boundaries explicitly. Active derived captions still belong to
+their recipe; materialize them before hand-editing.
+
+Reordering or shortening earlier scenes moves attached items together.
+Shortening the owning scene clips their visible/audible range at its new end;
+original text, tokens, audio source range and local timing stay stored. Removing
+a scene retains its items as inactive. They become active again if that stable
+ID returns, and undo restores the prior project. Muted and looped attached audio
+follow the same ownership rules; an attached loop stops at its scene's end.
+Attached fades keep their authored lengths and are truncated with the scene,
+not rescaled. Clipped captions retain their literal text; attachment does not
+rewrite words.
+
+Use `captions dump` to inspect current global `result_range` values alongside
+attached cue `scene_id` and authored `local_range`. Inactive cues have a null
+result range and an `inactive_reason`. Mixed tracks distinguish fixed and
+attached cues; `status` uses the same following/timing-space metadata. The
+editable `overlays dump` keeps attached cue and token timestamps local.
+
+Scene edits report `audio_scene_attachments` with placement, clipping and
+inactivity. Caption clipping/detachment uses the existing overlay reports.
+Fixed audio receives `result_clock_changed_audio_review_required` when the
+scene clock changes, including projects with no caption overlays. Unknown IDs
+are rejected by `audio add --scene` and `captions import --scene`; bulk JSON can
+retain detached IDs so a dump/set round trip does not delete inactive intent.
+
+Attachment controls placement and scene boundaries. It does not time-stretch
+speech for speed ramps or infer a new source offset when you change a picture
+binding. Those edits still require explicit audio/caption authoring. Whole-scene
+reorder and end-shortening are the qualified flow; splitting a passage in the
+middle remains a separate operation. This local spatial-branch format is not a
+Cloud authoring capability; Cloud admission/render parity must be enabled before
+these records are imported or advertised there (tracked in
+[#338](https://github.com/jdilla1277/moviestar/issues/338)).

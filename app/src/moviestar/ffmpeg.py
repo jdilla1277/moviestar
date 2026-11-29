@@ -286,8 +286,8 @@ def _audio_volume_filter(
     if fade_in:
         parts.append(f"afade=t=in:st=0:d={_audio_number(fade_in)}:curve=tri")
     if fade_out:
-        # Validation tolerates a millisecond of timecode rounding. Preserve
-        # (duration - t) / fade_out when the accepted fade exceeds duration:
+        # Scene clipping (or tolerated timecode rounding) can leave a layer
+        # shorter than its authored fade. Preserve (duration - t) / fade_out:
         # shorten afade's nonnegative range and scale its initial amplitude.
         # Merely clamping st to zero would change the authored envelope.
         if fade_out > layer_duration:

@@ -21,7 +21,7 @@ def compile_audio(snapshot, timeline, start, end, fail):
     root=Path(snapshot['root']);spec=snapshot['spec']
     try:
         mix=resolve_audio_mix(spec['audio_mix'],result_duration=timeline.duration_s,
-            base_dir=root,probe_audio=probe_audio)
+            base_dir=root,probe_audio=probe_audio,timeline=timeline)
     except ValueError as exc:
         fail(str(exc))
     selected=[]

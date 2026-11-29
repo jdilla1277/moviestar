@@ -670,6 +670,8 @@ def _validate_audio_mix(audio_mix, where: str = "audio_mix") -> None:
         track_where = f"{where}.tracks[{index}]"
         if not isinstance(track, dict):
             raise SpecValidationError(f"{track_where}: must be an object")
+        if "scene" in track and (not isinstance(track["scene"], str) or not track["scene"]):
+            raise SpecValidationError(f"{track_where}.scene: must be a stable scene ID")
         for field in (
             "id",
             "kind",
@@ -1166,6 +1168,9 @@ def _validate_overlay(
             raise SpecValidationError(
                 f"{where}.{field}: must be a non-empty string"
             )
+    if "scene" in overlay:
+        if overlay.get("kind") != "caption" or not isinstance(overlay["scene"], str) or not overlay["scene"]:
+            raise SpecValidationError(f"{where}.scene: only captions may attach to a stable scene ID")
     if overlay["kind"] not in OVERLAY_KINDS:
         raise SpecValidationError(
             f"{where}.kind: must be one of {', '.join(sorted(OVERLAY_KINDS))}"

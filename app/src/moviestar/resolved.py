@@ -192,7 +192,7 @@ def resolve_overlays(
 ) -> ResolvedOverlays:
     """Resolve stored result/scene timing into planner-ready records.
 
-    Caption cues already carry derived result-time ranges and pass through.
+    Fixed caption cues pass through; attached cues/tokens gain global times.
     Manual records retain their authored ``timing`` block while gaining
     transient top-level ``from``/``to`` values for the existing renderer.
     """
@@ -205,10 +205,13 @@ def resolve_overlays(
             spans_by_scene.setdefault(span.scene_id, []).append(span)
 
     for overlay in overlays:
-        if overlay.get("kind") != "manual":
+        attached_caption = overlay.get("kind") == "caption" and "scene" in overlay
+        if overlay.get("kind") != "manual" and not attached_caption:
             records.append(copy.deepcopy(overlay))
             continue
-        timing = overlay["timing"]
+        timing = ({"space": "scene", "scene": overlay["scene"],
+                   "from": overlay["from"], "to": overlay["to"]}
+                  if attached_caption else overlay["timing"])
         from_s = parse_timecode_string(timing["from"], "overlay.timing.from")
         to_s = parse_timecode_string(timing["to"], "overlay.timing.to")
         record = copy.deepcopy(overlay)
@@ -258,6 +261,13 @@ def resolve_overlays(
             continue
         record["from"] = format_timecode(scene_start + from_s)["text"]
         record["to"] = format_timecode(scene_start + visible_to)["text"]
+        if attached_caption and record.get("tokens"):
+            # Preserve literal text/token correspondence. Highlight consumers
+            # already clip word windows to the visible cue; do not drop words.
+            record["tokens"] = [
+                {**token, "from": format_timecode(scene_start + parse_timecode_string(token["from"], "token.from"))["text"],
+                 "to": format_timecode(scene_start + parse_timecode_string(token["to"], "token.to"))["text"]}
+                for token in record["tokens"]]
         record["resolved_timing"] = {
             "space": "scene",
             "scene": scene_id,
