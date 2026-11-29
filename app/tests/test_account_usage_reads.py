@@ -128,3 +128,34 @@ def test_activity_help_explains_rendered_frames_and_output_byte_scope():
 def test_activity_help_names_both_rendered_inspection_kinds():
     result = CliRunner().invoke(cli, ['account', 'activity', '--help'])
     assert 'asset_screenshot or asset_storyboard' in ' '.join(result.output.split())
+
+@pytest.mark.parametrize('source,grant',[
+    ('complimentary_test',{'id':'10000000-0000-0000-0000-000000000001','expires_at':'2030-01-20T12:00:00Z','kind':'complimentary_test'}),
+    # The service owns the clock; a delayed snapshot is transported, not
+    # reclassified as Free from this client's current time.
+    ('complimentary_test',{'id':'10000000-0000-0000-0000-000000000001','expires_at':'2000-01-20T12:00:00Z','kind':'complimentary_test'}),
+    ('subscription',None),('free',None),
+])
+def test_usage_preserves_server_entitlement_source_and_expiry_without_private_audit(remote,source,grant):
+    _,body=remote
+    expected={'source':source,'test_grant':grant}
+    body['usage']['entitlement']={**expected,'operator':'private operator','reason':'private reason'}
+    if grant is not None:
+        body['usage']['entitlement']['test_grant']={**grant,'owner_email':'private email'}
+    body['usage']['plan']='free' if source=='free' else 'plus'
+    result=invoke('usage')
+    assert result.exit_code==0,result.output
+    assert json.loads(result.output)['usage']['entitlement']==expected
+    assert 'private' not in result.output
+
+@pytest.mark.parametrize('entitlement',[
+    None,{}, {'source':'enterprise','test_grant':None},
+    {'source':'complimentary_test','test_grant':{'id':'invalid','expires_at':'2030-01-20T12:00:00Z','kind':'complimentary_test'}},
+    {'source':'complimentary_test','test_grant':{'id':'10000000-0000-0000-0000-000000000001','expires_at':'2030-01-20T12:00:00','kind':'complimentary_test'}},
+    {'source':'complimentary_test','test_grant':{'id':'10000000-0000-0000-0000-000000000001','expires_at':'2030-01-20T12:00:00Z','kind':'payment'}},
+])
+def test_malformed_entitlement_is_unknown_instead_of_claiming_paid_access(remote,entitlement):
+    _,body=remote;body['usage']['entitlement']=entitlement
+    result=invoke('usage')
+    assert result.exit_code==1
+    assert json.loads(result.output)['error']['code']=='invalid_response'

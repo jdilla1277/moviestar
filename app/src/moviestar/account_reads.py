@@ -8,6 +8,8 @@ from urllib.parse import urlencode, urlsplit
 
 import click
 
+from moviestar.account_plan import public_entitlement
+
 _COUNT_MAX = 2**53 - 1
 _UUID = re.compile(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$", re.I)
 _CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -65,6 +67,11 @@ def _usage(value):
                             "period_start": _date, "resets_at": _date})
     if result is None:
         return None
+    if "entitlement" in value:
+        entitlement = public_entitlement(value["entitlement"])
+        if entitlement is None:
+            return None
+        result["entitlement"] = entitlement
     groups = {
         "limits": ("processing_ms", "output_bytes", "concurrent_jobs"),
         "usage": ("processing_ms", "output_bytes", "reserved_processing_ms", "reserved_output_bytes", "executing_jobs"),
@@ -232,7 +239,10 @@ def register_account_reads(account):
         """Read storage and this month's Cloud allowance for my connected account.
 
         Shows the same used, reserved, remaining and UTC reset values as Web
-        Usage. Local jobs are free. No job, reservation or automatic overage
+        Usage. When supplied by the service, entitlement.source and
+        entitlement.test_grant distinguish subscription from complimentary
+        access and expose its expiry. This is not proof of payment.
+        Local jobs are free. No job, reservation or automatic overage
         charge is created by this read. Missing data is an error, not zero.
 
         Next: 'moviestar account activity --cloud' explains the tasks behind

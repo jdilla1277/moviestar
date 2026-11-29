@@ -254,3 +254,29 @@ def test_completion_refusal_keeps_the_reservation_for_recovery(connected, tmp_pa
     assert payload["status"] == "payment_grace"
     assert payload["reservation_id"] == INSTALLATION
     assert "account open" in payload["hint"]
+
+
+def test_status_preserves_complimentary_grant_without_claiming_payment(connected,monkeypatch):
+    plan=service_plan()
+    plan['plan']='plus'
+    entitlement={'source':'complimentary_test','test_grant':{'id':'10000000-0000-0000-0000-000000000001','expires_at':'2030-04-20T12:00:00Z','kind':'complimentary_test'}}
+    plan['entitlement']={**entitlement,'operator':'private operator'}
+    monkeypatch.setattr('moviestar.account._installation_request',lambda *_args:(200,status_response({'plan_status':'ok','plan':plan}),None))
+    before=connected.read_text()
+    result=CliRunner().invoke(cli,['account','status'])
+    assert result.exit_code==0,result.output
+    payload=json.loads(result.stdout)
+    assert payload['plan']['entitlement']==entitlement
+    assert payload['plan']['billing']['status']=='none'
+    assert 'private operator' not in result.output
+    assert connected.read_text()==before
+
+
+def test_status_malformed_entitlement_keeps_connection_but_not_a_plan(connected,monkeypatch):
+    plan=service_plan();plan['entitlement']={'source':'complimentary_test','test_grant':{'id':'invalid'}}
+    monkeypatch.setattr('moviestar.account._installation_request',lambda *_args:(200,status_response({'plan_status':'ok','plan':plan}),None))
+    result=CliRunner().invoke(cli,['account','status'])
+    payload=json.loads(result.stdout)
+    assert payload['status']=='connected'
+    assert payload['plan_status']=='unavailable'
+    assert payload['plan'] is None
