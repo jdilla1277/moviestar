@@ -7,6 +7,8 @@ agents can copy the command and reproduce manually).
 
 from __future__ import annotations
 
+import bisect
+from array import array
 import json
 import math
 import os
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 
 from moviestar.render_profiles import REVIEW_VIDEO_FILTER, review_video_args
@@ -586,7 +589,9 @@ def build_mix_audio_command(
         "-c:a", "aac",
         "-ar", str(AUDIO_MIX_SAMPLE_RATE),
         "-ac", "2",
-        "-shortest",
+        # Each audio layer is already padded/trimmed to the authored window.
+        # Let the copied video drain independently: -shortest can stop muxing
+        # before reordered H.264 packets at EOF have all been written (#257).
         output_path,
     ]
     return cmd
@@ -1352,9 +1357,11 @@ def build_loudness_probe_command(
     cmd: list[str] = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "info"]
     if start_time is not None:
         cmd += ["-ss", str(start_time)]
-    cmd += ["-i", media_path]
+    # Bound decoded input before loudnorm's lookahead. An output -t stops
+    # encoding later, after the filter has already measured future audio.
     if duration is not None:
         cmd += ["-t", str(duration)]
+    cmd += ["-i", media_path]
     cmd += [
         "-vn",
         "-af",
@@ -1399,7 +1406,7 @@ def run_loudness_probe(
     true_peak: float = -1.5,
     lra: float = 11.0,
 ) -> tuple[dict, list[str]]:
-    """Measure integrated loudness and peak metrics for an audio stream."""
+    """Measure audio loudness; unavailable/non-finite metrics are None."""
     if not os.path.exists(media_path):
         raise FileNotFoundError(f"File not found: {media_path}")
 
@@ -1419,11 +1426,11 @@ def run_loudness_probe(
 
     raw = _parse_loudnorm_json(result.stderr)
     metrics = {
-        "integrated_lufs": _float_metric(raw, "input_i"),
-        "true_peak_dbtp": _float_metric(raw, "input_tp"),
-        "lra_lu": _float_metric(raw, "input_lra"),
-        "threshold_lufs": _float_metric(raw, "input_thresh"),
-        "target_offset_lu": _float_metric(raw, "target_offset"),
+        "integrated_lufs": _finite_metric(raw, "input_i"),
+        "true_peak_dbtp": _finite_metric(raw, "input_tp"),
+        "lra_lu": _finite_metric(raw, "input_lra"),
+        "threshold_lufs": _finite_metric(raw, "input_thresh"),
+        "target_offset_lu": _finite_metric(raw, "target_offset"),
         "normalization_target": {
             "integrated_lufs": target_lufs,
             "true_peak_dbtp": true_peak,
@@ -2070,6 +2077,9 @@ def build_extract_frames_command(
     quality: int = 5,
     start_time: float | None = None,
     duration: float | None = None,
+    *,
+    source_timestamps: bool = False,
+    sample_indices: list[int] | None = None,
 ) -> list[str]:
     """Return the argv used to extract frames at a fixed interval.
 
@@ -2079,15 +2089,51 @@ def build_extract_frames_command(
     Optional start_time / duration scope extraction to a range:
       -ss <start_time>   placed before -i for fast seek
       -t <duration>      placed after -i
+
+    source_timestamps enables inspect's held-frame sampling and input-PTS
+    trace. It preserves keyframe preroll and bounds output by scheduled count.
     """
-    cmd: list[str] = ["ffmpeg", "-y", "-loglevel", "error"]
+    if sample_indices is not None:
+        if (not source_timestamps or duration is None or not sample_indices
+                or any(type(i) is not int or i < 0 for i in sample_indices)
+                or sample_indices != sorted(set(sample_indices))
+                or sample_indices[-1] >= math.ceil(round(duration / interval, 9))):
+            raise ValueError("Invalid prepared-frame sample indices")
+    cmd: list[str] = ["ffmpeg", "-y", "-loglevel", "info" if source_timestamps else "error"]
+    if source_timestamps:
+        cmd += ["-hide_banner", "-nostats", "-copyts", "-start_at_zero"]
     if start_time is not None:
+        if source_timestamps:
+            # Keep keyframe preroll: a VFR frame before the requested start
+            # may still be on screen at the first requested sample.
+            cmd += ["-noaccurate_seek"]
         cmd += ["-ss", str(start_time)]
     cmd += ["-i", video_path]
     if duration is not None:
-        cmd += ["-t", str(duration)]
+        if source_timestamps:
+            # -t is quantized to the output frame time base; an unaligned
+            # endpoint can otherwise drop the final in-range grid sample.
+            count = math.ceil(round(duration / interval, 9))
+            cmd += ["-t", str(count * interval), "-frames:v", str(count if sample_indices is None else len(sample_indices))]
+        else:
+            cmd += ["-t", str(duration)]
+    vf = f"fps=1/{interval},scale={scale_width}:-1"
+    if source_timestamps:
+        # Round incoming timestamps upward onto the output grid. A sample
+        # therefore uses the last source frame at/before that instant, rather
+        # than advancing by half an interval (fps's default nearest rounding).
+        # Record input PTS before fps replaces it with its synthetic grid.
+        vf = (
+            f"showinfo@source=checksum=0,setpts=ceil(PTS-{start_time or 0}/TB),"
+            f"showinfo@sample=checksum=0,fps=1/{interval}:start_time=0:"
+            f"round=up:eof_action=pass,showinfo@output=checksum=0,scale={scale_width}:-1"
+        )
+        if sample_indices is not None:
+            selection = "+".join(f"eq(n,{i})" for i in sample_indices)
+            vf = vf.replace("showinfo@output", f"select='{selection}',showinfo@output")
+        cmd += ["-map", "0:v:0", "-fps_mode", "passthrough"]
     cmd += [
-        "-vf", f"fps=1/{interval},scale={scale_width}:-1",
+        "-vf", vf,
         "-q:v", str(quality),
         "-threads", "1",
         "-strict", "unofficial",
@@ -2143,6 +2189,111 @@ def extract_frames(
 
     paths = sorted(output_dir.glob(f"{source_id}_*.jpg"))
     return paths, cmd
+
+
+def _inspection_timestamps(trace, label: str) -> tuple[array, Fraction]:
+    """Read one clock into compact native PTS records, without retaining logs."""
+    trace.seek(0)
+    pts = array("q")
+    bases = set()
+    try:
+        for line in trace:
+            if f"[showinfo@{label} " not in line:
+                continue
+            base = re.search(r"config in time_base:\s*(\d+/\d+)", line)
+            if base:
+                bases.add(base.group(1))
+            frame = re.search(r"\bn:\s*(\d+)\s+pts:\s*(\S+)\s+pts_time:", line)
+            if frame:
+                n, value = int(frame[1]), int(frame[2])
+                if n != len(pts) or (pts and value < pts[-1]):
+                    raise ValueError("Invalid presentation order")
+                pts.append(value)
+        if len(bases) != 1 or not pts:
+            raise ValueError("Missing timestamp clock")
+        time_base = Fraction(bases.pop())
+        if time_base <= 0:
+            raise ValueError("Invalid time base")
+    except (ValueError, ZeroDivisionError, OverflowError) as exc:
+        raise RuntimeError("Could not establish source timestamps for inspection frames") from exc
+    return pts, time_base
+
+
+def extract_inspection_frames(
+    video_path: str,
+    interval: float,
+    output_dir: Path,
+    source_id: str,
+    scale_width: int,
+    start_time: float,
+    duration: float,
+    *,
+    sample_indices: list[int] | None = None,
+    decode_seek_time: float | None = None,
+) -> tuple[list[Path], list[float], list[str]]:
+    """Sample held source frames and retain millisecond source presentation times.
+
+    One seek/decode serves the whole window. Traces record source PTS
+    (relative to container start), rebased input PTS and actual fps output PTS.
+    This avoids reconstructing timestamps from either a quantized seek offset
+    or the requested decimal interval.
+    Optional sample_indices selects a bounded subset of that same output grid,
+    before JPEG encoding; timestamps are still observed after selection.
+    decode_seek_time can fast-seek input before a selected global-grid sample
+    without rebasing that grid. Retained keyframe preroll still supplies held
+    frames. Cloud skim uses one bounded seek per selected image.
+    No nominal frame rate or output-sequence position is treated as source PTS.
+    """
+    if not os.path.exists(video_path):
+        raise FileNotFoundError(f"File not found: {video_path}")
+    check_ffmpeg_available()
+    cmd = build_extract_frames_command(
+        video_path, interval, str(output_dir / f"{source_id}_%06d.jpg"),
+        scale_width, start_time=start_time, duration=duration,
+        source_timestamps=True, sample_indices=sample_indices,
+    )
+    if decode_seek_time is not None:
+        if (start_time != 0 or sample_indices is None or not math.isfinite(decode_seek_time)
+                or not 0 <= decode_seek_time <= sample_indices[0] * interval):
+            raise ValueError("Invalid prepared-frame decode seek")
+        cmd[cmd.index("-ss") + 1] = str(decode_seek_time)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    # Load can cover hours, while inspect covers a small window. Spool verbose
+    # FFmpeg traces to a temporary file rather than keeping every log line and
+    # a Fraction object per decoded input frame in memory. Only compact native
+    # PTS records and selected output times survive parsing.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as trace:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=trace, text=True)
+        if result.stderr:  # Also supports injected subprocess results in tests.
+            trace.write(result.stderr)
+        if result.returncode != 0:
+            trace.seek(0, os.SEEK_END)
+            trace.seek(max(0, trace.tell() - 65536))
+            failed = subprocess.CompletedProcess(cmd, result.returncode, result.stdout, trace.read())
+            raise RuntimeError(_failure_message("ffmpeg", failed))
+        # Shared load directories can contain IDs such as camera_close or
+        # camera_2 alongside camera. Only this source's numeric sequence is
+        # an output of this decode; foreign frames must not acquire its PTS.
+        pattern = re.compile(re.escape(source_id) + r"_([0-9]+)\.jpg")
+        paths = sorted(
+            (path for path in output_dir.iterdir()
+             if path.is_file() and pattern.fullmatch(path.name)),
+            key=lambda path: int(path.stem[len(source_id) + 1:]),
+        )
+        # Audio-only container tails may have no video images in the window.
+        if not paths:
+            return [], [], cmd
+        source_pts, source_base = _inspection_timestamps(trace, "source")
+        decoded_pts, decoded_base = _inspection_timestamps(trace, "sample")
+        output_pts, output_base = _inspection_timestamps(trace, "output")
+        if len(source_pts) != len(decoded_pts) or len(output_pts) < len(paths):
+            raise RuntimeError("Could not establish source timestamps for inspection frames")
+        times = []
+        for pts in output_pts[:len(paths)]:
+            tick = pts * output_base / decoded_base
+            selected = max(0, bisect.bisect_right(decoded_pts, tick) - 1)
+            times.append(round(float(source_pts[selected] * source_base), 3))
+        return paths, times, cmd
 
 
 def build_storyboard_frame_command(

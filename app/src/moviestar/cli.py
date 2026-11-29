@@ -76,6 +76,7 @@ from moviestar.ffmpeg import (
     render_segments,
     extract_frame,
     extract_frames,
+    extract_inspection_frames,
     measure_region_stability,
     render_selection_frame,
     render_target_grid_frame,
@@ -1059,6 +1060,8 @@ ACCOUNT COMMANDS
   account connect EMAIL  Ask Moviestar to email the human an account claim.
   cloud                 Work with Cloud projects, private assets and developer guides.
   account status         Show approval or connection state for this install.
+  account usage          Read storage and monthly Cloud allowance.
+  account activity       Read tasks and their allowance consumption.
   account disconnect     Revoke this install; local editing keeps working.
   account keys           Open the website to create or manage API keys.
   account open           Open the human's account page; --email-link EMAIL requests sign-in mail.
@@ -2824,12 +2827,13 @@ def _emit_load_dry_run(
     # the dir nor the pattern path is created — purely a string
     # computation that mirrors what create_workspace would build.
     project_dir = (Path.cwd() / MOVIESTAR_DIR).resolve()
-    frames_pattern = str(project_dir / FRAMES_DIR / f"{source_id}_%04d.jpg")
+    frames_pattern = str(project_dir / FRAMES_DIR / f"{source_id}_%06d.jpg")
     ffmpeg_cmd = build_extract_frames_command(
         abs_source,
         interval,
         frames_pattern,
-        scale_width=thumb_width,
+        scale_width=thumb_width, start_time=0.0, duration=duration_seconds,
+        source_timestamps=True,
     )
 
     source_dict: dict = {
@@ -3064,6 +3068,18 @@ def probe(video: str, loudness: bool, from_tc: str | None, to_tc: str | None) ->
             },
             "ffmpeg_command": cmd,
         }
+        unavailable = [key for key in (
+            "integrated_lufs", "true_peak_dbtp", "lra_lu", "threshold_lufs",
+            "target_offset_lu",
+        ) if metrics[key] is None]
+        if unavailable:
+            _add_warnings(result, [_warning(
+                "loudness_metrics_unavailable",
+                "FFmpeg could not measure some loudness metrics for this window. "
+                "Their values are null. Try a longer range for integrated "
+                "loudness; silent audio may remain unmeasurable.",
+                unavailable_metrics=unavailable,
+            )])
 
     click.echo(json.dumps(result, indent=2))
 
@@ -4086,6 +4102,11 @@ def skim(
     review at intervals finer than the pre-built index, use
     'moviestar inspect'.
 
+    New indexes separate actual decoded source time (timecode) from the
+    requested prepared-grid time (requested_timecode). Range filtering remains
+    inclusive on that requested grid. Legacy image-only indexes stay explicitly
+    nominal; no image is re-extracted or relabelled as decoded during reads.
+
     Transcript is segment-level by default (compact). Pass --words to
     include word-by-word timing when you need frame-exact trim points.
 
@@ -4143,13 +4164,16 @@ def skim(
             f"Range {from_s}s-{to_s}s exceeds video duration of {duration_seconds}s",
         )
 
-    if text_only:
+    if text_only or fmt == "text":
         frames_in_range: list[dict] = []
         thumbnails: list[dict] = []
         frames_omitted: list[dict] = []
     else:
         # Build thumbnail list
-        all_frames = list_frames(source)
+        try:
+            all_frames = list_frames(source)
+        except ValueError as exc:
+            _error_exit("skim", str(exc))
         frames_in_range = filter_frames_by_range(all_frames, from_s, to_s)
         thumbnails = subsample_frames(frames_in_range, count)
 
@@ -4160,7 +4184,7 @@ def skim(
         # about the dropped *list*, not the dropped *content*).
         sampled_paths = {t["path"] for t in thumbnails}
         frames_omitted = [
-            {"path": f["path"], "timecode": f["timecode"]}
+            {key: value for key, value in f.items() if key != "image"}
             for f in frames_in_range
             if f["path"] not in sampled_paths
         ]
@@ -4182,7 +4206,7 @@ def skim(
     #      to widen, use --words for precise text timing, or re-load finer.
     #   2. Range extends past last indexed frame — mention the gap explicitly.
     #   3. Healthy — standard narrowing hint.
-    last_indexed = frames_in_range[-1]["timecode"]["seconds"] if frames_in_range else None
+    last_indexed = frames_in_range[-1].get("requested_timecode", frames_in_range[-1]["timecode"])["seconds"] if frames_in_range else None
 
     # Issue #27: hint reflects post-action state. Three geometry
     # branches as before (zero-thumbnails / past-end-of-range /
@@ -4245,6 +4269,9 @@ def skim(
         _emit_transcript_text("skim", transcript_out, skip_reason)
         return
 
+    if not text_only and not source.get("frame_index") and not frames_skip_reason:
+        hint += " Legacy index: labels are nominal prepared-index times, not decoded frame times. Use inspect for fresh decoded-time frames."
+
     result = {
         "range": {
             "from": format_timecode(from_s),
@@ -4268,6 +4295,10 @@ def skim(
     else:
         result.update(
             {
+                "sampling": {
+                    "time_basis": "decoded_source_time" if source.get("frame_index") else "nominal_prepared_index",
+                    "range_filter": "inclusive_requested_index_timestamps" if source.get("frame_index") else "inclusive_nominal_index_timestamps",
+                },
                 "thumbnails": thumbnails,
                 "available_frames": len(frames_in_range),
                 "thumbnails_returned": len(thumbnails),
@@ -4606,6 +4637,27 @@ INSPECT_DEFAULT_INTERVAL_SECONDS = 0.5
 INSPECT_SCALE_WIDTH = 640
 
 
+def _inspect_cached_times(frames_out: Path, source_id: str, identity: dict) -> list[float] | None:
+    """An image-only or incomplete cache cannot establish frame identity."""
+    try:
+        manifest = json.loads((frames_out / "source-times.json").read_text())
+        paths = sorted(frames_out.glob(f"{source_id}_inspect_*.jpg"))
+        entries = manifest["frames"]
+        if (
+            manifest["identity"] != identity
+            or not entries
+            or [entry["file"] for entry in entries] != [path.name for path in paths]
+            or any(not path.is_file() or path.stat().st_size == 0 for path in paths)
+        ):
+            return None
+        times = [entry["seconds"] for entry in entries]
+        if not all(type(value) in (int, float) and math.isfinite(value) and value >= 0 for value in times):
+            return None
+        return times if times == sorted(times) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 @cli.command()
 @project_workspace_option
 @click.option("--from", "from_tc", required=True, help="Start timecode of the range.")
@@ -4666,7 +4718,7 @@ INSPECT_SCALE_WIDTH = 640
     "envelope with status: 'would_extract', dry_run: true, "
     "would_write_to (deterministic frames subdir), "
     "would_reuse_cache (true if a real call would hit cache, false "
-    "if it would extract fresh — detected by subdir-existence), "
+    "if it would extract fresh — requires complete images and source timing), "
     "and would_extract_frames_count. --inline has no effect "
     "(no frames to embed).",
 )
@@ -4698,10 +4750,15 @@ def inspect(
     already 240 frames per call without scene-boundary resets. Scene
     compositions may return more. Wider overviews are skim's job.
 
-    Without scenes, thumbnails land at from_s, from_s+interval, ...,
+    Without scenes, sample requests land at from_s, from_s+interval, ...,
     stopping strictly before to_s. So a 10s range at 0.5s interval
     returns 20 frames (5.0, 5.5, ..., 14.5), not 21 — the upper bound
-    is exclusive.
+    is exclusive. Each thumbnail's requested_timecode identifies that sample;
+    timecode identifies the displayed source frame's presentation time (rounded
+    to milliseconds). Sampling uses the last decoded frame at or before each FFmpeg sample tick;
+    FFmpeg quantizes the requested grid to its representable output time base. Fractional cadence or held VFR
+    frames can therefore have earlier, repeated timecodes. If the video starts
+    later than the first request, its first available frame is used.
 
     For scene compositions, sampling restarts at each overlapping scene:
     one thumbnail at the beginning of the scene's requested window, then
@@ -4740,9 +4797,9 @@ def inspect(
     same envelope shape with ``dry_run: true``, ``status:
     "would_extract"``, top-level ``would_write_to`` (the deterministic
     frames subdir), ``would_reuse_cache`` (true if a real call would
-    hit cache, false if it would extract fresh — detected by
-    subdir-existence + 1+ frames, the same signal the real call
-    uses), and ``would_extract_frames_count`` (the exact selected count;
+    hit cache, false if it would extract fresh — requires complete images and
+    source-timestamp metadata matching the source and sampling arguments),
+    and ``would_extract_frames_count`` (the scheduled sample count;
     for scenes this is the sum of the per-scene counts). Drops ``thumbnails``,
     ``thumbnails_returned`` (don't exist until extraction); drops
     ``extraction.frames_dir`` and ``extraction.cached`` (now top-
@@ -4857,8 +4914,8 @@ def inspect(
             f"--interval must be at least {INSPECT_MIN_INTERVAL_SECONDS} seconds",
         )
 
-    # Guardrail: interval too coarse for the requested range. ffmpeg's
-    # fps=1/interval filter yields the first frame at t=0 and the next at
+    # Guardrail: interval too coarse for the requested range. Sampling
+    # yields the first frame at t=0 and the next at
     # t=interval — if the range is shorter, you only get a single frame,
     # which surprises users ("--from 20 --to 20.5 --interval 0.5 = 1 frame").
     # Refuse and suggest a concrete interval.
@@ -4874,18 +4931,8 @@ def inspect(
             "range with --from/--to.",
         )
 
-    # Deterministic output path — repeat calls with identical args land here.
-    # Round-to-ms in the subdir name so "20.0" and "20" hit the same cache
-    # and so float noise like "43.300000000000004" doesn't leak into paths.
-    inspect_root = get_project_dir() / INSPECT_FRAMES_DIR
-    subdir_name = (
-        f"{source_id}_{round(from_s, 3)}_{round(to_s, 3)}_"
-        f"{round(interval, 3)}_{width}"
-    )
-    frames_out = inspect_root / subdir_name
-
-    # Frame count for the range. ffmpeg's `fps=1/interval` filter
-    # samples at t=0, interval, 2*interval, ... while t < range_duration
+    # Scheduled frame count for the range: t=0, interval, 2*interval, ...
+    # while t < range_duration
     # (the upper bound is exclusive, per the docstring). math.ceil(D/I)
     # produces the right count for both the aligned case (D == k*I →
     # k frames at 0, I, ..., (k-1)*I) and the unaligned case
@@ -4896,13 +4943,29 @@ def inspect(
     # claimed 4 frames for the 1.5/0.5 case where the real call
     # extracts 3).
     expected_frame_count = math.ceil(round(range_duration / interval, 9))
-    cached = (
-        frames_out.exists()
-        and len(sorted(frames_out.glob(f"{source_id}_inspect_*.jpg"))) >= 1
+    try:
+        source_stat = Path(source_path).stat()
+        source_signature = [source_stat.st_size, source_stat.st_mtime_ns, source_stat.st_ctime_ns]
+    except OSError:
+        source_signature = None
+    cache_identity = {
+        "version": 2, "source": source_path, "signature": source_signature,
+        "from": from_s, "to": to_s, "interval": interval, "width": width,
+    }
+    # Readable milliseconds plus exact identity: nearby requests and replaced
+    # sources must not overwrite images returned by an earlier response.
+    fingerprint = hashlib.sha256(json.dumps(cache_identity, sort_keys=True).encode()).hexdigest()[:16]
+    inspect_root = get_project_dir() / INSPECT_FRAMES_DIR
+    subdir_name = (
+        f"{source_id}_{round(from_s, 3)}_{round(to_s, 3)}_"
+        f"{round(interval, 3)}_{width}_pts_v2_{fingerprint}"
     )
+    frames_out = inspect_root / subdir_name
+    frame_times = _inspect_cached_times(frames_out, source_id, cache_identity)
+    cached = source_signature is not None and frame_times is not None
 
     # Issue #36 stage 2: dry-run forks at the side-effect boundary.
-    # Validation, cache detection (subdir-existence + 1+ frames), and
+    # Validation, complete-image/timestamp cache detection, and
     # frame-count prediction all run identically. Below, dry-run
     # builds the would-be ffmpeg argv via the pure builder, slices
     # the transcript (pure read), and emits the envelope without
@@ -4911,7 +4974,7 @@ def inspect(
         # Pure ffmpeg argv — same args the real call would use.
         # `output_pattern` mirrors what extract_frames builds internally
         # so the agent sees the actual would-be argv, not a placeholder.
-        output_pattern = str(frames_out / f"{source_id}_inspect_%04d.jpg")
+        output_pattern = str(frames_out / f"{source_id}_inspect_%06d.jpg")
         ffmpeg_cmd = build_extract_frames_command(
             source_path,
             interval,
@@ -4919,6 +4982,7 @@ def inspect(
             scale_width=width,
             start_time=from_s,
             duration=range_duration,
+            source_timestamps=True,
         )
         transcript_out, skip_reason, words_unavailable_reason = (
             _slice_transcript_for_response(source, from_s, to_s, words)
@@ -4982,7 +5046,7 @@ def inspect(
             import shutil as _shutil
             _shutil.rmtree(frames_out)
         try:
-            frame_paths, _argv = extract_frames(
+            frame_paths, frame_times, _argv = extract_inspection_frames(
                 source_path,
                 interval,
                 frames_out,
@@ -4991,6 +5055,11 @@ def inspect(
                 start_time=from_s,
                 duration=range_duration,
             )
+            (frames_out / "source-times.json").write_text(json.dumps({
+                "identity": cache_identity,
+                "frames": [{"file": path.name, "seconds": seconds}
+                           for path, seconds in zip(frame_paths, frame_times)],
+            }))
         except FFmpegNotFoundError as exc:
             _error_exit("inspect", str(exc))
         except FileNotFoundError as exc:
@@ -4998,11 +5067,12 @@ def inspect(
         except RuntimeError as exc:
             _error_exit("inspect", f"Frame extraction failed: {exc}")
 
-    # Frame N (1-indexed) → from_s + (N-1) * interval
+    # Output-grid positions are requests; the decoded source clock is separate.
     thumbnails = [
         {
             "path": str(p.resolve()),
-            "timecode": format_timecode(from_s + i * interval),
+            "timecode": format_timecode(round(frame_times[i], 3)),
+            "requested_timecode": format_timecode(round(from_s + i * interval, 3)),
         }
         for i, p in enumerate(frame_paths)
     ]
@@ -5150,6 +5220,17 @@ def watch(
     same contract as 'clip' (the deliverable-framed sibling on the
     same extraction engine).
 
+    Without a composition, including trim-only projects, timecodes also
+    use source-time: watch at zero starts at the original file's zero,
+    not the authored trim. The default path can apply an authored audio mix;
+    --source selects raw source audio as well. Use export for the edited result.
+
+    Responses identify the requested range's clock with clock: "source"
+    or "result" in both dry-run and real calls. Source extraction includes
+    source_id and the original file path; compositions retain per-slot source
+    mappings in scene_windows. The output MP4 starts its own clock at zero;
+    measured actual duration does not establish an exact source-frame boundary.
+
     Default is stream-copy (fast, ±keyframe alignment). Pass --precise
     for frame-accurate re-encoding when exact boundaries matter. --review
     also re-encodes, fitting the finished image inside an orientation-aware
@@ -5292,6 +5373,8 @@ def watch(
             "status": "would_extract",
             "would_extract_to": abs_output,
             "source": os.path.realpath(source_path),
+            "source_id": source_id,
+            "clock": "source",
             "range": {
                 "requested": {
                     "from": format_timecode(from_s),
@@ -5371,6 +5454,8 @@ def watch(
         "status": "extracted",
         "out": abs_output,
         "source": os.path.realpath(source_path),
+        "source_id": source_id,
+        "clock": "source",
         "range": {
             "requested": {
                 "from": format_timecode(from_s),
@@ -5747,6 +5832,7 @@ def _watch_scene_layout_composition(
     audio_dropped_note = artifacts["audio_dropped_note"]
     base_result: dict = {
         "mode": "scene_composition",
+        "clock": "result",
         "composition_type": "scenes",
         "output_fps": artifacts["output_fps"],
         "composition_canvas": plan["canvas"],
@@ -7730,17 +7816,11 @@ def _storyboard_cap_suggestion(range_duration: float) -> float:
 def _compact_timecode_label(seconds: float) -> str:
     """Short burn-in label: M:SS or H:MM:SS, with milliseconds only when
     the sampling is sub-second (labels stay glanceable at tile size)."""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = seconds - hours * 3600 - minutes * 60
-    frac = round(secs - int(secs), 3)
-    if frac:
-        sec_text = f"{secs:06.3f}".rstrip("0").rstrip(".")
-    else:
-        sec_text = f"{int(secs):02d}"
-    if hours:
-        return f"{hours}:{minutes:02d}:{sec_text}"
-    return f"{minutes}:{sec_text}"
+    hours, minutes, secs = format_timecode(seconds)["text"].split(":")
+    sec_text = secs.rstrip("0").rstrip(".")
+    if int(hours):
+        return f"{hours}:{minutes}:{sec_text}"
+    return f"{int(minutes)}:{sec_text}"
 
 
 def _storyboard_plan(
@@ -8418,11 +8498,13 @@ def _timeline_output(timeline) -> dict:
     help="Snap --from / --to outward to whole words in the transcript "
     "so cuts don't fall mid-syllable. Requires a transcript.",
 )
+@click.option("--dry-run",is_flag=True,help="Show proposed ranges and undo depth without saving.")
 def trim(
     from_tc: str | None,
     to_tc: str | None,
     source_arg: str | None,
     snap: bool,
+    dry_run: bool,
 ) -> None:
     """Trim to a timecode range. Appends to the edit spec.
 
@@ -8542,14 +8624,21 @@ def trim(
 
     try:
         new_spec = append_trim(spec, source_id, from_s, to_s, source_duration)
-        save_spec(new_spec, command="trim")
+        candidate = append_revision(spec,new_spec,"trim")
+        validate_spec(candidate)
+        if not dry_run and new_spec!=spec:
+            save_spec(new_spec, command="trim")
     except SpecValidationError as exc:
         _error_exit("trim", str(exc))
 
     new_timeline = resolve_source(new_spec, source_id, source_duration)
-    new_op = get_source(new_spec, source_id)["operations"][-1]
+    new_op = {"type":"trim","from":format_timecode(from_s)["text"],"to":format_timecode(to_s)["text"]}
 
     result: dict = {
+        "status": "would_apply" if dry_run else "committed" if new_spec!=spec else "unchanged",
+        "dry_run":dry_run,"writes_spec":not dry_run and new_spec!=spec,
+        "changes":new_spec!=spec,"current_undo_remaining":len(spec["revisions"]),
+        "projected_undo_remaining":len(candidate["revisions"]),
         "operation": _op_for_envelope(new_op),
     }
     if snap:
@@ -8597,6 +8686,8 @@ def trim(
         code="trim_result_clock_changed_overlays_stale",
         change_label="trim",
     )
+    if dry_run:
+        result["hint"]="Proposed ranges only; nothing saved. Run the same trim without --dry-run to apply."
     click.echo(json.dumps(result, indent=2))
 
 
@@ -24512,6 +24603,9 @@ def concat(
     each source's current edits and stored as source-time on disk. If
     you later trim or cut a source, the composition does not change.
     Re-run `concat` to bring new edits into the final video.
+    A range crossing earlier cuts expands into one stored segment per
+    retained span, preserving its framing. Removed footage stays excluded;
+    segments_count reports the stored spans.
 
     \b
     --audio-from <source-id> (multicam audio routing):
@@ -24917,11 +25011,13 @@ def concat(
     is_flag=True,
     help="Undo only when the latest revision changed scenes or motion.",
 )
+@click.option("--dry-run",is_flag=True,help="Show whole-command restoration without saving.")
 def undo(
     source_arg: str | None,
     undo_overlays: bool,
     undo_audio: bool,
     undo_composition: bool,
+    dry_run: bool,
 ) -> None:
     """Undo the last command.
 
@@ -25038,7 +25134,8 @@ def undo(
         except SpecValidationError as exc:
             _error_exit("undo", str(exc))
         try:
-            save_spec(new_spec, record=False)
+            if not dry_run:
+                save_spec(new_spec, record=False)
         except SpecValidationError as exc:
             _error_exit("undo", str(exc))
         undone = {
@@ -25046,8 +25143,9 @@ def undo(
             "fields": sorted(popped["changed"]),
         }
         result = {
-            "status": "command_undone",
-            "writes_spec": True,
+            "status": "would_undo" if dry_run else "command_undone",
+            "dry_run":dry_run,
+            "writes_spec": not dry_run,
             "undone": undone,
             "revisions_remaining": len(new_spec.get("revisions") or []),
         }
@@ -25092,6 +25190,8 @@ def undo(
             code="undo_result_clock_changed_overlays_stale",
             change_label="undo",
         )
+        if dry_run:
+            result["hint"]="Proposed whole-command restoration only; nothing saved. Run undo without --dry-run to apply."
         click.echo(json.dumps(result, indent=2))
         return
 
@@ -25137,6 +25237,10 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
     a clean empty state as one atomic revision (the typical "start over"
     hatch; safer and clearer than looping ``moviestar undo`` until it
     errors).
+
+    Replacement changes editing instructions within the current project; it cannot
+    add, remove, or change Cloud provenance. Keep that origin block unchanged
+    when editing a spec dumped by ``moviestar spec``.
 
     Output shapes (read commands return raw state; write commands
     return a confirmation envelope):
@@ -25243,6 +25347,10 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
             {"id": s["id"], "path": s["path"]} for s in project["sources"]
         ]
         new_spec = empty_spec(seed_sources)
+        # Reset editing instructions, not the draft's Cloud origin. Provenance
+        # is deliberately outside the undo journal and must survive both steps.
+        if "provenance" in current_spec:
+            new_spec["provenance"] = copy.deepcopy(current_spec["provenance"])
         try:
             new_spec = save_spec(new_spec, command="spec")
         except SpecValidationError as exc:
@@ -25305,6 +25413,19 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
             "spec",
             f"Spec source IDs {spec_ids} do not match project source IDs "
             f"{project_ids}. Replacing a spec across projects is not supported.",
+        )
+
+    # The Cloud origin is project context, not an undoable editing family.
+    # A replacement may not silently reattribute the instructions or erase
+    # their base. Run the same guard before dry-run and before a real save.
+    if new_spec.get("provenance") != current_spec.get("provenance"):
+        _error_exit_with_hint(
+            "spec",
+            "Replacement provenance must match the current spec. Adding, "
+            "removing, or changing Cloud origin with --edit is not supported.",
+            "Start from 'moviestar spec', keep its provenance block unchanged "
+            "(or absent), and edit only the editing instructions.",
+            reason="provenance_mismatch",
         )
 
     try:

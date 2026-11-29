@@ -225,10 +225,7 @@ def parse_timecode_string(text: str, where: str) -> float:
 def _format_timecode_string(seconds: float) -> str:
     """Format float seconds as an on-disk timecode string. Mirror of
     :func:`parse_timecode_string`."""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = seconds - hours * 3600 - minutes * 60
-    return f"{hours}:{minutes:02d}:{secs:06.3f}"
+    return format_timecode(seconds)["text"]
 
 
 # ---------- Validation ----------
@@ -821,6 +818,25 @@ def _validate_spec_state(spec: dict) -> None:
             f"spec: unsupported version {spec['version']!r}; "
             f"expected {SCHEMA_VERSION!r}"
         )
+
+    # Optional portable origin. This is a sync hint, never authorization or
+    # the identity of a locally modified draft. It is not an undo family.
+    if "provenance" in spec:
+        origin = spec["provenance"]
+        keys = {"project_id", "base_revision_id", "base_document_sha256", "engine_version", "contract_version"}
+        if not isinstance(origin, dict) or set(origin) != keys:
+            raise SpecValidationError("spec.provenance: expected complete portable origin metadata")
+        import re
+        for key in ("project_id", "base_revision_id"):
+            if not isinstance(origin[key], str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", origin[key]):
+                raise SpecValidationError(f"spec.provenance.{key}: expected canonical UUID")
+        for key, length in (("base_document_sha256", 64), ("engine_version", 40)):
+            if key == "base_document_sha256" and origin[key] is None:
+                continue
+            if not isinstance(origin[key], str) or not re.fullmatch(r"[0-9a-f]{%d}" % length, origin[key]):
+                raise SpecValidationError(f"spec.provenance.{key}: invalid fingerprint or engine pin")
+        if origin["contract_version"] != "cloud-editing-v1":
+            raise SpecValidationError("spec.provenance.contract_version: unsupported origin contract")
 
     _require_field(spec, "sources", "spec")
     sources = spec["sources"]
@@ -2664,6 +2680,8 @@ def append_trim(
         )
 
     new_spec = json.loads(json.dumps(spec))  # deep copy
+    if from_s == 0 and abs(to_s - effective) < 1e-9:
+        return new_spec
     target = get_source(new_spec, source_id)
     target["operations"].append(_trim_op(from_s, to_s))
     validate_spec(new_spec)
@@ -2748,6 +2766,8 @@ def set_composition(
     tuples in result-time per source. Each is resolved through that
     source's current timeline at this moment — the resulting
     composition stores SOURCE-TIME, so future per-source edits don't shift it.
+    A range crossing prior cuts expands into one segment per retained span,
+    with the requested framing copied to each.
 
     Bounds checks per source mirror :func:`append_trim`:
 
@@ -2807,21 +2827,25 @@ def set_composition(
                 f"result duration of {timeline.effective_duration}s"
             )
 
-        # Snapshot to source-time at this moment (D6).
-        src_from = result_to_source_time(
-            timeline.source_segments, result_from
-        )
-        src_to = result_to_source_time(
-            timeline.source_segments, result_to, at_end=True
-        )
-        segment_record = {
-            "source": sid,
-            "source_from": _format_timecode_string(src_from),
-            "source_to": _format_timecode_string(src_to),
-        }
-        if framings is not None and framings[i] is not None:
-            segment_record["framing"] = framings[i]
-        resolved.append(segment_record)
+        # Keep point-lookup bounds/tolerances, then snapshot every retained
+        # source span. Mapping only the outer endpoints restores cut holes.
+        result_to_source_time(timeline.source_segments, result_from)
+        result_to_source_time(timeline.source_segments, result_to, at_end=True)
+        for src_from, src_to in _apply_trim_to_segments(
+            timeline.source_segments, result_from, result_to
+        ):
+            # A float remainder at an exact seam can collapse to an empty
+            # span after the helper rounds to stored millisecond precision.
+            if src_from >= src_to:
+                continue
+            segment_record = {
+                "source": sid,
+                "source_from": _format_timecode_string(src_from),
+                "source_to": _format_timecode_string(src_to),
+            }
+            if framings is not None and framings[i] is not None:
+                segment_record["framing"] = framings[i]
+            resolved.append(segment_record)
         composition_duration += result_to - result_from
 
     # M14 step 1.4 + 1.5: validate audio_from. Anchor = source-time of

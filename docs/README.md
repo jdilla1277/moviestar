@@ -7,6 +7,10 @@ AI agents. Start with the path that matches your task:
   transcription, supplied captions, or diarization.
 - [Getting started](getting-started.md) — install Moviestar and produce a
   first verified edit.
+- [Sharing with Moviestar](sharing-guide.md) — ask your agent to share a finished
+  video, email its link, and manage access.
+- [Leaving feedback](feedback-guide.md) — write a report with your agent, review
+  what it contains, and send it to the Moviestar team.
 - [Agent guide](agent-guide.md) — understand project state, time spaces,
   structured output, composition, and verification.
 - [Transcription and repair](../plugins/moviestar/skills/moviestar/references/transcription.md)
@@ -21,6 +25,10 @@ AI agents. Start with the path that matches your task:
   Codex plugin or copy the portable skill to another compatible agent.
 - [Skill validation](skill-validation.md) — review the scaffold, installation,
   and source-blind editing evidence.
+- [CI media setup](ci-media-setup.md) — Ubuntu FFmpeg package provenance,
+  verified download caching, setup deadlines and failure-path checks.
+- [v0.8.5 release notes](releases/v0.8.5.md) — truthful frame clocks, complete
+  picture endings, saved Cloud edits and bounded verified delivery.
 - [v0.8.4 release notes](releases/v0.8.4.md) — local editing fixes, expanded
   Cloud preview inspection and asset workflows, account-linked feedback and agent guidance.
 - [v0.8.2 release notes](releases/v0.8.2.md) — audio timing, scene exports,
@@ -44,6 +52,8 @@ The CLI's built-in help is the authoritative command reference. Run
 
 - [Accounts from the CLI](accounts.md) — terminal email verification, signup, age and terms consent, and revocable installation approval.
 - [Personal API keys and remote MCP](api-keys.md) — create a key on the website and authenticate a developer-controlled MCP client.
+- [Account usage and Activity](account-usage.md) — storage, monthly Cloud allowance,
+  task history and support links through CLI, HTTP and hosted MCP.
 - [Account assets](account-assets.md) — upload private video, audio, image and
   caption/transcript originals with your approved CLI installation.
 - [Cloud asset storyboards](cloud-storyboard.md) — labeled contact sheets and durable private image retrieval.
@@ -59,4 +69,5 @@ The CLI's built-in help is the authoritative command reference. Run
 - [Cloud watch excerpts](cloud-watch.md) — request private bounded video/audio, reopen durable jobs, and retrieve through the CLI.
 - [Cloud visual skims](cloud-skim.md) — timestamped private thumbnails from a ready Cloud video.
 
-- [Initial Cloud edit checks](cloud-edits.md) — read an unsaved timeline and validate a trim without saving, when advertised by the service.
+- [Cloud edits](cloud-edits.md) — inspect, validate, save and undo a bounded trim on enabled services.
+- [Cloud render delivery](cloud-renders.md) — request an explicit saved revision and verify/download its preview or supported final output.
