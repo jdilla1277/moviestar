@@ -71,6 +71,11 @@ audio cannot be judged from still frames.
   optional inputs start empty.
 - Use `model edit` to customize one occurrence or update the captured shared
   definition. Component definitions remain project-owned across package updates.
+- Animate an element/component with `motion.KEY`, or its picture inside a fixed
+  frame with `media_motion.KEY`. Tracks contain `{at, value}` keys on the scene
+  clock; optional `easing` on the starting key controls its move to the next key:
+  `linear` (default), `ease-in`, `ease-out`, or `ease-in-out`. Edit the whole
+  track with `model edit`; preview at intermediate times before exporting.
 - Inspect `model preview --at TIMECODE --out frame.png --layout-out layout.png`
   and repeat with `--canvas 720x1280` when targeting portrait. Stills and export
   use the same tree. Check text wrapping and clipping with actual content.
