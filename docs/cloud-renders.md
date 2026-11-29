@@ -80,7 +80,18 @@ output is unchanged by cancellation, editing or undo.
 Downloads create a new file without overwrite. They verify the advertised size
 and SHA-256 before reporting `file_saved: true`, and send no account credential
 to storage. An expired transfer can be retried for the same artifact without
-rendering again. The private grant is short-lived and is not a sharing link.
+rendering again. User download links last up to seven days and are bearer
+capabilities: anyone holding one can download until expiry, even after account
+access is withdrawn. New/refresh requests recheck current authorization. Keep
+links private; deleting bytes or revoking storage credentials can stop them sooner.
+
+First-party links tolerate ChatGPT’s `utm_source=chatgpt.com` decoration and
+redirect to an unchanged storage signature. The CLI follows only one same-origin
+first-party handoff to HTTPS private storage, never forwarding account credentials.
+Older direct storage grants remain supported. Install this CLI update before a
+service returning seven-day grants; older clients reject that lifetime. Worker
+grants remain short and lease-bound.
+
 The downloader permits HTTPS storage grants, plus same-origin loopback HTTP
 only when connected to a loopback development service.
 
