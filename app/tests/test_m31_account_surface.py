@@ -8,6 +8,7 @@ import sys
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from moviestar.cli import cli
@@ -698,7 +699,27 @@ def test_disconnect_removes_os_keyring_credential_after_remote_revocation(monkey
     assert "connection" not in json.loads(state_path.read_text())
 
 
-def test_open_returns_account_url_and_opens_browser(monkeypatch):
+@pytest.mark.parametrize("installation_url, expected_url", [
+    (None, "https://trymoviestar.com/account"),
+    ("https://trymoviestar.com/api/v1/account/installation", "https://trymoviestar.com/account"),
+    ("https://example.invalid/api/v1/account/installation", "https://example.invalid/account"),
+])
+def test_open_returns_account_url_and_opens_browser(
+    monkeypatch, tmp_path, installation_url, expected_url
+):
+    state_path = tmp_path / "account.json"
+    if installation_url is not None:
+        state_path.write_text(json.dumps({"installation_url": installation_url}))
+    before = state_path.read_bytes() if state_path.exists() else None
+    monkeypatch.setattr("moviestar.account._account_state_path", lambda: state_path)
+    for name in ("MOVIESTAR_ACCOUNT_URL", "MOVIESTAR_ACCOUNT_INSTALLATION_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("account open must not access network or installation credentials")
+
+    monkeypatch.setattr("moviestar.account.build_opener", forbidden)
+    monkeypatch.setattr("moviestar.account._credential_for_connection", forbidden)
     opened = []
     monkeypatch.setattr("moviestar.account.webbrowser.open", lambda url: opened.append(url) or True)
 
@@ -707,6 +728,7 @@ def test_open_returns_account_url_and_opens_browser(monkeypatch):
     assert result.exit_code == 0, result.stdout
     data = json.loads(result.stdout)
     assert data["status"] == "opened"
-    assert data["url"] == "https://trymoviestar.com/account"
+    assert data["url"] == expected_url
     assert data["opened_browser"] is True
-    assert opened == ["https://trymoviestar.com/account"]
+    assert opened == [expected_url]
+    assert (state_path.read_bytes() if state_path.exists() else None) == before
