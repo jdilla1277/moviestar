@@ -283,7 +283,7 @@ def test_rotation_rejects_geometry_that_would_change_containing_blocks(layout,ch
 
 
 @pytest.mark.skipif(not browser_available(),reason='Chrome and Node required')
-def test_fractional_video_fitting_does_not_jump_when_rotation_crosses_zero(project,tmp_path):
+def test_fractional_video_fitting_matches_native_css_on_both_sides_of_zero(project,tmp_path):
     import subprocess
     import av
     import numpy as np
@@ -299,15 +299,68 @@ def test_fractional_video_fitting_does_not_jump_when_rotation_crosses_zero(proje
         'style':{'object_fit':'fill'},'media_motion':{'rotate':keys(0,0),'scale':keys(1.13,1.13),
             'translate_x':keys('-6.5%','-6.5%')}}
     spec['spatial']['scenes']['interview']['layout']={'background_color':'#07111d','children':[node]}
+    # Different angles can select different native raster filters on Linux.
+    # Compare each pose to independently authored CSS, rather than assuming
+    # two physically different transforms must produce identical bytes.
+    import json
+    from pathlib import Path
+    from moviestar.spatial_layout import _chrome_path
+    from moviestar.spatial_render import _decode,_image_data
+    angles=(0,1e-8,-1e-8)
     images=[]
     with BrowserSession()as browser:
-        for angle in (0,1e-8):
+        for angle in angles:
             node['media_motion']['rotate']=keys(angle,angle);path=tmp_path/f'crossing-{angle}.png'
-            render_spatial_frame(spec,_frame(spec,metadata,.5),{'width':180,'height':160},
+            measured=render_spatial_frame(spec,_frame(spec,metadata,.5),{'width':180,'height':160},
                 project_root=tmp_path,output_path=path,browser_session=browser)
+            if angle==0:
+                # The original fitting-path bug rounded these world pixels.
+                assert measured['media'][0]['rect']==pytest.approx(
+                    {'x':13.79375,'y':20.625,'width':114.4125,'height':76.5575},abs=1e-6)
             with av.open(str(path))as image:images.append(next(image.decode(video=0)).to_ndarray(format='rgb24').astype(int))
-    delta=np.abs(images[0]-images[1]).max(axis=2)
-    changed=np.argwhere(delta>2)
-    assert delta.max()<=2,{'max_error':int(delta.max()),'changed_pixels':len(changed),
-        'bounds_yx':(changed.min(axis=0).tolist(),changed.max(axis=0).tolist())if len(changed)else None,
-        'max_yx':np.unravel_index(delta.argmax(),delta.shape)}
+    source_png=tmp_path/'oracle-source.png';_decode(source,source_png,source_time=.5)
+    helper=(Path(__file__).parents[2]/'experiments/live_browser_preview/browser.mjs').as_uri()
+    script=r"""
+const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
+try{
+ await b.evaluate(`(async()=>{
+  document.body.style.cssText='margin:0';
+  document.body.innerHTML='<div id="scene"><div id="host"><div id="clip"><div id="camera"><div id="picture"></div></div></div></div></div>';
+  const css={scene:'position:relative;overflow:hidden;width:180px;height:160px;background:#07111d',
+   host:'position:absolute;left:20.375px;top:20.625px;width:101.25px;height:67.75px;box-sizing:border-box',
+   clip:'position:absolute;left:0;top:0;width:100%;height:100%;clip-path:content-box',
+   camera:'position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:0 0',
+   picture:'position:absolute;left:0;top:0;width:101.25px;height:67.75px;background-size:101.25px 67.75px;background-position:0 0;background-repeat:no-repeat'};
+  for(const[id,style]of Object.entries(css))document.getElementById(id).style.cssText=style;
+  const image=new Image;image.src=${JSON.stringify(IMAGE)};await image.decode();
+  document.getElementById('picture').style.backgroundImage='url('+JSON.stringify(image.src)+')';
+ })()`);
+ for(const[index,angle]of ANGLES.entries()){
+  await b.evaluate(`(async()=>{document.getElementById('camera').style.transform='translate(-6.5%,0px) scale(1.13) translate(50.625px,33.875px) rotate(${angle}deg) translate(-50.625px,-33.875px)';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
+  const shot=await b.send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:180,height:160,scale:1},captureBeyondViewport:true});
+  const{writeFile}=await import('node:fs/promises');await writeFile(OUT+'/oracle-'+index+'.png',Buffer.from(shot.data,'base64'));
+ }
+}finally{await b.close();}
+"""
+    values={'HELPER':helper,'CHROME':str(_chrome_path()),'OUT':str(tmp_path),
+        'IMAGE':_image_data(source_png),'ANGLES':angles}
+    completed=subprocess.run(['node','--input-type=module','-e',
+        ''.join('const '+key+'='+json.dumps(value)+';'for key,value in values.items())+script],
+        capture_output=True,text=True,timeout=30)
+    assert completed.returncode==0,completed.stdout+completed.stderr
+    references=[]
+    for index in range(len(angles)):
+        with av.open(str(tmp_path/f'oracle-{index}.png'))as image:
+            references.append(next(image.decode(video=0)).to_ndarray(format='rgb24').astype(int))
+    poses=[]
+    for angle,actual,expected in zip(angles,images,references):
+        delta=np.abs(actual-expected).max(axis=2);changed=np.argwhere(delta>2)
+        poses.append({'angle':angle,'max_error':int(delta.max()),'changed_pixels':len(changed),
+            'bounds_yx':(changed.min(axis=0).tolist(),changed.max(axis=0).tolist())if len(changed)else None})
+    # Keep native angle-to-angle variation separate from renderer fidelity.
+    # Neither this diagnostic nor zero decoder drops can waive a pose failure.
+    (tmp_path/'oracle-metrics.json').write_text(json.dumps({'poses':poses,
+        'native_cross_angle_max_error':max(int(np.abs(references[0]-image).max())for image in references[1:]),
+        'render_cross_angle_max_error':max(int(np.abs(images[0]-image).max())for image in images[1:])},indent=2))
+    for pose in poses:
+        assert pose['max_error']<=2,pose
