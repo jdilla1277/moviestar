@@ -33,7 +33,7 @@ def test_media_tracks_sample_scene_time_and_survive_local_shared_edits(tmp_path)
     assert _frame(spec,2)['children'][0]['children'][0]['media_motion']['scale']==_track(1,4)
 
 
-@pytest.mark.parametrize('motion',[None,{'scale':_track(0,1)},{'translate_x':_track('0%',10)},{'rotate':_track(0,90)}])
+@pytest.mark.parametrize('motion',[None,{'scale':_track(0,1)},{'translate_x':_track('0%',10)},{'rotate_x':_track(0,90)}])
 def test_invalid_media_tracks_reject_before_save(motion):
     spec=_project();spec['spatial']['definitions']['pair']['children'][0]['media_motion']=motion
     with pytest.raises(SpecValidationError,match='media_motion'):validate_spec(spec)

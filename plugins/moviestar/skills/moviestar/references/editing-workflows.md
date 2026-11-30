@@ -76,6 +76,11 @@ audio cannot be judged from still frames.
   clock; optional `easing` on the starting key controls its move to the next key:
   `linear` (default), `ease-in`, `ease-out`, or `ease-in-out`. Edit the whole
   track with `model edit`; preview at intermediate times before exporting.
+  `rotate` uses numeric clockwise degrees (0 → 720 makes two turns).
+  `rotate_origin_x` / `rotate_origin_y` use pixel/percentage tracks, defaulting
+  to 50% of the untransformed box (media content viewport for `media_motion`).
+  Rotation uses that pivot; scale retains its top-left origin. Inspect reported
+  `quad` / `content_quad` / `camera_quad` alongside the axis-aligned bounds.
 - After changing scene length, explicitly fit animations with a model-edit
   request `{"op":"scene.retime_motion","target":{"scene_id":"SCENE_ID"},
   "from_duration_s":6,"expected_state_id":"COPY_CURRENT_MODEL_STATE_ID"}`.

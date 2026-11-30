@@ -100,13 +100,62 @@ export async function render(input) {
   // caption can still paint glyphs, and 0/0 would disable overflow comparisons.
   const worldScales = new Map([[scene, 1]]);
   const cameraFrames = new Map();
+  baseRects.set(scene, scene.getBoundingClientRect());
+  // Scalar scales preserve legacy pixel rounding. Affine matrices additionally
+  // map local border/content corners through nested rotations. Authored rotation
+  // selects that path even at zero degrees, retaining quads and stable fitting.
+  const worldMatrices = new Map(), worldHasRotation = new Map();
+  function length(value, size, where) {
+    const text = String(value), n = parseFloat(text);
+    const result = n * (text.endsWith('%') ? size / 100 : 1);
+    if (!Number.isFinite(result)) throw Error(where + ': resolved motion length must be finite');
+    return result;
+  }
+  function motionTransform(motion, width, height, where) {
+    const angle = (motion.rotate ?? 0) % 360;
+    const x = length(motion.translate_x, width, where), y = length(motion.translate_y, height, where);
+    const matrix = new DOMMatrix().translate(x, y).scale(motion.scale);
+    let css = `translate(${motion.translate_x}, ${motion.translate_y}) scale(${motion.scale})`;
+    if (angle !== 0) {
+      // Rightmost transform acts first: rotate about this pivot, then apply
+      // existing top-left scale and parent-axis translation unchanged.
+      const px = length(motion.rotate_origin_x ?? '50%', width, where + '.rotate_origin_x');
+      const py = length(motion.rotate_origin_y ?? '50%', height, where + '.rotate_origin_y');
+      matrix.translateSelf(px, py).rotateSelf(angle).translateSelf(-px, -py);
+      css += ` translate(${px}px, ${py}px) rotate(${angle}deg) translate(${-px}px, ${-py}px)`;
+    }
+    if (![matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].every(Number.isFinite))
+      throw Error(where + ': resolved motion matrix must be finite');
+    return {matrix, css};
+  }
+  function transformedQuad(matrix, x, y, width, height) {
+    return [[x,y],[x+width,y],[x+width,y+height],[x,y+height]].map(([x,y]) => matrix.transformPoint({x,y}));
+  }
+  function quadBounds(quad) {
+    const xs = quad.map(p => p.x), ys = quad.map(p => p.y), x = Math.min(...xs), y = Math.min(...ys);
+    return {x,y,width:Math.max(...xs)-x,height:Math.max(...ys)-y};
+  }
+  const roundedQuad = quad => quad.map(p => ({x:Math.round(p.x*1000)/1000,y:Math.round(p.y*1000)/1000}));
+  const hasRotation = element => worldHasRotation.get(element) ?? false;
+  function borderQuad(element) {
+    const base = baseRects.get(element);
+    return roundedQuad(transformedQuad(worldMatrices.get(element), 0, 0, base.width, base.height));
+  }
   // Freeze resolved base opacity before modifying any ancestor. Inherited
   // opacity must not re-inherit an already animated multiplier and apply it
   // twice inside a subtree.
   const baseOpacity = new Map(entries.map(({element}) => [element, getComputedStyle(element).opacity]));
   for (const {element} of entries) element.style.opacity = baseOpacity.get(element);
   function applyMotion() {
+    const root = baseRects.get(scene);
+    worldMatrices.set(scene, new DOMMatrix().translate(root.x, root.y));
+    worldHasRotation.set(scene, false);
     for (const {node, element} of entries) {
+      const base = baseRects.get(element), parent = element.parentElement, parentBase = baseRects.get(parent);
+      const transform = node.motion_transform ? motionTransform(node.motion, base.width, base.height, node.path.join('/') + '.motion')
+        : {matrix:new DOMMatrix(), css:''};
+      worldMatrices.set(element, worldMatrices.get(parent).translate(base.x-parentBase.x, base.y-parentBase.y).multiply(transform.matrix));
+      worldHasRotation.set(element, hasRotation(parent) || Boolean(node.motion_transform && Object.hasOwn(node.motion, 'rotate')));
       worldScales.set(element, worldScales.get(element.parentElement)
         * (node.motion_transform ? node.motion.scale : 1));
       if (!node.motion) continue;
@@ -135,7 +184,7 @@ export async function render(input) {
           }
         }
         element.style.transformOrigin = '0 0';
-        element.style.transform = `translate(${motion.translate_x}, ${motion.translate_y}) scale(${motion.scale})`;
+        element.style.transform = transform.css;
       }
     }
     applyMediaMotion();
@@ -144,6 +193,7 @@ export async function render(input) {
 
   function refreshLayout() {
     for (const {node, element} of entries) if (node.motion_transform) element.style.transform = '';
+    baseRects.set(scene, scene.getBoundingClientRect());
     for (const {element} of entries) baseRects.set(element, element.getBoundingClientRect());
     applyMotion();
     refreshMediaFrames();
@@ -159,10 +209,14 @@ export async function render(input) {
     let ancestor = element;
     while (ancestor && !worldScales.has(ancestor)) ancestor = ancestor.parentElement;
     const box = element.getBoundingClientRect(), scale = worldScales.get(ancestor) ?? 1;
-    return {css, width, height, rect: {
-      x: box.x + (px('border-left-width') + px('padding-left')) * scale,
-      y: box.y + (px('border-top-width') + px('padding-top')) * scale,
-      width: width * scale, height: height * scale}};
+    const left = px('border-left-width') + px('padding-left'), top = px('border-top-width') + px('padding-top');
+    const matrix = worldMatrices.get(element);
+    const rect = matrix && hasRotation(element) ? quadBounds(transformedQuad(matrix, left, top, width, height))
+      : hasRotation(ancestor) && left === 0 && top === 0 && borderX === 0 && borderY === 0
+        && px('padding-right') === 0 && px('padding-bottom') === 0
+        ? {x:box.x,y:box.y,width:box.width,height:box.height}
+        : {x:box.x+left*scale,y:box.y+top*scale,width:width*scale,height:height*scale};
+    return {css, width, height, left, top, rect};
   }
   function positionOffset(element, position, dx, dy, where) {
     // Chrome normalizes <position> keywords/edge offsets into two components.
@@ -218,8 +272,12 @@ export async function render(input) {
     for (const [element, camera] of cameraFrames) {
       const motion = camera.node.media_motion;
       worldScales.set(camera.canvas, worldScales.get(element) * motion.scale);
+      const local = contentMetrics(element);
+      const transform = motionTransform(motion, local.width, local.height, camera.node.path.join('/') + '.media_motion');
+      worldMatrices.set(camera.canvas, worldMatrices.get(element).translate(local.left, local.top).multiply(transform.matrix));
+      worldHasRotation.set(camera.canvas, hasRotation(element) || Object.hasOwn(motion, 'rotate'));
       camera.canvas.style.transformOrigin = '0 0';
-      camera.canvas.style.transform = `translate(${motion.translate_x}, ${motion.translate_y}) scale(${motion.scale})`;
+      camera.canvas.style.transform = transform.css;
       camera.canvas.style.opacity = motion.opacity;
     }
   }
@@ -247,10 +305,13 @@ export async function render(input) {
   }
   function mediaTarget(element) {return cameraFrames.get(element)?.plane??element;}
   function mediaBox(element) {
-    const {css,rect}=contentMetrics(element),camera=cameraFrames.get(element);
+    const local=contentMetrics(element),{css,rect}=local,camera=cameraFrames.get(element);
+    const rotation=hasRotation(element)||(camera && Object.hasOwn(camera.node.media_motion,'rotate'));
     const roundedRect=r=>Object.fromEntries(['x','y','width','height'].map(k=>[k,Math.round(r[k]*1000)/1000]));
     return {object_fit:css.objectFit,object_position:css.objectPosition,content_rect:roundedRect(rect),
-      ...(camera?{camera_rect:roundedRect(contentMetrics(camera.canvas).rect),media_opacity:Number(getComputedStyle(camera.canvas).opacity)}:{})};
+      ...(rotation?{content_quad:roundedQuad(transformedQuad(worldMatrices.get(element),local.left,local.top,local.width,local.height))}:{}),
+      ...(camera?{camera_rect:roundedRect(contentMetrics(camera.canvas).rect),media_opacity:Number(getComputedStyle(camera.canvas).opacity),
+        ...(rotation?{camera_quad:(()=>{const m=contentMetrics(camera.canvas);return roundedQuad(transformedQuad(worldMatrices.get(camera.canvas),0,0,m.width,m.height));})()}:{} )}: {})};
   }
   for(const {node,element} of entries)if(node.media_motion){
     if(getComputedStyle(element).position==='static')throw Error(node.path.join('/')+'.media_motion: use position relative or absolute for the media viewport');
@@ -295,21 +356,34 @@ export async function render(input) {
         : fit === 'none' ? 1 : fit === 'scale-down' ? Math.min(1, contain) : null;
       let fittedWidth = factor === null ? width : nativeWidth * factor;
       let fittedHeight = factor === null ? height : nativeHeight * factor;
-      fittedWidth *= worldScale;
-      fittedHeight *= worldScale;
-      const offsets = positionOffset(target, computed.objectPosition,
-        width - fittedWidth / worldScale, height - fittedHeight / worldScale, node.path.join('/'));
-      let x = left + offsets[0] * worldScale;
-      let y = top + offsets[1] * worldScale;
+      let x, y, backgroundWidth, backgroundHeight, backgroundX, backgroundY;
+      if (hasRotation(cameraFrames.get(element)?.canvas ?? element)) {
+        // Paint in local space and let Chrome rotate/clip the source pixels.
+        // An axis-aligned FFmpeg rectangle cannot reproduce that orientation.
+        // Keep local fitting at zero too: switching to rounded world pixels
+        // there would visibly jump as the angle crosses zero.
+        if (node.video && !node.video.raster_image)
+          throw Error(node.path.join('/') + ': rotated video requires canonical raster preparation');
+        const offsets = positionOffset(target, computed.objectPosition, width-fittedWidth, height-fittedHeight, node.path.join('/'));
+        backgroundWidth=fittedWidth;backgroundHeight=fittedHeight;backgroundX=offsets[0];backgroundY=offsets[1];
+        const camera=cameraFrames.get(element);
+        const matrix=camera?worldMatrices.get(camera.canvas).translate(parseFloat(camera.plane.style.left)||0,parseFloat(camera.plane.style.top)||0)
+          :worldMatrices.get(element);
+        const bounds=quadBounds(transformedQuad(matrix,metrics.left+offsets[0],metrics.top+offsets[1],fittedWidth,fittedHeight));
+        ({x,y}=bounds);fittedWidth=bounds.width;fittedHeight=bounds.height;
+      } else {
+        // Preserve existing pixel rounding for the ordinary axis-aligned path.
+        fittedWidth *= worldScale;fittedHeight *= worldScale;
+        const offsets=positionOffset(target,computed.objectPosition,width-fittedWidth/worldScale,height-fittedHeight/worldScale,node.path.join('/'));
+        x=left+offsets[0]*worldScale;y=top+offsets[1]*worldScale;
+        if(node.video){x=Math.round(x);y=Math.round(y);fittedWidth=Math.round(fittedWidth);fittedHeight=Math.round(fittedHeight);}
+        backgroundWidth=fittedWidth/worldScale;backgroundHeight=fittedHeight/worldScale;
+        backgroundX=(x-left)/worldScale;backgroundY=(y-top)/worldScale;
+      }
       if (node.video) {
-        x = Math.round(x); y = Math.round(y);
-        fittedWidth = Math.round(fittedWidth); fittedHeight = Math.round(fittedHeight);
-        if (!(fittedWidth > 0 && fittedHeight > 0)) {
-          throw new Error(`${node.path.join('/')}: unresolved video geometry`);
-        }
-        const plane = {node, plane: target, rect: {x, y, width: fittedWidth, height: fittedHeight}};
-        mediaPlanes.push(plane);
-        if (!node.video.raster_image) videoPlanes.push(plane);
+        if (!(fittedWidth > 0 && fittedHeight > 0)) throw Error(node.path.join('/') + ': unresolved video geometry');
+        const plane={node,plane:target,rect:{x,y,width:fittedWidth,height:fittedHeight}};
+        mediaPlanes.push(plane);if(!node.video.raster_image)videoPlanes.push(plane);
       }
       // Paint in the media element's content box. Background paint creates no
       // containing block or flow item, so authored static positioning, z-order,
@@ -320,8 +394,8 @@ export async function render(input) {
       target.style.backgroundOrigin = 'content-box, border-box';
       target.style.backgroundClip = 'content-box, border-box';
       target.style.backgroundRepeat = 'no-repeat';
-      target.style.backgroundSize = `${fittedWidth / worldScale}px ${fittedHeight / worldScale}px`;
-      target.style.backgroundPosition = `${(x - left) / worldScale}px ${(y - top) / worldScale}px`;
+      target.style.backgroundSize = `${backgroundWidth}px ${backgroundHeight}px`;
+      target.style.backgroundPosition = `${backgroundX}px ${backgroundY}px`;
       mediaElements.push(target);
     }
   }
@@ -338,7 +412,7 @@ export async function render(input) {
     });
     for (const {element} of entries) observer.observe(element);
   }) : null;
-  function textLines(element) {
+  function layoutTextLines(element) {
     const range = document.createRange();
     const fragments = [], walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {range.selectNodeContents(walker.currentNode);fragments.push(...range.getClientRects());}
@@ -358,31 +432,36 @@ export async function render(input) {
     }
     return lines;
   }
-  function inspectCaption(element) {
-    // Overflow is a layout constraint. A screen-pixel tolerance would hide it
-    // at small motion scales, making content-only cue validation pose-dependent.
-    // Keep transform containing blocks while measuring their untransformed
-    // geometry, then restore the authored pose before returning to the caller.
-    const transforms = [];
-    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
-      if (ancestor.style.transform && ancestor.style.transform !== 'none') {
-        transforms.push([ancestor, ancestor.style.transform]);
-        ancestor.style.transform = 'translate(0px, 0px) scale(1)';
+  function withLayoutPose(element, read) {
+    // Keep transform containing blocks while measuring untransformed layout.
+    const transforms=[];
+    for(let ancestor=element;ancestor;ancestor=ancestor.parentElement){
+      if(ancestor.style.transform && ancestor.style.transform!=='none'){
+        transforms.push([ancestor,ancestor.style.transform]);ancestor.style.transform='translate(0px, 0px) scale(1)';
       }
     }
-    try {
-      const rect = element.getBoundingClientRect(), css = getComputedStyle(element);
-      const px = key => parseFloat(css.getPropertyValue(key)) || 0;
-      const left = rect.left + px('border-left-width') + px('padding-left');
-      const top = rect.top + px('border-top-width') + px('padding-top');
-      const right = rect.right - px('border-right-width') - px('padding-right');
-      const bottom = rect.bottom - px('border-bottom-width') - px('padding-bottom');
-      const stroke = px('-webkit-text-stroke-width') / 2;
-      return {overflow: textLines(element).some(line => line.x - stroke < left - 1 || line.y - stroke < top - 1
-        || line.x + line.width + stroke > right + 1 || line.y + line.height + stroke > bottom + 1)};
-    } finally {
-      for (const [ancestor, transform] of transforms) ancestor.style.transform = transform;
-    }
+    try{return read();}finally{for(const[ancestor,transform]of transforms)ancestor.style.transform=transform;}
+  }
+  function textLines(element) {
+    if(!hasRotation(element))return layoutTextLines(element);
+    return withLayoutPose(element,()=>{
+      const base=element.getBoundingClientRect(),matrix=worldMatrices.get(element);
+      return layoutTextLines(element).map(line=>quadBounds(transformedQuad(matrix,line.x-base.x,line.y-base.y,line.width,line.height)));
+    });
+  }
+  function inspectCaption(element) {
+    // Overflow remains a layout constraint, independent of sampled rotation.
+    return withLayoutPose(element,()=>{
+      const rect=element.getBoundingClientRect(),css=getComputedStyle(element);
+      const px=key=>parseFloat(css.getPropertyValue(key))||0;
+      const left=rect.left+px('border-left-width')+px('padding-left');
+      const top=rect.top+px('border-top-width')+px('padding-top');
+      const right=rect.right-px('border-right-width')-px('padding-right');
+      const bottom=rect.bottom-px('border-bottom-width')-px('padding-bottom');
+      const stroke=px('-webkit-text-stroke-width')/2;
+      return {overflow:layoutTextLines(element).some(line=>line.x-stroke<left-1||line.y-stroke<top-1
+        ||line.x+line.width+stroke>right+1||line.y+line.height+stroke>bottom+1)};
+    });
   }
   const boxes = [];
   const diagnostics = [];
@@ -397,6 +476,7 @@ export async function render(input) {
       ...(node.kind === 'video' || node.kind === 'image' ? {media_box: (() => {
         return mediaBox(element);
       })()} : {}),
+      ...(hasRotation(element) ? {quad:borderQuad(element)} : {}),
       base_rect: Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, rounded(baseRects.get(element)[key])])),
       layout_rule: node.style,
       rule_sources: node.rule_sources, matched_format_rules: node.matched_format_rules,
@@ -499,7 +579,7 @@ export async function render(input) {
       document.body.append(label);
     }
   }
-  if (input.live_dom) window.moviestarScene = {scene, entries, applyMotion, refreshLayout, mediaStyle, contentMetrics, mediaTarget, mediaBox, setMediaIntrinsic, refreshMediaFrames, updateCaption, captionWords, inspectCaption, textLines};
+  if (input.live_dom) window.moviestarScene = {scene, entries, applyMotion, refreshLayout, mediaStyle, contentMetrics, mediaTarget, mediaBox, hasRotation, borderQuad, setMediaIntrinsic, refreshMediaFrames, updateCaption, captionWords, inspectCaption, textLines};
   window.moviestarLabelView = labelView;
   window.moviestarRepaint = async () => {
     // Partial repaint can reuse rounded-clip edge pixels from a prior capture.

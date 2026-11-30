@@ -254,11 +254,19 @@
       "enum": ["linear", "ease-in", "ease-out", "ease-in-out"]
     },
     "spatial_motion": {
-      "description": "Independent keyframe tracks on scene-relative result seconds, with optional outgoing-key easing (linear by default). Endpoint values hold. Explicit scene.retime_motion model edits scale key times into the current scene duration without changing values or easing. Translation uses CSS pixels or percent of the target base box; scale uses its top-left origin; opacity multiplies base opacity.",
+      "description": "Independent keyframe tracks on scene-relative result seconds, with optional outgoing-key easing (linear by default). Endpoint values hold. Explicit scene.retime_motion model edits scale key times into the current scene duration without changing values or easing. Translation uses CSS pixels or percent of the target base box; scale uses its top-left origin; rotation uses clockwise unwrapped degrees and independent pixel/percent pivot tracks (center by default); opacity multiplies base opacity.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "translate_x": { "$ref": "#/$defs/spatial_translation_track" },
         "translate_y": { "$ref": "#/$defs/spatial_translation_track" },
+        "rotate": {
+          "description": "Unwrapped numeric degrees, positive clockwise; interpolate literal angles to allow full spins. Rotation uses its own pivot; scale keeps its top-left origin.",
+          "type": "array", "minItems": 1,
+          "items": { "type": "object", "required": ["at", "value"], "additionalProperties": false,
+            "properties": { "at": { "type": "number", "minimum": 0 }, "easing": { "$ref": "#/$defs/spatial_easing" }, "value": { "type": "number" } } }
+        },
+        "rotate_origin_x": { "$ref": "#/$defs/spatial_translation_track", "description": "Rotation pivot x in local pixels or percent of the untransformed box width; omitted is 50%." },
+        "rotate_origin_y": { "$ref": "#/$defs/spatial_translation_track", "description": "Rotation pivot y in local pixels or percent of the untransformed box height; omitted is 50%." },
         "scale": {
           "type": "array", "minItems": 1,
           "items": { "type": "object", "required": ["at", "value"], "additionalProperties": false,
@@ -302,7 +310,7 @@
         "content": { "$ref": "#/$defs/spatial_binding" },
         "format_rules": { "type": "array", "items": { "$ref": "#/$defs/spatial_format_rule" } },
         "motion": { "$ref": "#/$defs/spatial_motion" },
-        "media_motion": { "$ref": "#/$defs/spatial_motion", "description": "Move/scale media pixels inside the fixed video/image content viewport, on scene-result time." },
+        "media_motion": { "$ref": "#/$defs/spatial_motion", "description": "Move/scale/rotate media pixels inside the fixed video/image content viewport, on scene-result time." },
         "layout": { "type": "object" },
         "style": { "type": "object" },
         "children": { "type": "array", "items": { "$ref": "#/$defs/spatial_node" } }

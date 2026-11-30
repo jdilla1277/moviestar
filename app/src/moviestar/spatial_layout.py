@@ -217,7 +217,7 @@ def prepare_layout_frame(frame: dict, canvas: dict) -> dict:
                     "children": [prepare_node(child, mode) for child in node.get("children", [])]}
         if node.get('motion'):
             try:
-                prepared['motion_transform'] = bool(set(node['motion']) - {'opacity'})
+                prepared['motion_transform'] = bool(set(node['motion']) & {'translate_x', 'translate_y', 'scale', 'rotate'})
                 prepared['motion'] = sample_motion(node['motion'], frame.get('scene_time_s'), f'{where}.motion')
             except SpatialMotionError as exc:
                 raise SpatialLayoutError(str(exc)) from exc
