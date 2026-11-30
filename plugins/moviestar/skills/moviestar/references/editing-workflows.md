@@ -76,6 +76,12 @@ audio cannot be judged from still frames.
   clock; optional `easing` on the starting key controls its move to the next key:
   `linear` (default), `ease-in`, `ease-out`, or `ease-in-out`. Edit the whole
   track with `model edit`; preview at intermediate times before exporting.
+- After changing scene length, explicitly fit animations with a model-edit
+  request `{"op":"scene.retime_motion","target":{"scene_id":"SCENE_ID"},
+  "from_duration_s":6,"expected_state_id":"COPY_CURRENT_MODEL_STATE_ID"}`.
+  The destination is the current scene-result duration. Inspect the dry-run's
+  per-track old/new times before saving; shared designs and other scenes remain
+  unchanged. Retain the state guard for safe retries, and use one undo to restore.
 - Inspect `model preview --at TIMECODE --out frame.png --layout-out layout.png`
   and repeat with `--canvas 720x1280` when targeting portrait. Stills and export
   use the same tree. Check text wrapping and clipping with actual content.

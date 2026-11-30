@@ -732,7 +732,7 @@ def model_inspect(scene_id: str) -> None:
 @click.argument("document", type=click.Path(path_type=Path))
 @click.option("--dry-run", is_flag=True, help="Validate and report impact without saving.")
 def model_edit(document: Path, dry_run: bool) -> None:
-    """Apply one local or shared component edit from a JSON request.
+    """Apply one scene, local occurrence, or shared component edit from JSON.
 
     Targets use the stable occurrence_path shown by `model inspect`, or a
     definition_id and element_id. Shared edits fail before writing if they
@@ -740,6 +740,10 @@ def model_edit(document: Path, dry_run: bool) -> None:
     inspect to reject a stale edit. One edit is one undo revision.
     For a copied saved layout, scene.bind targets {"scene_id": "SCENE_ID"}
     and supplies input plus a typed value; inspect lists its scene inputs.
+    scene.retime_motion targets {"scene_id": "SCENE_ID"} and takes
+    from_duration_s (the original scene-result seconds). It fits all visual
+    motion and media_motion keyframe times to the scene's current result
+    duration, keeping easing, footage, audio and captions unchanged.
     """
     from moviestar.cli import _error_exit
     from moviestar.spatial_edit import SpatialEditConflict

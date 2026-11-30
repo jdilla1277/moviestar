@@ -8,6 +8,7 @@ so compatible shared changes continue to reach that occurrence.
 from __future__ import annotations
 
 from copy import deepcopy
+from math import isfinite
 
 from moviestar.spatial_format import expand_properties, remove_properties
 
@@ -428,6 +429,72 @@ def _impact_tree(node: dict) -> dict:
             for key, value in node.items() if key != 'base_rules'}
 
 
+def _retime_scene_motion(spec: dict, request: dict) -> dict:
+    """Scale effective visual tracks using scene-owned edits, never shared edits."""
+    allowed = {'op', 'target', 'from_duration_s', 'expected_state_id'}
+    if set(request) - allowed:
+        _fail('scene.retime_motion: use only target, from_duration_s, and optional expected_state_id')
+    target = request.get('target')
+    if not isinstance(target, dict) or set(target) != {'scene_id'}:
+        _fail('scene.retime_motion.target: expected a scene_id')
+    scene_id = target['scene_id']
+    if not isinstance(scene_id, str) or scene_id not in spec['spatial'].get('scenes', {}):
+        _fail('scene.retime_motion.target.scene_id: choose a scene with a spatial tree')
+    original = request.get('from_duration_s')
+    try:
+        valid = (not isinstance(original, bool) and isinstance(original, (int, float))
+                 and original > 0 and isfinite(original))
+    except OverflowError:
+        valid = False
+    if not valid:
+        _fail('scene.retime_motion.from_duration_s: use finite positive original scene-result seconds')
+    from moviestar.motion import resolve_pacing
+    current = next((scene.duration_s for scene in resolve_pacing(
+        spec['composition'], spec.get('motion')).scenes if scene.scene.get('id') == scene_id), None)
+    if current is None or current <= 0 or not isfinite(current):
+        _fail('scene.retime_motion.target.scene_id: choose a placed scene with a positive result duration')
+    factor = current / original
+    if not isfinite(factor) or factor <= 0:
+        _fail('scene.retime_motion.from_duration_s: time scale must remain finite and positive')
+    expanded = expand_spatial_scene(spec, scene_id)
+    conflicts = [item for item in expanded['diagnostics'] if item['code'] in {
+        'customization_conflict', 'content_binding_conflict', 'unknown_reserved_region_target'}]
+    if conflicts:
+        raise SpatialEditConflict(conflicts)
+    report = {'scene_id': scene_id, 'from_duration_s': original,
+              'to_duration_s': current, 'time_scale': factor, 'tracks': []}
+    if factor == 1:
+        return report
+    from moviestar.spatial_motion import SpatialMotionError, validate_motion
+    pending = []
+
+    def walk(nodes):
+        for node in nodes:
+            path = node['occurrence_path']
+            for kind in ('motion', 'media_motion'):
+                for property, frames in sorted(node.get(kind, {}).items()):
+                    changed = [{**frame, 'at': frame['at'] * factor} for frame in frames]
+                    try:
+                        validate_motion({property: changed}, '/'.join(path) + '.' + kind)
+                    except SpatialMotionError as exc:
+                        _fail(f'scene.retime_motion: {exc}')
+                    if changed == frames:
+                        continue
+                    pending.append({'op': 'instance.customize', 'target': {'occurrence_path': path},
+                                    'property': kind + '.' + property, 'value': changed})
+                    report['tracks'].append({'occurrence_path': path, 'property': kind + '.' + property,
+                        'from_times_s': [frame['at'] for frame in frames],
+                        'to_times_s': [frame['at'] for frame in changed]})
+            walk(node.get('children', []))
+
+    # Snapshot every effective track before writing any override, so nested
+    # instances/local additions are visited once and no track is scaled twice.
+    walk(expanded['children'])
+    for edit in pending:
+        _local_edit(spec['spatial'], edit)
+    return report
+
+
 def edit_spatial_model(spec: dict, request: dict) -> tuple[dict, dict]:
     """Return a valid edited spec and a JSON-ready impact report, without writing."""
     if not isinstance(request, dict) or not isinstance(request.get("op"), str):
@@ -451,7 +518,10 @@ def edit_spatial_model(spec: dict, request: dict) -> tuple[dict, dict]:
     spatial = result["spatial"]
     op = request["op"]
     created = []
-    if op in {"instance.customize", "instance.child_insert", "instance.child_remove",
+    retiming = None
+    if op == "scene.retime_motion":
+        retiming = _retime_scene_motion(result, request)
+    elif op in {"instance.customize", "instance.child_insert", "instance.child_remove",
               "instance.child_move", "instance.reset"}:
         _local_edit(spatial, request)
     elif op in {"component.update", "component.child_insert", "component.child_remove",
@@ -518,6 +588,7 @@ def edit_spatial_model(spec: dict, request: dict) -> tuple[dict, dict]:
         affected_occurrences.extend(list(path) for path in sorted(prior.keys() | current.keys())
                                     if prior.get(path) != current.get(path))
     return result, {"op": op, "affected": sorted(affected), "created": created,
+                    **({"retiming": retiming} if retiming is not None else {}),
                     "affected_layouts": sorted(affected_layouts),
                     "affected_occurrences": affected_occurrences,
                     "conflicts": [], "writes_spec": False,
