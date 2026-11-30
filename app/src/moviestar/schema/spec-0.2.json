@@ -254,7 +254,7 @@
       "enum": ["linear", "ease-in", "ease-out", "ease-in-out"]
     },
     "spatial_motion": {
-      "description": "Independent keyframe tracks on scene-relative result seconds, with optional outgoing-key easing (linear by default). Endpoint values hold. Translation uses CSS pixels or percent of the target base box; scale uses its top-left origin; opacity multiplies base opacity.",
+      "description": "Independent keyframe tracks on scene-relative result seconds, with optional outgoing-key easing (linear by default). Endpoint values hold. Explicit scene.retime_motion model edits scale key times into the current scene duration without changing values or easing. Translation uses CSS pixels or percent of the target base box; scale uses its top-left origin; opacity multiplies base opacity.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "translate_x": { "$ref": "#/$defs/spatial_translation_track" },

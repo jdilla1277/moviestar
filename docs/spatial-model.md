@@ -241,7 +241,7 @@ Omit bindings to save a draft and use `model preview --layout-out` to inspect
 placeholders. Supply actual content before rendered preview/export; the usual
 asset, caption-track, source-range, and readiness checks still apply. Preview
 samples the destination scene on the result timeline. Motion beyond its paced
-duration reports `motion_exceeds_scene_duration` as a warning; revise the motion
+duration reports `motion_exceeds_scene_duration` as a warning; explicitly fit or revise the motion
 or explicitly change timeline timing if those later keyframes are needed.
 
 `model inspect` lists the copied scene's input declarations and current bindings;
@@ -1051,6 +1051,60 @@ when moving graphics overlap it. Both paths report the sampled media rectangle.
 This adds no rendered-clip cache, video export, or scene transition renderer.
 Rotation, nonuniform scale, user-defined easing curves, and transcript-triggered
 motion are not supported by these tracks.
+
+## Fit animations after changing scene length
+
+Shortening a scene normally clips its animation; it does not change the saved
+keyframes. After changing the scene length, explicitly fit its visual motion
+with one `model edit` request:
+
+```json
+{
+  "op": "scene.retime_motion",
+  "target": {"scene_id": "interview"},
+  "from_duration_s": 6,
+  "expected_state_id": "COPY_CURRENT_MODEL_STATE_ID"
+}
+```
+
+```bash
+moviestar composition model inspect interview
+moviestar composition model edit retime.json --dry-run
+moviestar composition model edit retime.json
+moviestar undo
+```
+
+`from_duration_s` is the original scene's **result** duration in finite positive
+seconds. The destination is the selected scene's current resolved result
+duration, including source speed changes and holds. If it is now three seconds,
+every effective `motion` and `media_motion` key time is multiplied by 3/6.
+A key at 2 seconds moves to 1; a key at 6 moves to 3. Values, units and outgoing
+easing stay the same. Each interval takes the same fraction of the new scene
+length, including entrances, pauses and exits.
+
+This applies once to every effective track in the scene's element/component tree,
+including nested/shared components and locally added elements. Inherited
+tracks become scene-local whole-track overrides; shared definitions, saved
+layouts and other scenes do not change. Later shared edits to those overridden
+tracks remain hidden until their override is reset. A ratio of one, a scene
+without motion, or an unchanged zero-time constant track adds no override.
+The edit does not alter the current scene length, source selections/pacing,
+caption clocks, audio placement or music mixing.
+
+The `retiming` report includes `from_duration_s`, `to_duration_s`, `time_scale`
+and each changed track's `occurrence_path`, `property`, `from_times_s` and
+`to_times_s`. Dry-run returns the same planned impact without writing; one saved
+change creates one undo revision. No-op fits create no revision. Include `expected_state_id` from inspect
+so retrying an already-applied request is rejected instead of scaling twice.
+Without that guard, repeating the operation applies its ratio again.
+
+Keyframes beyond the original scene end stay proportionally beyond the new
+end; this operation preserves their authored intent rather than clamping them.
+It does not shift motion to match a source trim's in-point, bind movement to
+spoken words, or retime legacy `scenes motion` camera/pacing instructions.
+Invalid original durations, unknown scene targets, blocking customization
+conflicts, and scaling that collapses/overflows key times reject atomically.
+Preview the beginning, middle and last output frame in both target formats.
 
 ## Timed caption elements
 
