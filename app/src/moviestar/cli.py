@@ -234,6 +234,7 @@ from moviestar.platforms import (
     resolve_platform_profile,
 )
 from moviestar.audio_surface import (
+    AUDIO_DOCUMENT_VERSION,
     AUDIO_DUCKING_PRESETS,
     AUDIO_KINDS,
     AudioSurfaceValidationError,
@@ -18089,14 +18090,22 @@ def _audio_surface_validation_exit(
     details: dict = {"errors": errors}
     if source_file is not None:
         details["audio_file"] = os.path.realpath(source_file)
-    _error_exit_with_hint(
-        command,
-        message,
+    hint = (
         "Fix the listed JSON paths or flags, then validate with 'moviestar "
         "audio set <file> --dry-run'. Run 'moviestar audio dump --out "
-        "audio.json' for the canonical editable shape.",
-        **details,
+        "audio.json' for the canonical editable shape."
     )
+    if command == "audio set":
+        hint = (
+            "The editable audio dump document has top-level version: "
+            f"{AUDIO_DOCUMENT_VERSION} and audio_mix (source_audio and tracks). "
+            "spec.json's audio_mix is only the inner mix; neither that object "
+            "alone nor the complete spec.json is an audio set document. "
+            "Run 'moviestar audio dump --out audio.json', edit audio_mix while "
+            "keeping the dumped wrapper, then fix the listed JSON paths and "
+            "validate with 'moviestar audio set audio.json --dry-run'."
+        )
+    _error_exit_with_hint(command, message, hint, **details)
 
 
 def _resolve_project_audio_mix(
