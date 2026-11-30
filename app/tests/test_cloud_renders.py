@@ -90,12 +90,16 @@ def test_malformed_conflict_is_a_canonical_unavailable_error(remote,monkeypatch)
     assert result.exit_code!=0
     assert json.loads(result.stdout)['error']['code']=='renders_unavailable'
 
-def test_final_artifact_has_its_own_size_bound():
+def test_artifacts_accept_long_render_sizes_with_separate_hard_bounds():
     from moviestar.cloud_renders import valid_artifact
     value=dict(id=A,project_id=P,revision_id=R,job_id=J,attempt_id=A,kind='final',engine_version='a'*40,sha256='b'*64,size_bytes=32*1024*1024)
     assert valid_artifact(value,P)
-    assert not valid_artifact({**value,'kind':'preview'},P)
-    assert not valid_artifact({**value,'size_bytes':64*1024*1024+1},P)
+    assert valid_artifact({**value,'kind':'preview'},P)
+    assert valid_artifact({**value,'size_bytes':2*1024**3},P)
+    assert valid_artifact({**value,'kind':'preview','size_bytes':1024**3},P)
+    assert not valid_artifact({**value,'kind':'preview','size_bytes':1024**3+1},P)
+    assert not valid_artifact({**value,'size_bytes':2*1024**3+1},P)
+    assert not valid_artifact({**value,'size_bytes':True},P)
 
 def test_capabilities_preserve_render_profile_discovery(remote,monkeypatch):
     capability={'contract_version':'m33.3-personal-projects-1','project_access':'owner_only','operations':['projects:read'],
