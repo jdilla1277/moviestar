@@ -950,13 +950,53 @@ moves together, and a child's own motion composes with its ancestors:
 ```
 
 Each property has an independent, non-empty track of `{ "at", "value" }`
-keyframes. `at` is a non-negative numeric **scene-relative result time in
-seconds**. Times must strictly increase. Values interpolate linearly between
-keys, hold the first value before the first key, and hold the last value after
-the last key. A one-key track is constant. Omitted properties use translation
+keyframes, each with an optional `easing` field. `at` is a non-negative numeric
+**scene-relative result time in seconds**. Times must strictly increase. Values interpolate between keys using
+the starting key's optional `easing`, hold the first value before the first key,
+and hold the last value after the last key. A one-key track is constant.
+Omitted properties use translation
 zero, scale one, and opacity one. An empty `motion` object has no effect.
 Keyframes past the scene end are allowed; a shortened scene samples the portion
 that still exists. There is no automatic retiming of these visual tracks.
+
+### Easing a move, zoom, or fade
+
+Each keyframe may specify `easing`: `linear` (the default), `ease-in` (start
+slowly), `ease-out` (finish slowly), or `ease-in-out` (start and finish slowly).
+It controls the interval **from that key to the next one**, independently for
+each property. For example, this name tag slides in gently, then leaves at a
+constant speed:
+
+```json
+{
+  "motion": {
+    "translate_x": [
+      {"at": 0, "value": "-100%", "easing": "ease-out"},
+      {"at": 1, "value": "0%"},
+      {"at": 3, "value": "-100%"}
+    ]
+  }
+}
+```
+
+The names use the standard [CSS easing curves](https://www.w3.org/TR/css-easing-1/#cubic-bezier-easing-functions):
+`ease-in` is cubic-bezier(0.42, 0, 1, 1), `ease-out` is
+cubic-bezier(0, 0, 0.58, 1), and `ease-in-out` is
+cubic-bezier(0.42, 0, 0.58, 1). The engine evaluates them on the canonical
+scene-result clock for inspection, rendered output and native preview. This
+also works on `media_motion` pan/zoom/fade tracks. There is no independent
+browser animation clock.
+
+Omitted easing remains linear, including in existing projects. Easing on the
+last key (or a one-key track) is valid but has no following interval to affect.
+Unknown names, nulls and custom curves reject at the addressed key before a
+revision is saved, including in `--dry-run`. Edit the whole track with the
+existing `motion.KEY` or `media_motion.KEY` operations; saved layouts,
+component variations, local overrides, resets and undo retain its easing.
+Shortening/reordering scenes and source speed changes keep the existing scene
+clock rules: easing does not automatically retime animations or move sound.
+
+### Motion coordinates and sampling
 
 Translation values are finite CSS pixel numbers, `"24px"`, or `"-100%"`.
 Every value in a given translation track must use the same unit (numbers and
@@ -1009,8 +1049,8 @@ text, images, opacity, and clips in the same coordinate system. Stationary video
 continues through the existing browser-mask/FFmpeg composition path, including
 when moving graphics overlap it. Both paths report the sampled media rectangle.
 This adds no rendered-clip cache, video export, or scene transition renderer.
-Rotation, nonuniform scale, custom easing, and transcript-triggered motion are
-not supported by these tracks.
+Rotation, nonuniform scale, user-defined easing curves, and transcript-triggered
+motion are not supported by these tracks.
 
 ## Timed caption elements
 
@@ -1288,7 +1328,7 @@ Pixels remain clipped to the authored content edge and rounded corners.
 semantics. Image alpha reveals the authored background. `media_motion.opacity`
 can fade the picture while leaving its border/background visible.
 
-Tracks use the same validation, linear interpolation and endpoint holds as
+Tracks use the same validation, optional named easing and endpoint holds as
 `motion`. Translation accepts finite pixels or viewport percentages; scale is
 finite and positive, and opacity is 0–1. Defaults are zero translation, scale
 one and opacity one. The clock is scene-relative **result time**, not source

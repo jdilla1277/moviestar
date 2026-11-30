@@ -1,6 +1,7 @@
 """Deterministic visual motion on the canonical scene-result clock.
 
-Tracks are independent, linearly interpolated, and hold their endpoint values.
+Tracks are independent, ease between keys, and hold their endpoint values.
+Omitting easing preserves linear interpolation.
 Translation is in CSS pixels or percent of the target's untransformed box.
 Scale uses the top-left origin; opacity multiplies the resolved base opacity.
 """
@@ -15,6 +16,27 @@ class SpatialMotionError(ValueError):
 
 _TRANSLATION = re.compile(r'^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|%)$')
 _PROPERTIES = {'translate_x', 'translate_y', 'scale', 'opacity'}
+# CSS Easing Level 1 keyword control points. All three have y1=0, y2=1.
+_EASING = {'linear': None, 'ease-in': (.42, 1), 'ease-out': (0, .58),
+           'ease-in-out': (.42, .58)}
+
+
+def _eased_fraction(fraction: float, easing: str) -> float:
+    if easing == 'linear' or fraction in (0, 1):
+        return fraction
+    x1, x2 = _EASING[easing]
+    # Progress is x, not the Bezier parameter. These named curves are monotone
+    # in x, so a fixed bisection gives deterministic bounded evaluation.
+    low, high = 0.0, 1.0
+    for _ in range(40):
+        t = (low + high) / 2
+        x = 3 * (1 - t)**2 * t * x1 + 3 * (1 - t) * t**2 * x2 + t**3
+        if x < fraction:
+            low = t
+        else:
+            high = t
+    t = (low + high) / 2
+    return t * t * (3 - 2 * t)
 
 
 def _number(value: object) -> bool:
@@ -48,8 +70,12 @@ def validate_motion(motion: object, path: str) -> None:
         previous, unit = -1, None
         for index, frame in enumerate(frames):
             here = f'{where}[{index}]'
-            if not isinstance(frame, dict) or set(frame) != {'at', 'value'}:
-                raise SpatialMotionError(f'{here}: expected only at (scene seconds) and value')
+            if (not isinstance(frame, dict) or not {'at', 'value'} <= set(frame)
+                    or set(frame) - {'at', 'value', 'easing'}):
+                raise SpatialMotionError(f'{here}: expected at (scene seconds), value, and optional easing')
+            easing = frame.get('easing', 'linear')
+            if not isinstance(easing, str) or easing not in _EASING:
+                raise SpatialMotionError(f'{here}.easing: use linear, ease-in, ease-out, or ease-in-out')
             at = frame['at']
             if not _number(at) or at < 0 or at <= previous:
                 raise SpatialMotionError(f'{here}.at: use finite non-negative, strictly increasing scene seconds')
@@ -76,6 +102,7 @@ def sample_motion(motion: dict, scene_time_s: float, path: str) -> dict:
         b, _ = _value(right['value'], property, path)
         fraction = (max(0, min(1, (scene_time_s - left['at']) / (right['at'] - left['at'])))
                     if right['at'] > left['at'] else 0)
+        fraction = _eased_fraction(fraction, left.get('easing', 'linear'))
         # Weighted endpoints avoid overflow from subtracting opposite signed values.
         value = a * (1 - fraction) + b * fraction
         result[property] = f'{value:.12g}{unit}' if unit else value
