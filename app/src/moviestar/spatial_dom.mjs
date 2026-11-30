@@ -116,9 +116,11 @@ export async function render(input) {
     const x = length(motion.translate_x, width, where), y = length(motion.translate_y, height, where);
     const matrix = new DOMMatrix().translate(x, y).scale(motion.scale);
     let css = `translate(${motion.translate_x}, ${motion.translate_y}) scale(${motion.scale})`;
-    if (angle !== 0) {
+    if (Object.hasOwn(motion, 'rotate')) {
       // Rightmost transform acts first: rotate about this pivot, then apply
       // existing top-left scale and parent-axis translation unchanged.
+      // Keep the authored transform list at zero too. Switching from a
+      // scale/translate-only list changes Chromium's raster sampling path.
       const px = length(motion.rotate_origin_x ?? '50%', width, where + '.rotate_origin_x');
       const py = length(motion.rotate_origin_y ?? '50%', height, where + '.rotate_origin_y');
       matrix.translateSelf(px, py).rotateSelf(angle).translateSelf(-px, -py);
