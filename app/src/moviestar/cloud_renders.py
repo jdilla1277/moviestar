@@ -221,6 +221,8 @@ def register_renders(cloud):
     def artifacts():
         """Read or download verified outputs bound to saved revisions."""
 
+    from moviestar.cloud_render_save_asset import register_render_asset_save
+    register_render_asset_save(artifacts)
     from moviestar.cloud_render_frames import register_frame_commands
     register_frame_commands(artifacts)
     from moviestar.cloud_render_storyboards import register_rendered_storyboard_commands
