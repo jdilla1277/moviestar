@@ -17,15 +17,34 @@ to hear the restoration; earlier outputs retain their original settings and URLs
 Saving/undoing remains unmetered, while each deliberately new render uses the
 existing allowance. Retried original render keys recover the same job/output.
 
-The Cloud profiles support one owned ready MP4, trim instructions, at most
-30 seconds of result and a 64 MiB input. Separately enrolled qualified workers
-also apply saved source-dialogue gain/mute. Layouts, captions, added audio tracks
-and audio fades remain unsupported. Two output kinds are supported when enrolled:
+The Cloud profiles support one owned ready MP4 and trim instructions.
+Separately enrolled qualified workers also apply saved source-dialogue gain/mute.
+Layouts, captions, added audio tracks and audio fades remain unsupported.
+Read `moviestar cloud edits capabilities`: `environment` identifies the connected
+service; `readiness` distinguishes current-account saving and rendering gates.
+Registered runtimes do not establish worker liveness or reserve allowance.
 
-| Kind | Local equivalent | Output and processing bounds |
+Existing version-1 enrollments retain their 30-second/64-MiB limits until an
+operator qualifies and enrolls upgraded workers. Version-2 profiles remove that
+separate result-duration cutoff and accept inputs up to 512 MiB. They reserve
+processing/output ceilings based on the saved result duration, and settle actual
+usage through the existing ledger. A long job may still exceed its resource
+ceiling; no unlimited rendering or automatic upgrade is promised.
+
+| Kind | Local equivalent | Version-2 ceilings |
 | --- | --- | --- |
-| `preview` | `export --preview --video-encoder x264` | 480px high, 16 MiB, 4 minutes |
-| `final` | `export --video-encoder x264` | Square pixels (1:1), full source dimensions padded to even pixels, maximum 1920px edge; 64 MiB, 8 minutes |
+| `preview` | `export --preview --video-encoder x264` | 480px high; up to 1 GiB output and 30 minutes processing |
+| `final` | `export --video-encoder x264` | Square pixels (1:1), full source dimensions padded to even pixels, maximum 1920px edge; up to 2 GiB output and 60 minutes processing |
+
+For result duration `d` milliseconds and `s = ceil(d/1000)`, preview reserves
+`min(1800000, max(240000, 60000 + 4*d))` processing milliseconds and
+`min(1073741824, max(16777216, 8388608 + 262144*s))` output bytes. Final reserves
+`min(3600000, max(480000, 120000 + 8*d))` processing milliseconds and
+`min(2147483648, max(67108864, 8388608 + 1048576*s))` output bytes.
+Output allowance additionally reserves 8192 metadata bytes. Each accepted job
+retains its exact profile/budgets across policy changes and retries. Old jobs and
+outputs remain readable/downloadable. Inspection tools retain their separately
+advertised bounds; a longer render does not expand their admission.
 
 Final keeps the engine's full-quality x264 profile (fast, CRF 18), not the
 preview's reduced resolution/quality. Bounds are admission/execution limits,

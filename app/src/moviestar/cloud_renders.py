@@ -54,7 +54,7 @@ def valid_artifact(value,project,artifact=None,revision=None):
             and (artifact is None or value['id']==artifact) and (revision is None or value['revision_id']==revision)
             and isinstance(value.get('engine_version'),str) and re.fullmatch('[a-f0-9]{40}',value['engine_version'])
             and isinstance(value.get('sha256'),str) and re.fullmatch('[a-f0-9]{64}',value['sha256'])
-            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=(67108864 if value['kind']=='final' else 16777216))
+            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=(2147483648 if value['kind']=='final' else 1073741824))
 
 
 def _same_origin(left,right):
@@ -157,6 +157,10 @@ def register_renders(cloud):
         Final matches local export with x264; no preview approval is inferred.
         Separately enrolled workers honor saved source gain/mute. No mix
         override is accepted here; change and save the edit before rendering.
+        Inspect cloud edits capabilities for this environment, account enrollment
+        and resource profile. Qualified version-2 profiles have no separate
+        thirty-second cutoff; processing/output ceilings scale with duration.
+        Admission reserves those ceilings, not estimated actual consumption.
         Successful output allowance includes the MP4 plus 8 KiB of job metadata.
 
         After an uncertain reply, repeat the identical command/key. A new key

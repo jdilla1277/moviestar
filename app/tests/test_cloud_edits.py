@@ -372,3 +372,16 @@ def test_audio_save_confirmation_requires_matching_readback_not_just_status():
     assert not _confirmed_mutation(body,P,'audio',proposal)
     value['spec']['audio_mix']['source_audio']['gain_db']=0
     assert not _confirmed_mutation(body,P,'audio',proposal)
+
+
+def test_capabilities_preserve_environment_account_gates_and_long_render_budgets(remote):
+    calls, _, capability = remote
+    capability['editing'].update(
+        environment='production',
+        readiness={'audio_save': {'available': False, 'reason': 'account_enrollment_required'}})
+    capability['rendering'] = {'max_result_ms': None, 'resource_profile_version': 2,
+                               'max_input_bytes': 536870912}
+    result = CliRunner().invoke(cli, ['cloud', 'edits', 'capabilities'])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {**capability['editing'], 'rendering': capability['rendering']}
+    assert len(calls) == 1 and calls[0][0].endswith('/capabilities')

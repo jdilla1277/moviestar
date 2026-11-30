@@ -13,7 +13,7 @@ import click
 _CONTRACT = 'cloud-editing-v1'
 _HINTS = {
     'invalid_request': 'Use a project UUID and a JSON request with contract_version, expected_base_revision and operation only (at most 4096 bytes).',
-    'edits_unavailable': 'Inspect cloud edits capabilities; this service has no available edit validation bridge.',
+    'edits_unavailable': 'Inspect cloud edits capabilities for the connected environment and operation readiness. Saving and rendering require separate account enrollment; unavailable saving does not imply validation is unavailable.',
     'invalid_response': 'The service returned an incompatible edit response. Update the CLI or retry later.',
     'cloud_unavailable': 'The read or dry run could not be confirmed. No save was requested; retry the same read or validation.',
 }
@@ -38,7 +38,7 @@ def _capability(command, endpoint, credential, action):
         _fail('edits_unavailable')
     if action and value.get(action + '_available') is not True:
         _fail('edits_unavailable')
-    return value
+    return {**value, **({'rendering': body['rendering']} if isinstance(body.get('rendering'), dict) else {})}
 
 
 def _service_error(body, **extra):
