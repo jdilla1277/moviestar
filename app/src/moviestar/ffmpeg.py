@@ -3161,30 +3161,30 @@ _ASS_ALIGNMENT = {
 }
 
 
-def _ass_color(css_color: str, alpha: float = 1.0) -> str:
+def _ass_color(css_color: str, alpha: float = 1.0, *, where: str = "color") -> str:
     """CSS-ish color -> ASS &HAABBGGRR& (alpha 00 = opaque)."""
-    value = str(css_color).strip().lower()
-    if value == "transparent":
-        value = "000000"
-        alpha = 0.0
-    elif value.startswith("#"):
-        value = value[1:]
-        if len(value) == 3:
-            value = "".join(ch * 2 for ch in value)
-        if len(value) == 8:
-            alpha *= int(value[6:8], 16) / 255.0
-            value = value[:6]
-    elif value.startswith("0x"):
+    from .overlays import ffmpeg_color
+
+    try:
+        return _ass_ffmpeg_color(ffmpeg_color(css_color, alpha))
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from exc
+
+
+def _ass_ffmpeg_color(color: str) -> str:
+    """Convert an already opacity-composed drawtext color to ASS."""
+    value, alpha = color.lower().rsplit("@", 1)
+    if value.startswith("0x"):
         value = value[2:]
     elif value in _ASS_COLOR_NAMES:
         value = _ASS_COLOR_NAMES[value]
-    else:
+    if not re.fullmatch(r"[0-9a-f]{6}", value):
         raise ValueError(
-            f"Color {css_color!r} is not supported for spoken-word "
+            f"Color {color!r} is not supported for spoken-word "
             f"highlighted captions; use a hex color like #ffe94a."
         )
     r, g, b = value[0:2], value[2:4], value[4:6]
-    ass_alpha = round((1.0 - min(max(alpha, 0.0), 1.0)) * 255)
+    ass_alpha = round((1.0 - min(max(float(alpha), 0.0), 1.0)) * 255)
     return f"&H{ass_alpha:02X}{b.upper()}{g.upper()}{r.upper()}"
 
 
@@ -3218,9 +3218,11 @@ def _ass_event_text(
         for word in line.split():
             escaped = _ass_escape(word)
             if word_index == active_word:
+                # ASS inline RGB overrides ignore the style color's AA byte.
+                # Apply alpha separately and restore it for the following words.
                 rendered.append(
-                    f"{{\\1c{highlight_color}&}}{escaped}"
-                    f"{{\\1c{base_color}&}}"
+                    f"{{\\1c&H{highlight_color[4:]}&\\1a&H{highlight_color[2:4]}&}}{escaped}"
+                    f"{{\\1c&H{base_color[4:]}&\\1a&H{base_color[2:4]}&}}"
                 )
             else:
                 rendered.append(escaped)
@@ -3245,12 +3247,20 @@ def build_highlight_ass(
         highlight = plan["highlight"]
         resolved = plan["resolved_style"]
         opacity = plan["opacity"]
-        base_color = _ass_color(resolved.get("color", "#ffffff"), opacity)
-        highlight_color = _ass_color(highlight["color"], opacity)
+        base_color = _ass_color(
+            resolved.get("color", "#ffffff"), opacity,
+            where=f"{plan['id']}.style.resolved.color",
+        )
+        highlight_color = _ass_color(
+            highlight["color"], opacity, where=f"{plan['id']}.highlight.color",
+        )
         stroke = plan.get("stroke")
         outline = stroke["width"] if stroke else 0
         outline_color = (
-            _ass_color(resolved.get("stroke_color", "#000000"), opacity)
+            _ass_color(
+                resolved.get("stroke_color", "#000000"), opacity,
+                where=f"{plan['id']}.style.resolved.stroke_color",
+            )
             if stroke
             else _ass_color("#000000", 0.0)
         )
@@ -3261,12 +3271,7 @@ def build_highlight_ass(
                 abs(plan["shadow"].get("x", 0)), abs(plan["shadow"].get("y", 0))
             )
             # With BorderStyle=1 libass uses BackColour as shadow color.
-            back_color = _ass_color(
-                resolved.get("text_shadow", "2px 2px black").rsplit(
-                    maxsplit=1
-                )[-1],
-                opacity,
-            )
+            back_color = _ass_ffmpeg_color(plan["shadow"]["color"])
         bold = -1 if plan["font"]["weight"] == "bold" else 0
         style_name = _ass_style_name(plan["id"])
         ass_family = plan["font"].get("ass_family") or plan["font"]["family"]

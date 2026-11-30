@@ -222,6 +222,7 @@ from moviestar.fonts import (
 )
 from moviestar.overlays import (
     VIEWPORT_UNITS,
+    validate_style_colors,
     length_px,
     overlay_plan_summary,
     plan_overlays,
@@ -19123,6 +19124,7 @@ def _overlay_style_envelope(
         raise ValueError(str(exc)) from exc
     if highlight_color is not None:
         resolved["highlight_color"] = highlight_color
+    validate_style_colors(resolved)
     return {
         "preset": preset,
         "css": css or None,

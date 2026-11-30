@@ -2860,10 +2860,10 @@ class TestHighlightAss:
         assert "Style: cap_0001,Inter,72," in content
         # active-word override wraps exactly one word per token event
         assert (
-            "{\\1c&H004AE9FF&}hello{\\1c&H00FFFFFF&} world" in content
+            "{\\1c&H4AE9FF&\\1a&H00&}hello{\\1c&HFFFFFF&\\1a&H00&} world" in content
         )
         assert (
-            "hello {\\1c&H004AE9FF&}world{\\1c&H00FFFFFF&}" in content
+            "hello {\\1c&H4AE9FF&\\1a&H00&}world{\\1c&HFFFFFF&\\1a&H00&}" in content
         )
         # gap event after the last token renders with no active word
         assert content.count("Dialogue:") == 3
