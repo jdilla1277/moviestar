@@ -54,7 +54,7 @@ def valid_artifact(value,project,artifact=None,revision=None):
             and (artifact is None or value['id']==artifact) and (revision is None or value['revision_id']==revision)
             and isinstance(value.get('engine_version'),str) and re.fullmatch('[a-f0-9]{40}',value['engine_version'])
             and isinstance(value.get('sha256'),str) and re.fullmatch('[a-f0-9]{64}',value['sha256'])
-            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=(2147483648 if value['kind']=='final' else 1073741824))
+            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=2**53-1)
 
 
 def _same_origin(left,right):
@@ -160,7 +160,10 @@ def register_renders(cloud):
         Inspect cloud edits capabilities for this environment, account enrollment
         and resource profile. Qualified version-2 profiles have no separate
         thirty-second cutoff; processing/output ceilings scale with duration.
-        Admission reserves those ceilings, not estimated actual consumption.
+        Qualified version-3 profiles use remaining account processing/output
+        allowance without extra editing size or duration ceilings. Actual output
+        storage is reserved before upload. Admission reserves processing/output
+        capacity, not estimated actual consumption; unused capacity is released.
         Successful output allowance includes the MP4 plus 8 KiB of job metadata.
 
         After an uncertain reply, repeat the identical command/key. A new key
@@ -175,7 +178,7 @@ def register_renders(cloud):
         try:
             with creation_request(url,credential,json.dumps(intent,sort_keys=True),idempotency_key) as pending:
                 pending.save()
-                status,body=service._request(url,credential,payload=intent,key=pending.key)
+                status,body=service._request(url,credential,payload=intent,key=pending.key,timeout=270)
                 recovery=f'moviestar cloud renders submit {project_id} --revision {revision} --kind {kind} --idempotency-key {pending.key}'
                 if status not in (200,202):
                     if status==0 or status>=500:
