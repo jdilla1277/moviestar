@@ -306,4 +306,8 @@ def test_fractional_video_fitting_does_not_jump_when_rotation_crosses_zero(proje
             render_spatial_frame(spec,_frame(spec,metadata,.5),{'width':180,'height':160},
                 project_root=tmp_path,output_path=path,browser_session=browser)
             with av.open(str(path))as image:images.append(next(image.decode(video=0)).to_ndarray(format='rgb24').astype(int))
-    assert np.abs(images[0]-images[1]).max()<=2
+    delta=np.abs(images[0]-images[1]).max(axis=2)
+    changed=np.argwhere(delta>2)
+    assert delta.max()<=2,{'max_error':int(delta.max()),'changed_pixels':len(changed),
+        'bounds_yx':(changed.min(axis=0).tolist(),changed.max(axis=0).tolist())if len(changed)else None,
+        'max_yx':np.unravel_index(delta.argmax(),delta.shape)}

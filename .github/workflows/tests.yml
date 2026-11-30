@@ -134,6 +134,20 @@ jobs:
           pip install -e "./app[url-captions]"
           bin/check-dependency-licenses --extra url-captions
 
+      # Catch platform-specific rotation paint regressions before the long
+      # suite, retaining the first two actual rasters even on assertion failure.
+      - name: Check rotation zero-crossing pixels
+        run: |
+          app/.venv/bin/python -m pytest app/tests/test_spatial_rotation.py::test_fractional_video_fitting_does_not_jump_when_rotation_crosses_zero -q --basetemp="$RUNNER_TEMP/rotation-pixels"
+      - name: Retain rotation zero-crossing rasters
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rotation-zero-crossing-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rotation-pixels/**/crossing-*.png
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Run full suite (with --run-slow)
         run: |
           cd app
