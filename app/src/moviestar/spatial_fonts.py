@@ -8,6 +8,47 @@ _GENERICS = {'serif','sans-serif','monospace','cursive','fantasy','system-ui',
              'ui-serif','ui-sans-serif','ui-monospace','ui-rounded','emoji','math','fangsong'}
 
 
+def font_input_paths(root, *documents):
+    """Watch font resolution inputs as well as the currently selected files.
+
+    The registry/directories stay watched when a named face is unavailable,
+    so adding or remapping that face can recover an already open preview.
+    Watch both weights: inherited/responsive styling can select either face.
+    File stamps include ctime, detecting byte replacement even with preserved
+    size and mtime, without hashing font files on each idle watcher poll.
+    """
+    from moviestar.fonts import project_font_dir, user_font_dir
+    from moviestar.project import get_project_dir
+
+    families=set()
+    def collect(value):
+        if isinstance(value,dict):
+            for key,item in value.items():
+                if key in {'font_family','font-family'} and isinstance(item,str):
+                    for name in _css_parts(item,','):
+                        name=name.strip().strip('"\'')
+                        if name.lower() not in _GENERICS | {'inherit','initial','unset','revert','revert-layer'}:
+                            families.add(name)
+                else:collect(item)
+        elif isinstance(value,list):
+            for item in value:collect(item)
+    for document in documents:collect(document)
+    if not families:return set()
+    project_dir=get_project_dir(Path(root))
+    paths=set()
+    for directory in (project_font_dir(project_dir),user_font_dir()):
+        if directory is not None:
+            paths.update((directory,directory/'fonts.json'))
+    for family in sorted(families):
+        for weight in ('normal','bold'):
+            try:
+                paths.add(Path(resolve_font(family,weight,project_dir=project_dir)['path']))
+            except FontResolutionError:
+                # Keep registry watches; rendering will report the missing face.
+                pass
+    return paths
+
+
 def font_faces(prepared, project_root=None):
     faces={}
     project_dir=Path(project_root)/'moviestar' if project_root is not None else None

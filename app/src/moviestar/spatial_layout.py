@@ -170,7 +170,7 @@ def prepare_layout_frame(frame: dict, canvas: dict, *, project_root=None) -> dic
     """Translate a resolved temporal frame to a safe, explicit CSS layout tree."""
     if isinstance(frame, dict) and frame.get('kind') == 'transition':
         from moviestar.spatial_transition import prepare_transition_frame
-        return prepare_transition_frame(frame, canvas)
+        return prepare_transition_frame(frame, canvas, project_root=project_root)
     if isinstance(frame, dict) and frame.get('kind') == 'preset':
         from moviestar.spatial_preset import prepare_preset_frame
         return prepare_preset_frame(frame, canvas)
@@ -275,7 +275,8 @@ def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | Non
     """Return browser-measured boxes and optionally write the labeled layout PNG."""
     if frame.get('kind') == 'transition':
         from moviestar.spatial_transition import measure_transition_layout
-        return measure_transition_layout(frame, canvas, output_path=output_path, browser_session=browser_session)
+        return measure_transition_layout(frame, canvas, output_path=output_path, browser_session=browser_session,
+                                         project_root=project_root)
     if frame.get('kind') == 'preset':
         from moviestar.spatial_preset import measure_preset_layout
         return measure_preset_layout(frame, canvas, output_path=output_path, browser_session=browser_session)

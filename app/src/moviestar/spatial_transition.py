@@ -111,10 +111,10 @@ def scene_frames(frame):
     return [layer['frame'] for layer in frame['layers']] if frame.get('kind') == 'transition' else [frame]
 
 
-def prepare_transition_frame(frame, canvas):
+def prepare_transition_frame(frame, canvas, *, project_root=None):
     from moviestar.spatial_layout import prepare_layout_frame, _canvas
     size = _canvas(canvas)
-    prepared = [prepare_layout_frame(layer['frame'], size) for layer in frame['layers']]
+    prepared = [prepare_layout_frame(layer['frame'], size, project_root=project_root) for layer in frame['layers']]
     diagnostics = list(frame['diagnostics'])
     for item in prepared:
         diagnostics.extend(d for d in item['diagnostics'] if d not in diagnostics)
@@ -187,7 +187,7 @@ def _draw_transition_guides(frame, canvas, reports, output, browser):
         'transition_summary': summary})
 
 
-def measure_transition_layout(frame, canvas, *, output_path=None, browser_session=None):
+def measure_transition_layout(frame, canvas, *, output_path=None, browser_session=None, project_root=None):
     from contextlib import nullcontext
     from pathlib import Path
     from tempfile import TemporaryDirectory
@@ -204,7 +204,7 @@ def measure_transition_layout(frame, canvas, *, output_path=None, browser_sessio
         temporary = Path(directory)
         staged = temporary / 'layout.png'
         with context as browser:
-            reports = [measure_spatial_layout(layer['frame'], size, browser_session=browser)
+            reports = [measure_spatial_layout(layer['frame'], size, browser_session=browser, project_root=project_root)
                        for layer in frame['layers']]
             if output:
                 _draw_transition_guides(frame, size, reports, staged, browser)

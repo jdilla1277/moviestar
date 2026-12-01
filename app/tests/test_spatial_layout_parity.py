@@ -10,6 +10,70 @@ from tests.test_native_rotation import rotating_project, assert_native_pose_edit
 from tests.test_live_browser_preview import live_project
 
 
+@pytest.mark.parametrize('scope',['project','user'])
+@pytest.mark.parametrize('mode',['native','rendered'])
+def test_same_alias_font_replacement_refreshes_live_preview(project,tmp_path,monkeypatch,scope,mode):
+    from moviestar import fonts
+    from moviestar.local_preview import PreviewSession,read_snapshot
+    from moviestar.spec import save_spec
+    spec,metadata=project
+    (tmp_path/'moviestar').mkdir();save_project(metadata,cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fonts,'_USER_FONT_DIR',tmp_path/'user-fonts')
+    alias='PreviewReplacementFace'
+    add_font(bundled_font_dir()/'Inter-Regular.ttf',name=alias,scope=scope)
+    spec['spatial']['scenes']['interview']['layout']={'children':[{
+        'id':'title','type':'text','content':{'text':'James'},'style':{'font_family':alias}}]}
+    save_spec(spec,cwd=tmp_path)
+    before=read_snapshot(tmp_path,0,1)
+    prior_fonts=prepare_layout_frame(_frame(spec,metadata),{'width':320,'height':180})['fonts']
+    session=PreviewSession(tmp_path,0,1,tmp_path/'review',mode=mode)
+    session.refresh();first=session.queue.state()['latest']['request_id']
+    session.refresh();assert session.queue.state()['latest']['request_id']==first
+    add_font(bundled_font_dir()/'DMSerifDisplay-Regular.ttf',name=alias,scope=scope)
+    assert prepare_layout_frame(_frame(spec,metadata),{'width':320,'height':180})['fonts']!=prior_fonts
+    after=read_snapshot(tmp_path,0,1)
+    assert before['state_id']==after['state_id']
+    assert before['input_identity']!=after['input_identity']
+    session.refresh();assert session.queue.state()['latest']['request_id']!=first
+    latest=session.queue.state()['latest']['request_id']
+    session.refresh();assert session.queue.state()['latest']['request_id']==latest
+    # Replacing bytes in place must invalidate even if size/mtime are retained.
+    import os
+    from pathlib import Path
+    face=Path(fonts.resolve_font(alias,project_dir=tmp_path/'moviestar')['path'])
+    stat=face.stat();data=face.read_bytes()
+    face.write_bytes(data[:-1]+bytes([data[-1]^1]))
+    os.utime(face,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+    assert read_snapshot(tmp_path,0,1)['input_identity']!=after['input_identity']
+    session.refresh();assert session.queue.state()['latest']['request_id']!=latest
+
+
+@pytest.mark.skipif(not browser_available(),reason='Chrome and Node required')
+def test_project_font_transition_layout_outside_project(project,tmp_path,monkeypatch):
+    from moviestar.spatial_layout import measure_spatial_layout
+    spec,metadata=project
+    (tmp_path/'moviestar').mkdir();save_project(metadata,cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    add_font(bundled_font_dir()/'DMSerifDisplay-Regular.ttf',name='TransitionProjectFace',scope='project')
+    spec['spatial']['scenes']['interview']['layout']={'children':[{
+        'id':'title','type':'text','content':{'text':'James / Matt'},
+        'layout':{'width':200,'height':70},'style':{'font_family':'TransitionProjectFace','font_size':24}}]}
+    single=_frame(spec,metadata)
+    transition={'kind':'transition','scene_id':'transition','diagnostics':[],
+        'result_time_s':.5,'sample_time_s':.5,'color_weights':{'black':0,'white':0},
+        'transitions':[],'layers':[{'scene_id':'interview','role':'outgoing','weight':1,'frame':single}]}
+    monkeypatch.chdir(tmp_path.parent)
+    prepare_layout_frame(single,{'width':320,'height':180},project_root=tmp_path)
+    prepared=prepare_layout_frame(transition,{'width':320,'height':180},project_root=tmp_path)
+    assert prepared['diagnostics']==[]
+    measured=measure_spatial_layout(single,{'width':320,'height':180},project_root=tmp_path)
+    labeled=measure_spatial_layout(transition,{'width':320,'height':180},project_root=tmp_path,
+                                   output_path=tmp_path/'transition-layout.png')
+    assert labeled['boxes'][0]['rect']==measured['boxes'][0]['rect']
+    assert (tmp_path/'transition-layout.png').is_file()
+
+
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
 def test_registered_fonts_paint_distinct_faces_and_reject_missing(project,tmp_path,monkeypatch):
     spec,metadata=project
