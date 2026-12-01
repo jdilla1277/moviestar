@@ -66,8 +66,9 @@ def register_transcripts(projects):
 
         Use reference_id from 'cloud projects assets PROJECT', not asset_id.
         No local project, ASR or saved-edit selection is changed. New intake
-        requires service enrollment; retained exact reads/replays remain subject
-        to current access. Cue timing is not verified word alignment.
+        requires an enabled service and available account storage, with no
+        separate transcript enrollment. Retained exact reads/replays check
+        current access. Cue timing is not verified word alignment.
         """
 
     @transcripts.command('import')

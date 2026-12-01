@@ -6,9 +6,13 @@ minutes. Retained transcript bytes count toward storage. Importing does not
 select a transcript in a saved edit, generate captions or render video.
 
 This requires a compatible service advertising `project_transcripts` with
-`contract_version: project-transcripts-v1`, account enrollment and ready owned
-video/audio media in an owned project. Older services and unenrolled accounts
-cannot import. Shared/borrowed media is outside this first workflow.
+`contract_version: project-transcripts-v1`, `imports_enabled: true`, and ready
+owned video/audio media in an owned project. Free and Plus accounts use their
+existing storage allowance; no separate transcript enrollment or monthly import
+allowance is required. Common file-size and cue-count limits appear in
+`project_transcripts.bounds`. A null `versions_per_reference` or `retained_bytes`
+means there is no separate transcript allowance; retained versions still use
+account storage. Shared/borrowed media is outside this first workflow.
 
 ```sh
 moviestar cloud capabilities
@@ -66,5 +70,5 @@ Hosted MCP tools are `moviestar_import_project_transcript`,
 They use `project_id` and `reference_id`; import also takes `format`, `text` and
 `idempotency_key`; exact read requires `transcript_version_id`. Agents should
 retain their request/key before invocation and recover the same version across
-surfaces. Tool discovery alone does not prove account enrollment or live import
+surfaces. Tool discovery alone does not prove the service is enabled or live import
 acceptance. No credentials belong in chat or transcript files.

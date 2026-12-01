@@ -27,12 +27,36 @@ Read `moviestar cloud edits capabilities`: `environment` identifies the connecte
 service; `readiness` distinguishes current-account saving and rendering gates.
 Registered runtimes do not establish worker liveness or reserve allowance.
 
+Qualified version-3 workers use the account's existing allowance. A supported
+ready owned asset has no additional editing-specific input-size limit, and
+renders have no separate video-length or output-size allowance. This does not
+raise the account's upload/storage limits or add unsupported editing features.
+Preview is still 480px high; final uses full source dimensions padded to even
+pixels, with verifiable square pixels (1:1).
+
+Admission temporarily reserves the remaining account processing/output allowance;
+the output ceiling is bounded by available account storage and includes room for
+8192 metadata bytes. Actual use settles once and unused reservations are released.
+Output storage is reserved for the actual candidate size before upload, so local
+rendering does not block uploads by holding all remaining storage. If storage is
+consumed meanwhile, publication can fail with `storage_limit`; no output upload
+is authorized beyond the available account capacity. The account concurrency
+limit still applies. Retain the same revision/kind/key after an uncertain reply.
+
+API, CLI and MCP report the same `rendering.account_limits` and version-3 profiles.
+`max_input_bytes` and `max_result_ms` are null because there is no additional
+editor cap; account upload limits still apply. Readiness is not a reservation.
+Input verification can take longer for larger originals; CLI submission allows
+270 seconds and retains recovery identity if the reply is uncertain.
+
+Historical profiles retain their accepted limits:
+
 Existing version-1 enrollments retain their 30-second/64-MiB limits until an
 operator qualifies and enrolls upgraded workers. Version-2 profiles remove that
 separate result-duration cutoff and accept inputs up to 512 MiB. They reserve
 processing/output ceilings based on the saved result duration, and settle actual
 usage through the existing ledger. A long job may still exceed its resource
-ceiling; no unlimited rendering or automatic upgrade is promised.
+ceiling. Version 3 uses the account allowance instead of these extra ceilings.
 
 | Kind | Local equivalent | Version-2 ceilings |
 | --- | --- | --- |
@@ -134,7 +158,8 @@ MCP returning a grant does not establish saving, playback or perception.
 
 The project page supports viewing/downloading outputs under their generating
 version. It has no editing or render controls. Outputs are not imported into the
-source asset library. Initially up to 20 render jobs are retained per project;
+source asset library. Version-3 accounts have no separate project render-count allowance; historical
+profiles retain their earlier 20-job admission cap.
 output bytes and in-flight storage holds count against storage capacity. No
 automatic cleanup or unlimited retention is promised. Existing Activity and
 Cloud allowance track one execution; reads, replay, download and saved edits

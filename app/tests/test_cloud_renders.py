@@ -25,7 +25,7 @@ def test_submit_uses_exact_revision_kind_and_retained_key(remote):
     result=CliRunner().invoke(cli,['cloud','renders','submit',P,'--revision',R,'--kind','preview','--idempotency-key','retained'])
     assert result.exit_code==0,result.output
     assert json.loads(result.stdout)['job']==value['job']
-    assert calls==[('https://service.invalid/api/v1/account/cloud/projects/'+P+'/render-jobs',{'payload':{'revision_id':R,'kind':'preview'},'key':'retained'})]
+    assert calls==[('https://service.invalid/api/v1/account/cloud/projects/'+P+'/render-jobs',{'payload':{'revision_id':R,'kind':'preview'},'key':'retained','timeout':270})]
 
 @pytest.mark.parametrize('change',[{'revision_id':A},{'project_id':A},{'kind':'final'},{'state':'succeeded','artifact_id':None}])
 def test_submit_does_not_confirm_unrelated_or_incomplete_result(remote,change):
@@ -90,15 +90,18 @@ def test_malformed_conflict_is_a_canonical_unavailable_error(remote,monkeypatch)
     assert result.exit_code!=0
     assert json.loads(result.stdout)['error']['code']=='renders_unavailable'
 
-def test_artifacts_accept_long_render_sizes_with_separate_hard_bounds():
+def test_artifacts_preserve_exact_safe_sizes_without_client_quality_caps():
     from moviestar.cloud_renders import valid_artifact
     value=dict(id=A,project_id=P,revision_id=R,job_id=J,attempt_id=A,kind='final',engine_version='a'*40,sha256='b'*64,size_bytes=32*1024*1024)
     assert valid_artifact(value,P)
     assert valid_artifact({**value,'kind':'preview'},P)
     assert valid_artifact({**value,'size_bytes':2*1024**3},P)
     assert valid_artifact({**value,'kind':'preview','size_bytes':1024**3},P)
-    assert not valid_artifact({**value,'kind':'preview','size_bytes':1024**3+1},P)
-    assert not valid_artifact({**value,'size_bytes':2*1024**3+1},P)
+    assert valid_artifact({**value,'kind':'preview','size_bytes':3*1024**3},P)
+    assert valid_artifact({**value,'size_bytes':3*1024**3},P)
+    assert valid_artifact({**value,'size_bytes':2**53-1},P)
+    assert not valid_artifact({**value,'size_bytes':2**53},P)
+    assert not valid_artifact({**value,'size_bytes':12.5},P)
     assert not valid_artifact({**value,'size_bytes':True},P)
 
 def test_capabilities_preserve_render_profile_discovery(remote,monkeypatch):
@@ -223,4 +226,4 @@ def test_allowance_rejection_retains_actionable_details_and_request_identity(rem
         assert body['request_id']=='synthetic-admission'
         assert body['idempotency_key']=='retained'
         assert '--idempotency-key retained' in body['recovery_command']
-    assert calls==[{'payload':{'revision_id':R,'kind':'final'},'key':'retained'}]*2
+    assert calls==[{'payload':{'revision_id':R,'kind':'final'},'key':'retained','timeout':270}]*2

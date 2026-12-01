@@ -82,7 +82,7 @@ def _connection(command: str) -> tuple[str, str]:
     return f"{parsed.scheme}://{parsed.netloc}/api/v1/account/cloud", credential
 
 
-def _request(url: str, credential: str, *, payload=None, key=None, method=None, max_response_bytes=1_048_576) -> tuple[int, dict]:
+def _request(url: str, credential: str, *, payload=None, key=None, method=None, max_response_bytes=1_048_576, timeout=15) -> tuple[int, dict]:
     request = Request(url, method=method or ("GET" if payload is None else "POST"),
         data=None if payload is None else json.dumps(payload).encode("utf-8"),
         headers={"Authorization": f"Bearer {credential}", "x-moviestar-client": _CLIENT_MARKER,
@@ -90,7 +90,7 @@ def _request(url: str, credential: str, *, payload=None, key=None, method=None, 
                  **({"Idempotency-Key": key} if key else {})})
     try:
         try:
-            response = build_opener(_NoRedirectHandler()).open(request, timeout=15)
+            response = build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
         except HTTPError as failure:
             response = failure
         with response:
