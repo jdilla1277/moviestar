@@ -79,7 +79,10 @@ audio cannot be judged from still frames.
   `rotate` uses numeric clockwise degrees (0 → 720 makes two turns).
   `rotate_origin_x` / `rotate_origin_y` use pixel/percentage tracks, defaulting
   to 50% of the untransformed box (media content viewport for `media_motion`).
-  Rotation uses that pivot; scale retains its top-left origin. Inspect reported
+  `scale_x` / `scale_y` independently stretch width/height, multiplying uniform
+  `scale` (each omitted axis is 1). Use positive finite factors; these transform
+  pixels without reflowing text or layout.
+  Rotation uses that pivot; all scale factors retain their top-left origin. Inspect reported
   `quad` / `content_quad` / `camera_quad` alongside the axis-aligned bounds.
 - After changing scene length, explicitly fit animations with a model-edit
   request `{"op":"scene.retime_motion","target":{"scene_id":"SCENE_ID"},

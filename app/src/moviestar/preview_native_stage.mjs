@@ -8,6 +8,7 @@ let lastIndex=-1, playing=false, readyDone=false, metadataReady=false, imageRead
 let videoGroup,reviewAudio,outputMixer,sceneClock;
 let createDecodedMedia;
 let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek;
+const affineMotion=motion=>['rotate','scale_x','scale_y'].some(key=>Object.hasOwn(motion??{},key));
 const playbackRate=()=>packet?.playback_rate??1;
 const measuredPictures=()=>playbackRate()!==1||(packet?.prepared_audio&&(packet.media??[]).filter(m=>m.kind==='video').length===3);
 function animateSpeed(){
@@ -409,12 +410,12 @@ async function initialize(){
       else item.callback=media.requestVideoFrameCallback(observe);
     }
   }
-  const rotating=[...walk(packet.initial.nodes)].some(n=>Object.hasOwn(n.motion??{},'rotate')||Object.hasOwn(n.media_motion??{},'rotate'));
+  const affineLayout=[...walk(packet.initial.nodes)].some(n=>affineMotion(n.motion)||affineMotion(n.media_motion));
   mediaResize=new ResizeObserver(()=>{if(!disposed)try{
-    if(rotating)window.moviestarScene.refreshLayout();
+    if(affineLayout)window.moviestarScene.refreshLayout();
     syncMediaFrames();
   }catch(error){fail(error);}});
-  if(rotating)for(const{element}of window.moviestarScene.entries)mediaResize.observe(element,{box:'border-box'});
+  if(affineLayout)for(const{element}of window.moviestarScene.entries)mediaResize.observe(element,{box:'border-box'});
   // Content width may stay constant while percentage padding and the outer
   // frame resize. Track both boxes so the inner source follows either change.
   for(const {element,frame} of mediaFrames){mediaResize.observe(element);mediaResize.observe(frame,{box:'border-box'});}
@@ -618,19 +619,19 @@ window.moviestarLiveStage={ready,metrics,
       boxes:window.moviestarScene.entries.map(({node,element})=>{
         const r=element.getBoundingClientRect();let opacity=1;
         for(let ancestor=element;ancestor;ancestor=ancestor.parentElement)opacity*=Number(getComputedStyle(ancestor).opacity);
-        const scene=window.moviestarScene,rotated=scene.hasRotation(element);
+        const scene=window.moviestarScene,affine=scene.hasAffine(element);
         let mediaBox;
         if(['video','image'].includes(node.kind)){
           if(node.media_motion)mediaBox=scene.mediaBox(element);
           else{
             const m=scene.contentMetrics(element.querySelector('video,img,canvas')??element);
             mediaBox={object_fit:m.css.objectFit,object_position:m.css.objectPosition,content_rect:m.rect,
-              ...(rotated?{content_quad:scene.mediaBox(element).content_quad}:{})};
+              ...(affine?{content_quad:scene.mediaBox(element).content_quad}:{})};
           }
         }
         return {path:node.path,kind:node.kind,text:element.textContent,
-          ...(Object.hasOwn(node.motion??{},'rotate')?{motion:node.motion}:{}),
-          ...(rotated?{quad:scene.borderQuad(element)}:{}),
+          ...(affineMotion(node.motion)?{motion:node.motion}:{}),
+          ...(affine?{quad:scene.borderQuad(element)}:{}),
           ...(node.media_motion?{media_motion:node.media_motion}:{}),
           ...(mediaBox?{media_box:mediaBox}:{}),
           rect:{x:r.x,y:r.y,width:r.width,height:r.height},opacity,
