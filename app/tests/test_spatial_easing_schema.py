@@ -25,7 +25,7 @@ def resolve(schema, node):
 @pytest.mark.parametrize('owner,kind', [('spatial_element', 'motion'),
     ('spatial_element', 'media_motion'), ('spatial_instance', 'motion')])
 @pytest.mark.parametrize('property', ['translate_x', 'translate_y', 'scale', 'opacity',
-    'rotate', 'rotate_origin_x', 'rotate_origin_y'])
+    'rotate', 'rotate_origin_x', 'rotate_origin_y', 'scale_x', 'scale_y'])
 def test_bundled_keyframe_easing_grammar_matches_runtime(schema, owner, kind, property):
     motion = resolve(schema, schema['$defs'][owner]['properties'][kind])
     track = resolve(schema, motion['properties'][property])

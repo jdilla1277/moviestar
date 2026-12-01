@@ -54,6 +54,10 @@ def rotating_project(live_project):
 @pytest.mark.parametrize('canvas',[(640,360),(360,640)])
 @pytest.mark.parametrize('camera',[False,True])
 def test_native_rotated_media_matches_canonical_pixels_quads_pivot_edit_and_undo(rotating_project,tmp_path,canvas,camera):
+    assert_native_pose_edit_undo(rotating_project,tmp_path,canvas,camera)
+
+
+def assert_native_pose_edit_undo(rotating_project,tmp_path,canvas,camera,edit=None):
     spec,metadata,root=rotating_project
     spec['composition_canvas'].update(width=canvas[0],height=canvas[1],aspect_ratio='16:9'if canvas[0]>canvas[1]else'9:16')
     if camera:
@@ -65,6 +69,7 @@ def test_native_rotated_media_matches_canonical_pixels_quads_pivot_edit_and_undo
     request={'op':'instance.customize','target':{'occurrence_path':['scene','card']},
         'property':'motion.rotate_origin_x','value':[{'at':0,'value':'0%'}],
         'expected_state_id':spatial_state_id(before)}
+    if edit:request.update(edit)
     after,_=edit_spatial_model(before,request);request_file=root/'pivot.json';request_file.write_text(json.dumps(request))
     expected=[]
     with BrowserSession()as browser:

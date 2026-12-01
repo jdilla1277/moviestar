@@ -17,7 +17,7 @@ class SpatialMotionError(ValueError):
 
 _TRANSLATION = re.compile(r'^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|%)$')
 _LENGTH_PROPERTIES = {'translate_x', 'translate_y', 'rotate_origin_x', 'rotate_origin_y'}
-_PROPERTIES = _LENGTH_PROPERTIES | {'scale', 'opacity', 'rotate'}
+_PROPERTIES = _LENGTH_PROPERTIES | {'scale', 'scale_x', 'scale_y', 'opacity', 'rotate'}
 # CSS Easing Level 1 keyword control points. All three have y1=0, y2=1.
 _EASING = {'linear': None, 'ease-in': (.42, 1), 'ease-out': (0, .58),
            'ease-in-out': (.42, .58)}
@@ -56,8 +56,8 @@ def _value(value: object, property: str, path: str) -> tuple[float, str]:
         if match and isfinite(float(match[1])):
             return float(match[1]), match[2]
         raise SpatialMotionError(f'{path}: use finite pixels (number or px) or a percentage')
-    if not _number(value) or (property == 'scale' and value <= 0) or (property == 'opacity' and not 0 <= value <= 1):
-        domain = ('positive scale' if property == 'scale' else
+    if not _number(value) or (property in {'scale', 'scale_x', 'scale_y'} and value <= 0) or (property == 'opacity' and not 0 <= value <= 1):
+        domain = ('positive scale' if property in {'scale', 'scale_x', 'scale_y'} else
                   'rotation degrees' if property == 'rotate' else 'opacity from 0 to 1')
         raise SpatialMotionError(f'{path}: expected finite {domain}')
     return float(value), ''
@@ -65,7 +65,7 @@ def _value(value: object, property: str, path: str) -> tuple[float, str]:
 
 def validate_motion(motion: object, path: str) -> None:
     if not isinstance(motion, dict) or set(motion) - _PROPERTIES:
-        raise SpatialMotionError(f'{path}: expected translate_x, translate_y, scale, opacity, rotate, rotate_origin_x, or rotate_origin_y tracks')
+        raise SpatialMotionError(f'{path}: expected translate_x, translate_y, scale, scale_x, scale_y, opacity, rotate, rotate_origin_x, or rotate_origin_y tracks')
     for property, frames in motion.items():
         where = f'{path}.{property}'
         if not isinstance(frames, list) or not frames:
@@ -111,4 +111,8 @@ def sample_motion(motion: dict, scene_time_s: float, path: str) -> dict:
         # Weighted endpoints avoid overflow from subtracting opposite signed values.
         value = a * (1 - fraction) + b * fraction
         result[property] = f'{value:.12g}{unit}' if unit else value
+    for axis in ('scale_x', 'scale_y'):
+        effective = result['scale'] * result.get(axis, 1)
+        if not _number(effective) or effective <= 0:
+            raise SpatialMotionError(f'{path}.{axis}: combined scale must be finite and positive')
     return result

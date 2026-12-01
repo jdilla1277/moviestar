@@ -997,6 +997,33 @@ component variations, local overrides, resets and undo retain its easing.
 Shortening/reordering scenes and source speed changes keep the existing scene
 clock rules: easing does not automatically retime animations or move sound.
 
+### Stretch width and height independently
+
+Add positive `scale_x` and `scale_y` factor tracks to `motion` or `media_motion`.
+For example, this name tag grows wider while keeping the same height:
+
+```json
+{"motion":{"scale_x":[{"at":0,"value":0.6,"easing":"ease-out"},{"at":1,"value":1.3}]}}
+```
+
+Each omitted axis factor is one. The factors **multiply** the existing uniform
+`scale`: `scale: 2`, `scale_x: 1.5`, `scale_y: 0.5` means three times the base
+width and unchanged base height. Uniform-only projects keep their previous
+sampled JSON and rendering behavior. Values and their combined factors must be
+finite and strictly positive; zero, negative factors and unit strings reject.
+
+Scaling stays anchored at the top-left. Rotation happens around its own pivot
+first, then horizontal/vertical scaling, then parent-axis translation. Nested
+rotations and stretches compose as affine transforms. Layout and text wrapping
+stay unchanged: the whole element, including text, padding, borders and media,
+is stretched. To stretch just a background, target its shape child. On
+`media_motion`, only the picture stretches within its fixed clipped viewport.
+
+The new tracks use the same scene clock, easing, local/shared edits, resets,
+saved layouts, explicit `scene.retime_motion`, dry-run and undo. Inspection and
+native preview report transformed corner quads and axis-aligned bounds, as for
+rotation. Verify the intermediate poses in each output format.
+
 ### Rotate a card or the picture inside its frame
 
 Use `rotate` for finite numeric **degrees**, positive clockwise. For example,
@@ -1063,7 +1090,7 @@ same time. Every measured box reports `base_rect` before any motion, and `rect`
 after its own and its ancestors' motion. These are geometric border boxes;
 `rect` can extend outside an ancestor clip or the canvas and does not claim to
 be a segmentation of visible pixels. Text line rectangles use transformed
-coordinates. Rotated targets and their descendants additionally report a
+coordinates. Rotated or independently scaled targets and their descendants additionally report a
 `quad`: the four transformed border corners in original top-left, top-right,
 bottom-right, bottom-left order. Media boxes include `content_quad` and, for
 `media_motion`, `camera_quad`. Existing `rect` / `content_rect` / `camera_rect`
@@ -1090,7 +1117,7 @@ when moving graphics overlap it. Both paths report the sampled media rectangle.
 Authored rotation keeps local media fitting at zero degrees too, avoiding
 rounding changes as a turn crosses zero. Rotation uses the existing export and
 scene transition renderers.
-Nonuniform scale, 3D rotation, user-defined easing curves, and transcript-triggered
+3D rotation, user-defined easing curves, and transcript-triggered
 motion are not supported by these tracks.
 
 ## Fit animations after changing scene length
