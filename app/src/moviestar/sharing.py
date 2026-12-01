@@ -219,7 +219,7 @@ def share(target: str, recipient: str | None, idempotency_key: str | None, dry_r
     --dry-run is offline and does not verify allowance or reserve capacity.
     Use ``moviestar account status`` for the current plan and usage. Local
     MP4s can be up to the CLI's 1 GB safety ceiling; the service enforces the
-    account's per-video and storage limits before transfer.
+    account's remaining storage and asset slots before transfer.
     """
     delivery = {"to": recipient, "would_send_email": recipient is not None}
     common = {"upload_performed": False, "email_sent": False, "link_created": False, "publication_outcome": "not_attempted", "delivery": delivery}

@@ -28,7 +28,7 @@ FORMATS = [
 def service(tmp_path, monkeypatch):
     state = {"calls": [], "asset": None, "stored": None, "key": None,
              "error": None, "complete_error": None, "lose_put": False,
-             "bad_grant": None, "bad_ready": False, "lost_reserve": False}
+             "bad_grant": None, "bad_ready": False, "lost_reserve": False, "multipart":False, "parts":{}}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args): pass
@@ -69,9 +69,17 @@ def service(tmp_path, monkeypatch):
                     "headers": {"Content-Type": state["asset"]["content_type"],
                                 "Content-Length": str(state["asset"]["size_bytes"]), "If-None-Match": "*"}}
                 if state["bad_grant"]: state["bad_grant"](grant)
+                if state['multipart']:
+                    size=state['asset']['size_bytes']
+                    grant={'method':'MULTIPART','parts':[{'number':i+1,'offset':offset,'size_bytes':min(3,size-offset),
+                        'url':f'http://127.0.0.1:{self.server.server_port}/parts/{i+1}',
+                        'headers':{'Content-Length':str(min(3,size-offset))}} for i,offset in enumerate(range(0,size,3))]}
                 return self.reply(200 if state["stored"] else 201, {"asset": state["asset"], "upload_id": UPLOAD,
                     "idempotency_key": key, "upload": grant if state["asset"]["state"] == "pending" else None})
             assert self.path == f"/api/v1/assets/uploads/{UPLOAD}/complete"
+            if state['multipart']:
+                state['stored']=b''.join(state['parts'][i] for i in sorted(state['parts']))
+                assert len(state['stored'])==state['asset']['size_bytes']
             if state["complete_error"]:
                 status, code = state["complete_error"]
                 return self.reply(status, {"error": {"code": code}, "asset": state["asset"]})
@@ -82,6 +90,10 @@ def service(tmp_path, monkeypatch):
             state["calls"].append((self.command, self.path, dict(self.headers)))
             assert self.headers.get("Authorization") is None
             assert self.headers.get("x-moviestar-client") is None
+            if self.path.startswith('/parts/'):
+                assert self.headers.get('If-None-Match') is None
+                state['parts'][int(self.path.rsplit('/',1)[1])]=self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200);self.send_header('Content-Length','0');self.end_headers();return
             assert self.headers["If-None-Match"] == "*"
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             already = state["stored"] is not None
@@ -111,6 +123,40 @@ def service(tmp_path, monkeypatch):
 def invoke(file, *args):
     result = CliRunner().invoke(cli, ["cloud", "assets", "create", str(file), *args])
     return result, json.loads(result.stdout) if result.stdout else {}
+
+
+@pytest.mark.parametrize('name,size', [('large.mp4',1_000_000_001),('large.wav',10_000_000_000),('image.png',33*1024*1024),('captions.vtt',262145)])
+def test_remaining_account_capacity_controls_admission(service,tmp_path,name,size):
+    file=tmp_path/name
+    with file.open('wb') as stream:
+        stream.truncate(size)  # Sparse fixture: admission never needs to read it.
+    service[0]['error']=(409,'storage_limit')
+    result,body=invoke(file,'--idempotency-key','capacity-check')
+    assert result.exit_code==1
+    assert body['status']=='storage_limit'
+    assert service[0]['calls'][0][1]=='/api/v1/assets/uploads'
+
+
+def test_multipart_original_streams_all_slices_and_confirms_ready_with_no_storage_credential(service,tmp_path):
+    state,_=service;state['multipart']=True
+    file=tmp_path/'multi.txt';file.write_bytes(b'hello world')
+    result,body=invoke(file,'--idempotency-key','multipart')
+    assert result.exit_code==0,result.output
+    assert body['status']=='ready' and state['stored']==b'hello world'
+    puts=[c for c in state['calls'] if c[0]=='PUT']
+    assert len(puts)==4
+    assert all('Authorization' not in c[2] and 'X-Moviestar-Client' not in c[2] for c in puts)
+
+
+def test_original_disappearing_after_multipart_reservation_retains_structured_recovery(service,tmp_path):
+    state,_=service;state['multipart']=True
+    file=tmp_path/'disappearing.txt';file.write_text('hello')
+    state['bad_grant']=lambda _grant:file.unlink()
+    result,body=invoke(file,'--idempotency-key','keep-this-key')
+    assert result.exit_code==1
+    assert body['status']=='transfer_failed' and body['idempotency_key']=='keep-this-key'
+    assert body['upload_id']==UPLOAD
+    assert not any(c[0]=='PUT' for c in state['calls'])
 
 
 @pytest.mark.parametrize("extension,kind,format_,mime", FORMATS)
@@ -217,12 +263,13 @@ def test_invalid_retry_options_do_not_touch_network(service, tmp_path, option, v
     assert not service[0]["calls"]
 
 
-def test_format_size_limit_is_checked_without_reading_or_reserving(service, tmp_path):
+def test_large_text_is_admitted_and_returns_the_server_storage_refusal(service, tmp_path):
     file = tmp_path / "huge.txt"
     with file.open("wb") as stream: stream.truncate(262145)
+    service[0]["error"]=(409,"storage_limit")
     result, body = invoke(file)
-    assert result.exit_code == 1 and body["status"] == "invalid_size"
-    assert not service[0]["calls"]
+    assert result.exit_code == 1 and body["status"] == "storage_limit"
+    assert len(service[0]["calls"])==1
 
 
 def test_assembled_asset_group_exposes_upload_and_catalog_without_contradictory_help():

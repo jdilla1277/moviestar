@@ -15,6 +15,7 @@ import click
 from moviestar.account import _CLIENT_MARKER, _NoRedirectHandler
 from moviestar.cloud import _connection
 from moviestar.upload import _safe_signed_url
+from moviestar.upload_parts import multipart_parts, put_file_parts
 
 COMMAND = "cloud assets create"
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
@@ -30,18 +31,17 @@ _FORMATS = {
     "srt": ("transcript", "srt", "application/x-subrip"),
     "vtt": ("transcript", "vtt", "text/vtt"), "txt": ("transcript", "txt", "text/plain"),
 }
-_MAX_BYTES = {"video": 1_000_000_000, "audio": 1_000_000_000, "image": 32 * 1024 * 1024, "transcript": 262144}
 _HINTS = {
     "credential_invalid": "Run 'moviestar account status' and reconnect this installation if needed.",
     "account_consent_required": "Review the current terms on your account website with 'moviestar account open'.",
     "asset_limit": "Your account's asset slots are full. Free a slot or upgrade on the account website.",
     "storage_limit": "This original does not fit the account's remaining storage allowance.",
-    "file_too_large": "This original exceeds your account's per-file limit.",
-    "existing_video_over_limit": "An existing asset exceeds your current plan's per-file limit. Manage storage on the website.",
+    "file_too_large": "The upload service declined this original. Refresh and check remaining account storage.",
+    "existing_video_over_limit": "The upload service cannot accept another original. Review account storage on the website.",
     "payment_grace": "Uploads are paused while your account's renewal payment needs attention. Open the account website.",
     "account_deleting": "This account is being deleted and cannot accept uploads.",
     "unsupported_format": "Choose MP4, MOV, WebM, MP3, WAV, M4A, FLAC, JPEG, PNG, WebP, GIF, SRT, VTT, or TXT. Renaming a file does not convert it.",
-    "invalid_size": "Use a nonempty file within the format's size limit; the service also enforces your account allowance.",
+    "invalid_size": "Use a nonempty file. The service checks remaining account storage, including pending uploads.",
     "invalid_request": "Check the filename, upload ID and idempotency key in the command help.",
     "idempotency_conflict": "Retry the original file and key. Use a new key only to deliberately create another asset.",
     "upload_conflict": "Stored bytes differ from this upload's declaration. Correct the file and start a new upload with a new key.",
@@ -67,7 +67,7 @@ def _request(url: str, credential: str, payload=None, key: str | None = None):
             "Content-Type": "application/json", "Accept": "application/json", **({"Idempotency-Key": key} if key else {})})
     try:
         try:
-            response = build_opener(_NoRedirectHandler()).open(request, timeout=300)
+            response = build_opener(_NoRedirectHandler()).open(request, timeout=330)
         except HTTPError as error:
             response = error
         with response:
@@ -85,6 +85,11 @@ def _failure(status, body, *, reservation=False, **fields):
     code = error.get("code") if isinstance(error, dict) else None
     if status == 401: code = "credential_invalid"
     if reservation and status in {404, 405}: code = "unsupported_operation"
+    details=error.get('details') if isinstance(error,dict) else None
+    if code=='storage_limit' and isinstance(details,dict):
+        for name in ('required_bytes','remaining_bytes'):
+            value=details.get(name)
+            if type(value) is int and 0<=value<=2**53-1:fields[name]=value
     _fail(code if isinstance(code, str) and code in _HINTS else "asset_unavailable", **fields)
 
 
@@ -105,7 +110,7 @@ def _put(url, headers, file: Path, size: int):
             if file.stat().st_size != size: return False
             request = Request(url, method="PUT", headers=headers, data=stream)
             try:
-                response = build_opener(_NoRedirectHandler()).open(request, timeout=300)
+                response = build_opener(_NoRedirectHandler()).open(request, timeout=900)
             except HTTPError as error:
                 response = error
             with response:
@@ -141,8 +146,8 @@ def create_asset(file: Path, idempotency_key: str | None, resume: str | None):
         size = file.stat().st_size
     except OSError:
         _fail("invalid_request")
-    if size < 1 or size > _MAX_BYTES[descriptor[0]]:
-        _fail("invalid_size", size_bytes=size, max_format_bytes=_MAX_BYTES[descriptor[0]])
+    if size < 1 or size > 2**53 - 1:
+        _fail("invalid_size", size_bytes=size)
     if (idempotency_key is not None and not _KEY.fullmatch(idempotency_key)) or (resume is not None and not _UUID.fullmatch(resume)):
         _fail("invalid_request")
     cloud_endpoint, credential = _connection(COMMAND)
@@ -161,7 +166,14 @@ def create_asset(file: Path, idempotency_key: str | None, resume: str | None):
         if expected is None or body.get("idempotency_key") != key: _fail("invalid_response", **common)
         common["asset_id"] = expected["id"]
         grant = body.get("upload")
-        if grant is not None:
+        if isinstance(grant,dict) and grant.get('method')=='MULTIPART':
+            try:
+                parts=multipart_parts(grant,size)
+            except ValueError:
+                _fail('invalid_response',**common)
+            if not 200<=put_file_parts(parts,file,size)<300:
+                _fail('transfer_failed',**common)
+        elif grant is not None:
             headers = {"Content-Type": descriptor[2], "Content-Length": str(size), "If-None-Match": "*"}
             if (not isinstance(grant, dict) or grant.get("method") != "PUT"
                     or not _safe_signed_url(grant.get("url")) or grant.get("headers") != headers):

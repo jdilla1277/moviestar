@@ -14,7 +14,7 @@ def render_provenance(raw,asset):
             or any(not isinstance(raw.get(k),str) or not _UUID.fullmatch(raw[k]) for k in ids)
             or not isinstance(raw.get('profile'),str) or not 1<=len(raw['profile'])<=128
             or not isinstance(raw.get('sha256'),str) or not _SHA.fullmatch(raw['sha256'])
-            or type(raw.get('size_bytes')) is not int or not 1<=raw['size_bytes']<=1_000_000_000
+            or type(raw.get('size_bytes')) is not int or not 1<=raw['size_bytes']<=2**53-1
             or raw['size_bytes']!=asset.get('size_bytes') or asset.get('metadata',{}).get('sha256')!=raw['sha256']
             or asset.get('kind')!='video' or asset.get('format')!='mp4' or asset.get('content_type')!='video/mp4'):
         return None

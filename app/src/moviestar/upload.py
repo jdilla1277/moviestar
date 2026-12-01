@@ -26,8 +26,8 @@ from moviestar.account import (
 
 
 # A client safety ceiling, not the connected owner's allowance.
-MAX_FILE_BYTES = 1_000_000_000
-FREE_LIMITS = {"stored_videos": 3, "total_bytes": 1_000_000_000, "per_video_bytes": 500_000_000}
+MAX_FILE_BYTES = 2**53 - 1  # JSON integer precision, not a file allowance.
+FREE_LIMITS = {"stored_videos": 100, "total_bytes": 1_000_000_000}
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _RESERVATION_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 _TRANSFER_RETRY_HINT = "Retry 'moviestar upload FILE --idempotency-key KEY' with the same file and reported key."
@@ -86,7 +86,7 @@ def _json_request(url: str, credential: str, payload: dict | None = None, *, met
     opener = build_opener(_NoRedirectHandler())
     try:
         try:
-            with opener.open(request, timeout=30) as response:
+            with opener.open(request, timeout=330) as response:
                 status, body = response.status, response.read(65_537)
         except HTTPError as error:
             with error:
@@ -108,7 +108,7 @@ def _put_file(url: str, headers: dict[str, str], file: Path) -> int:
     try:
         with file.open("rb") as stream:
             request = Request(url, data=stream, headers=headers, method="PUT")
-            with opener.open(request, timeout=300) as response:
+            with opener.open(request, timeout=900) as response:
                 return response.status
     except HTTPError as error:
         with error:
@@ -192,8 +192,7 @@ def upload(file: Path, idempotency_key: str | None, resume: str | None, dry_run:
     The retry key is printed to stderr before any network request so an
     interrupted command can reuse it.
 
-    The CLI accepts files up to 1 GB (decimal). Your service enforces the
-    account's current per-video limit and remaining capacity. --dry-run stays
+    The service checks remaining account storage, including pending uploads. --dry-run stays
     offline and does not confirm quota; use ``moviestar account status`` for a
     live plan/usage read before uploading. That read reserves no capacity.
 
@@ -227,7 +226,7 @@ def upload_video(file: Path, *, idempotency_key: str | None = None,
     except OSError:
         _fail("invalid_file", "The video file cannot be read.")
     if size < 1 or size > MAX_FILE_BYTES:
-        _fail("invalid_file", "Use an MP4 between 1 byte and the CLI's 1 GB safety ceiling; the service checks your account allowance.", size_bytes=size)
+        _fail("invalid_file", "Use a nonempty MP4 with an integer byte length; the service checks remaining account storage.", size_bytes=size)
     state = _read_state()
     credential = connection[1] if connection else _credential_for_connection(state)
     endpoint = connection[0] if connection else _upload_url()
@@ -282,8 +281,22 @@ def upload_video(file: Path, *, idempotency_key: str | None = None,
         )
     reservation_id = initiation.get("reservation_id")
     signed = initiation.get("upload")
-    if not isinstance(reservation_id, str) or not _RESERVATION_RE.fullmatch(reservation_id) or not isinstance(signed, dict):
+    if not isinstance(reservation_id, str) or not _RESERVATION_RE.fullmatch(reservation_id):
         _fail("upload_unavailable", "The upload service returned an invalid reservation.", idempotency_key=key)
+    if signed is None and "upload" in initiation:
+        return {**_complete_result(endpoint, credential, reservation_id, file, size, key), 'upload_performed':False}
+    if isinstance(signed,dict) and signed.get('method')=='MULTIPART':
+        from moviestar.upload_parts import multipart_parts, put_file_parts
+        try:
+            parts=multipart_parts(signed,size)
+        except ValueError:
+            _fail('upload_unavailable','The upload service returned invalid transfer instructions.',idempotency_key=key,reservation_id=reservation_id)
+        code=put_file_parts(parts,file,size)
+        if code!=0 and not 200<=code<300:
+            _fail('transfer_failed',_TRANSFER_RETRY_HINT,idempotency_key=key,reservation_id=reservation_id)
+        return {**_complete_result(endpoint,credential,reservation_id,file,size,key,transfer_uncertain=code==0),'upload_performed':None if code==0 else True}
+    if not isinstance(signed,dict):
+        _fail('upload_unavailable','The upload service returned invalid transfer instructions.',idempotency_key=key)
     headers = signed.get("headers")
     if (signed.get("method") != "PUT" or not _safe_signed_url(signed.get("url"))
             or not isinstance(headers, dict) or headers.get("Content-Type") != "video/mp4"

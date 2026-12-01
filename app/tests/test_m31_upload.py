@@ -308,7 +308,7 @@ def test_upload_dry_run_reports_target_and_quota_without_network(tmp_path, monke
     assert payload["account"]["handle"] == "@editor"
     assert payload["account"]["service_origin"] == "https://preview.example"
     assert payload["quota"]["would_use_bytes"] == video.stat().st_size
-    assert payload["quota"]["free_limits"]["stored_videos"] == 3
+    assert payload["quota"]["free_limits"]["stored_videos"] == 100
     assert payload["quota"]["current_usage"] == "unavailable"
 
 

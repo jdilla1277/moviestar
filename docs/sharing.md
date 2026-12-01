@@ -50,7 +50,7 @@ service, create directories or write files. It reports `dry_run: true`,
 result reports `status: "downloaded"`, absolute `out`, `video_id`, `size_bytes`,
 `account_required: true` and `download_performed: true`. The default filename is
 `VIDEO_ID.mp4`; use `--out` for a chosen name. Server filenames never become
-local paths. Transfers are bounded to the existing 1 GB client ceiling and are
+local paths. Transfers are bounded to the service-declared byte length and are
 published atomically only after size/MP4 validation. Existing files, dangling
 symlinks and destinations created during a transfer are preserved. Partial
 temporary files are cleaned up on failure. A replacement between HEAD and GET
@@ -91,13 +91,13 @@ moviestar share VIDEO_ID --idempotency-key share-cut-1
 
 `VIDEO_ID` is the UUID returned by upload. Upload stays private; sharing creates
 an unlisted watch-and-download link for an existing, ready video without using
-another storage slot. Free upload limits are three stored videos, 1 GB total,
-and 500 MB per video. Sharing does not change storage usage.
+another storage slot. Free accounts have 100 asset slots and 1 GB total storage; Plus has 1,000
+slots and 25 GB total storage. Sharing does not change storage usage.
 
-The CLI accepts finished MP4 files up to a **1 GB client safety ceiling**
-(1,000,000,000 bytes). The account service decides whether a particular file fits
-your current plan and remaining capacity. A 700 MB file can therefore pass local
-preparation and still be rejected by a Free account before transfer.
+Each finished MP4 can use any remaining portion of account storage. The service
+checks stored originals and pending reservations before issuing transfer grants.
+A 700 MB file fits a Free account with enough remaining storage. Large files use
+multipart transfers when required by the storage provider.
 
 Read current plan, stored usage, pending reservations, and capacity eligibility:
 
@@ -356,8 +356,7 @@ Without `--out`, the default is `SLUG.mp4` in the current directory; the remote
 filename never chooses a local path. Existing files and symlinks are never
 overwritten, including if a destination appears during transfer. Failed or
 interrupted transfers remove the temporary file and do not publish a partial
-MP4. Transfers stream with a 1 GB safety limit and require the declared byte
-length and MP4 signature. The download is a finished video, not source files,
+MP4. Transfers stream and require the exact declared byte length and MP4 signature. The download is a finished video, not source files,
 project state, or edit history.
 
 The download first checks the link with Moviestar, then follows only a validated

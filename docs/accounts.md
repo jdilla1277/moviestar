@@ -174,7 +174,7 @@ finished-video allowance:
 | Field | Meaning |
 | --- | --- |
 | `plan.plan` | The current plan, such as `free` or `plus` |
-| `plan.limits` | Maximum stored videos, total bytes, and bytes per video |
+| `plan.limits` | Maximum stored assets and total account bytes; legacy byte-limit aliases describe total capacity |
 | `plan.usage` | Stored and pending counts/bytes, and combined usage |
 | `plan.remaining` | Remaining slots and bytes after pending reservations |
 | `plan.upload` | Whether capacity permits another upload, the reason, and the maximum file size that currently fits |
@@ -182,8 +182,9 @@ finished-video allowance:
 | `plan.lifecycle` | Reported grace, pause, and deletion dates when applicable |
 | `plan.observed_at` | When this capacity snapshot was read |
 
-All sizes use decimal units: 1 GB is 1,000,000,000 bytes. These allowances cover
-hosted finished videos; Cloud project source storage and compute are separate.
+All sizes use decimal units: 1 GB is 1,000,000,000 bytes. These allowances cover account assets, hosted finished videos and personal
+Cloud sources, including pending uploads. Each original can use any remaining
+account storage. Cloud compute has a separate allowance.
 The service remains responsible for quota admission, consent, access, and
 lifecycle enforcement. Reading status reserves no capacity and changes no
 billing. Use `moviestar account open` to manage the account with the human.

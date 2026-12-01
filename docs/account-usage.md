@@ -25,7 +25,7 @@ service versions; an older service may return unavailable.
 | `limits` | Monthly processing milliseconds, output bytes, and simultaneous jobs |
 | `usage` | Settled processing/output, separately reserved amounts, and executing jobs |
 | `remaining` | Remaining monthly capacity after reservations |
-| `storage.limits` | Stored asset count, total bytes, and per-file byte limit |
+| `storage.limits` | Stored asset count and total account bytes; no independent file-size limit |
 | `storage.usage` | Stored assets/bytes and combined occupied amounts including pending uploads |
 | `storage.remaining` | Available asset slots and bytes after pending uploads |
 
