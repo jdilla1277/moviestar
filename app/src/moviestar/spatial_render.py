@@ -306,7 +306,7 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
         return render_preset_frame(spec, frame, canvas, output_path=output_path, project_root=root,
             layout_output_path=layout_output_path, reference_path=reference_path, browser_session=browser_session)
     _validate_frame_destinations(spec, root, output_path, layout_output_path, reference_path)
-    prepared = prepare_layout_frame(frame, canvas)
+    prepared = prepare_layout_frame(frame, canvas, project_root=root)
     for diagnostic in prepared['diagnostics']:
         if diagnostic.get('severity') == 'error':
             raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}")

@@ -13,6 +13,15 @@ export async function render(input) {
   document.documentElement.style.cssText = 'margin:0;width:100%;height:100%';
   document.body.style.cssText = 'margin:0;width:100%;height:100%';
   document.body.replaceChildren();
+  const fontKey = JSON.stringify(input.fonts ?? []);
+  if (window.moviestarFontKey !== fontKey) {
+    document.fonts.clear();window.moviestarFontKey = undefined;
+    await Promise.all((input.fonts ?? []).map(async entry => {
+      const face = new FontFace(entry.family, `url("${entry.url}")`, {weight:entry.weight});
+      await face.load();document.fonts.add(face);
+    }));
+    window.moviestarFontKey = fontKey;
+  }
   const scene = document.createElement('div');
   scene.style.cssText = 'box-sizing:border-box;position:relative;overflow:hidden';
   applyStyles(scene, input.root_style, 'scene.layout');
@@ -23,6 +32,7 @@ export async function render(input) {
   const entries = [];
   const captionStates = new WeakMap();
   function updateCaption(element, caption, path=[]) {
+    element.style.visibility = caption?.hide_when_empty && !caption.visible ? 'hidden' : '';
     const cues = caption?.cues ?? [];
     if (!cues.some(cue => cue.highlight_mode === 'spoken-word' && cue.word_spans)) {
       const changed = captionStates.has(element) || element.textContent !== (caption?.text ?? '');

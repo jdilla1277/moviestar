@@ -26,6 +26,87 @@ For a complete example using three source videos, one shared `ListenerPair`,
 local and shared edits, portrait/landscape rules, captions and undo, follow the
 [three-person interview walkthrough](spatial-interview.md).
 
+## Released layout capabilities in spatial scenes
+
+Single video, split screens, and picture-in-picture use ordinary spatial
+elements. Set `gap: 0` for touching split-screen panels. A square video with
+`border_radius: "50%"`, `overflow: "hidden"`, and a solid border makes a circular
+inset; arbitrary rectangles and rounded frames use the same properties.
+
+Named fonts use the existing `fonts add` registry, including project aliases,
+user fonts, and bundled Inter. Spatial measurement, rendered output and native
+preview load the resolved font bytes. Unknown named families fail instead of
+silently substituting another face; CSS generic families such as `sans-serif`
+and `monospace` intentionally use the browser's installed fonts. Registered font
+files must be available when preparing the preview/export. Font payloads are
+bounded to 12 MiB per frame, with at most 8 MiB per file.
+
+Text/caption styles accept `text_shadow: "2px 2px black"` and
+`text_transform: "uppercase"` (or `lowercase`). Case transforms change display,
+retaining the original text and word timing. Shared definitions, local overrides
+and format rules can supply these properties as usual.
+
+For timed titles, create a track using `overlays add --track names --text James
+--from 0:00:02.000 --to 0:00:05.000 --scene SCENE_ID`, then bind a spatial
+`caption` element with `content: {"track": "names"}`. That element owns the
+typography and placement; the manual record supplies content and timing. A track
+containing only manual titles hides its entire element (including its background)
+between cues. Ordinary caption tracks retain their reserved box between cues.
+Scene-attached titles follow their scene when reordered; result-time titles
+retain their authored project times. Old overlay styles/positions are not copied
+into the spatial element.
+
+### Generate a bounce or a targeted zoom
+
+Use `moviestar composition model animate animation.json --dry-run` to inspect
+generated ordinary tracks; omit `--dry-run` to save them as one undo step:
+
+```json
+{
+  "kind": "bounce",
+  "target": {"occurrence_path": ["interview", "inset"]},
+  "speed": "medium"
+}
+```
+
+Bounce covers the current scene duration. `speed` accepts `slow`, `medium`, or
+`fast`. It calculates wall hits against the current canvas, keeping the element's
+rectangle inside it. Choose the outer inset/component as the target; an ancestor
+that clips a smaller area can still clip its motion. A scene needing more than
+4096 wall hits on either axis is rejected.
+
+```json
+{
+  "kind": "zoom",
+  "target": {"occurrence_path": ["interview", "inset", "video"]},
+  "box": [0.35, 0.25, 0.65, 0.65],
+  "padding": 0.15,
+  "place": [0.5, 0.5],
+  "at_s": 2,
+  "move_in_s": 1,
+  "hold_s": 1,
+  "move_out_s": 1,
+  "easing": "ease-in-out"
+}
+```
+
+Zoom targets a video **element**, leaving its border/frame stationary. `box`
+contains normalized source **left, top, right, bottom edges**, not width/height.
+The helper measures the current fitted source to calculate the crop; it renders
+one temporary frame even during dry-run. `padding` adds context around the box;
+`place` positions its center within the viewport (fractions strictly inside 0–1).
+The move finishes zooming in at `at_s`, holds, then returns to the initial view.
+All times are scene-result seconds and must fit inside the scene. Large boxes
+or padding can produce a zoom-out and expose background. No source pixels are
+invented or automatically clamped.
+
+Both helpers accept `expected_state_id` from inspection. They reject existing
+motion on the target or its ancestors; reset those tracks first, or edit them
+directly. Generated tracks can be customized, saved with a layout, retimed and
+undone using existing commands. They fit the **current canvas and scene length**;
+regenerate after changing the canvas, and explicitly retime after duration edits.
+Cloud admission and native playback profile expansion are separate work.
+
 ## Editable starting layouts
 
 Discover built-in starting points without loading a project:

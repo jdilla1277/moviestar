@@ -807,14 +807,17 @@ def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: lis
     tracks = {recipe["track"] for recipe in spec.get("captions", [])}
     cues_by_track: dict[str, list[dict]] = {}
     records = {}
+    manual_tracks = set()
+    caption_tracks = set()
     records_to_place = spec.get("overlays", [])
-    if any(record.get("kind") == "caption" and "scene" in record for record in records_to_place):
+    if any(record.get('kind') == 'manual' or "scene" in record for record in records_to_place):
         from moviestar.resolved import resolve_overlays
         records_to_place = resolve_overlays(timeline, records_to_place).records
     for record in records_to_place:
-        if record.get("kind") != "caption":
+        if record.get("kind") not in {"caption", "manual"}:
             continue
         track = record["track"]
+        (manual_tracks if record['kind']=='manual' else caption_tracks).add(track)
         records[record["id"]] = record
         tracks.add(track)
         start = parse_timecode_string(record["from"], "caption.from")
@@ -846,6 +849,8 @@ def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: lis
                 node["caption"] = {"track": track, "visible": bool(cues),
                                    "text": "\n".join(cue["text"] for cue in cues),
                                    "cues": deepcopy(cues)}
+                if track in manual_tracks and track not in caption_tracks:
+                    node['caption']['hide_when_empty'] = True
                 if track is not None and track not in tracks:
                     diagnostics.append({"code": "unknown_caption_track", "path": node["occurrence_path"],
                                         "track": track})

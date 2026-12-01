@@ -71,6 +71,14 @@ audio cannot be judged from still frames.
   optional inputs start empty.
 - Use `model edit` to customize one occurrence or update the captured shared
   definition. Component definitions remain project-owned across package updates.
+- Generate a canvas-bounded bounce or box-targeted camera zoom with
+  `composition model animate animation.json --dry-run`, then omit `--dry-run`
+  to save one undoable revision. Use `kind: "bounce"` or `"zoom"` and a stable
+  `target.occurrence_path`; see `docs/spatial-model.md` for the JSON fields.
+  These generate editable tracks for the current canvas, not responsive loops.
+  Bind a spatial caption element to an `overlays add` track for timed titles;
+  the element owns styling/placement, while the track owns text/timing.
+  Named spatial fonts use `fonts add`; missing named fonts fail explicitly.
 - Animate an element/component with `motion.KEY`, or its picture inside a fixed
   frame with `media_motion.KEY`. Tracks contain `{at, value}` keys on the scene
   clock; optional `easing` on the starting key controls its move to the next key:

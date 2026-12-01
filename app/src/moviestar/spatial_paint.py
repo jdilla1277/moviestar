@@ -62,7 +62,7 @@ class PaintCache:
         allowed = {'scene_id', 'canvas', 'reserved_regions', 'scene_time_s',
                    'result_time_s', 'root_style', 'scene_layout', 'nodes',
                    'diagnostics', 'paint_dir', 'reference_path', 'layout_output_path',
-                   'output_path'}
+                   'output_path', 'fonts'}
         if (not request.get('paint_dir') or set(request)-allowed
                 or any(request.get(k) for k in ('reference_path', 'layout_output_path', 'output_path'))):
             return None

@@ -53,6 +53,7 @@ _STYLE = {
     "text_align": "text-align", "white_space": "white-space", "border_color": "border-color",
     "border_width": "border-width", "border_style": "border-style",
     "border_radius": "border-radius", "opacity": "opacity", "object_fit": "object-fit", "object_position": "object-position",
+    "text_shadow": "text-shadow", "text_transform": "text-transform",
 }
 _ROOT = {key: value for key, value in {**_LAYOUT, **_STYLE}.items()
          if key not in {"width", "height", "min_width", "max_width", "min_height",
@@ -165,7 +166,7 @@ def _resolve_styles(base: dict, rules: list, local: dict, canvas: dict,
     return {'style': style, 'rule_sources': sources, 'matched_format_rules': matched}
 
 
-def prepare_layout_frame(frame: dict, canvas: dict) -> dict:
+def prepare_layout_frame(frame: dict, canvas: dict, *, project_root=None) -> dict:
     """Translate a resolved temporal frame to a safe, explicit CSS layout tree."""
     if isinstance(frame, dict) and frame.get('kind') == 'transition':
         from moviestar.spatial_transition import prepare_transition_frame
@@ -232,13 +233,16 @@ def prepare_layout_frame(frame: dict, canvas: dict) -> dict:
             prepared["caption"] = caption
         return prepared
 
-    return {"scene_id": frame.get("scene_id"), "canvas": size,
+    prepared = {"scene_id": frame.get("scene_id"), "canvas": size,
             'reserved_regions': frame.get('reserved_regions', []),
             "scene_time_s": frame.get("scene_time_s"),
             "result_time_s": frame.get("result_time_s"),
             "root_style": scene_layout['style'], "scene_layout": scene_layout,
             "nodes": [prepare_node(child) for child in frame["children"]],
             "diagnostics": diagnostics}
+    from moviestar.spatial_fonts import font_faces
+    prepared['fonts'] = font_faces(prepared, project_root)
+    return prepared
 
 
 def _chrome_path() -> str | None:
@@ -267,7 +271,7 @@ def browser_available() -> bool:
     return check.returncode == 0 and check.stdout.strip() == "true"
 
 
-def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | None = None, browser_session=None) -> dict:
+def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | None = None, browser_session=None, project_root=None) -> dict:
     """Return browser-measured boxes and optionally write the labeled layout PNG."""
     if frame.get('kind') == 'transition':
         from moviestar.spatial_transition import measure_transition_layout
@@ -275,7 +279,7 @@ def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | Non
     if frame.get('kind') == 'preset':
         from moviestar.spatial_preset import measure_preset_layout
         return measure_preset_layout(frame, canvas, output_path=output_path, browser_session=browser_session)
-    prepared = prepare_layout_frame(frame, canvas)
+    prepared = prepare_layout_frame(frame, canvas, project_root=project_root)
     request = {**prepared, "output_path": str(output_path.resolve()) if output_path else None}
     measured = browser_session.run(request) if browser_session is not None else _run_browser(request)
     regions = inspect_reserved_regions(frame, prepared['canvas'], measured['boxes'])

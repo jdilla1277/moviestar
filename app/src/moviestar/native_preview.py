@@ -177,7 +177,7 @@ def _compile_span(snapshot, timeline, start, end, span, *, prepared_audio=False,
         frame = preset(at) if preset else compile_spatial_frame(spec, timeline, at, source_durations=durations)
         if frame.get('kind') in {'transition', 'preset'}:
             fail('this native profile requires a spatial scene without transitions')
-        prepared = prepare_layout_frame(frame, timeline.canvas)
+        prepared = prepare_layout_frame(frame, timeline.canvas, project_root=root)
         bad = next((item for item in prepared['diagnostics'] if item.get('severity') != 'warning'), None)
         if bad:
             fail('the canonical frame has unresolved diagnostics: '+bad.get('code','')+' '+bad.get('message',''))

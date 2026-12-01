@@ -770,6 +770,35 @@ def model_edit(document: Path, dry_run: bool) -> None:
     click.echo(json.dumps({"status": "preview" if dry_run else "saved", **report}, indent=2))
 
 
+@model.command('animate')
+@click.argument('document',type=click.Path(path_type=Path))
+@click.option('--dry-run',is_flag=True,help='Plan editable motion tracks without saving.')
+def model_animate(document: Path, dry_run: bool) -> None:
+    """Generate a canvas-bounded bounce or a box-targeted camera zoom from JSON.
+
+    DOCUMENT selects kind (bounce/zoom), target.occurrence_path and optional
+    expected_state_id. Zoom takes normalized source box edges, at_s,
+    move_in_s, hold_s, move_out_s, padding and place. Times are scene seconds.
+    Bounce takes speed slow/medium/fast and covers the current scene duration.
+    The generated ordinary tracks save as one undo step. Reset existing target
+    or ancestor motion before generating a move; inspect dry-run before saving.
+    """
+    from moviestar.cli import _error_exit
+    from moviestar.project import load_project,get_project_dir
+    from moviestar.spec import load_spec,save_spec
+    from moviestar.spatial_animation import animate
+    try:
+        spec=load_spec()
+        if spec is None:raise ValueError('Load a project first.')
+        changed,report=animate(spec,load_project(),json.loads(document.read_text()),project_root=get_project_dir().parent)
+        if not dry_run:
+            saved=save_spec(changed,command='composition model animate '+report['kind'])
+            report.update(writes_spec=True,revision=len(saved['revisions']))
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        _error_exit('composition model animate',str(exc))
+    click.echo(json.dumps({'status':'preview' if dry_run else 'saved',**report},indent=2))
+
+
 @model.command("frame")
 @click.option("--at", "at_time", required=True, help="Global result time, H:MM:SS.mmm.")
 def model_frame(at_time: str) -> None:

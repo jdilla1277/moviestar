@@ -248,10 +248,10 @@ def _font_entry(font_dir: Path, item: dict) -> dict:
     }
 
 
-def _managed_font_entries() -> list[dict]:
+def _managed_font_entries(project_dir: Path | None = None) -> list[dict]:
     entries: list[dict] = []
     dirs: list[tuple[str, Path | None]] = [
-        ("project", project_font_dir()),
+        ("project", project_font_dir(project_dir)),
         ("user", user_font_dir()),
     ]
     for source, font_dir in dirs:
@@ -366,7 +366,7 @@ def _scan_font_dirs(family: str, weight: str, font_dirs: list[Path]) -> str | No
     return None
 
 
-def resolve_font(family: str, weight: object = "normal") -> dict:
+def resolve_font(family: str, weight: object = "normal", *, project_dir: Path | None = None) -> dict:
     """Resolve a font family + weight to a concrete font file.
 
     Returns ``{"family", "weight", "path", "source"}`` where source is
@@ -389,7 +389,7 @@ def resolve_font(family: str, weight: object = "normal") -> dict:
     wanted = _normalize_family(family)
     managed = [
         entry
-        for entry in _managed_font_entries()
+        for entry in _managed_font_entries(project_dir)
         if wanted
         in {
             _normalize_family(entry["family"]),
@@ -410,13 +410,13 @@ def resolve_font(family: str, weight: object = "normal") -> dict:
 
     custom_dirs = [
         font_dir
-        for font_dir in (project_font_dir(), user_font_dir())
+        for font_dir in (project_font_dir(project_dir), user_font_dir())
         if font_dir is not None
     ]
     custom_found = _scan_font_dirs(family, face, custom_dirs)
     if custom_found is not None:
         source = "user"
-        project_dir = project_font_dir()
+        project_dir = project_font_dir(project_dir)
         if project_dir is not None and Path(custom_found).is_relative_to(project_dir):
             source = "project"
         return {
