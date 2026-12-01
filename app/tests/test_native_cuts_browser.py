@@ -59,13 +59,21 @@ try{
  await b.wait('window.movieStarPreview.stage.metrics.finished',15000);
  const m=await b.evaluate(`(()=>{
   const root=document.querySelector('iframe:not(.pending)').contentDocument;
-  return {...window.movieStarPreview.stage.metrics,child_audio_devices:[...root.querySelectorAll('iframe')].map(frame=>frame.contentWindow.moviestarLiveStage.metrics.audio_device),segment_initial_presented:[...root.querySelectorAll('iframe')].map(frame=>{
+  return {...window.movieStarPreview.stage.metrics,child_transport_events:[...root.querySelectorAll('iframe')].map(frame=>frame.contentWindow.moviestarLiveStage.metrics.transport_events),child_audio_devices:[...root.querySelectorAll('iframe')].map(frame=>frame.contentWindow.moviestarLiveStage.metrics.audio_device),segment_initial_presented:[...root.querySelectorAll('iframe')].map(frame=>{
    const api=frame.contentWindow.moviestarLiveStage;
    return api.metrics.initial_presented.find(item=>JSON.stringify(item.path)===JSON.stringify(api.packet.video_path));
   })};
  })()`);
  await writeFile(OUT+'/playback.json',JSON.stringify(m));
  assert.deepEqual(exceptions,[],'No uncaught browser exceptions');
+ for(const events of m.child_transport_events){
+  const request=events.find(e=>e.kind==='play-request');
+  const resolved=events.find(e=>e.kind==='play-resolved'&&e.generation===request?.generation);
+  assert.ok(request&&resolved,'Every decoder retains its actual startup operation');
+  assert.ok(resolved.at>=request.at&&request.at>=m.play_at,'Transport stamps share the program epoch');
+  assert.equal(resolved.canceled,false);
+  assert.ok(events.some(e=>e.kind==='seeked')&&events.some(e=>e.kind==='seek-ready'&&e.success),'Seek completion is retained independently of play');
+ }
  assert.ok(m.child_audio_devices.every(device=>device.sample_rate===48000),'All cut pictures share the canonical audio clock');
  assert.equal(m.cuts.length,2);assert.ok(Math.abs(m.end_result_time-9)<=.05);
  const first=m.frames[0],zero=first.display_epoch-first.result_time*1000;

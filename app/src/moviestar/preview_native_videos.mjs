@@ -1,7 +1,10 @@
 // A bounded scene's decoders share transport operations and cancellation.
-export function createVideoGroup(entries){
+export function createVideoGroup(entries,{onTransport}={}){
   let generation=0,seekGeneration=0,disposed=false,pendingSeek,preparingCancel;
   const cancels=new Set();
+  const trace=(kind,item,details={})=>onTransport?.({kind,path:item.path,
+    at:performance.timeOrigin+performance.now(),current_time:item.video.currentTime,
+    ready_state:item.video.readyState,seeking:item.video.seeking,paused:item.video.paused,...details});
   const stop=()=>entries.forEach(({video,rate=1})=>{video.pause();if(video.playbackRate!==rate)video.playbackRate=rate;});
   const api={
     async measureStartup(){
@@ -56,7 +59,12 @@ export function createVideoGroup(entries){
         for(const {video,rate=1} of entries)if(video.playbackRate!==rate)video.playbackRate=rate;
         // Start both transports together. Audio-bearing elements feed the shared
         // output clock; genuinely silent pictures retain group synchronization.
-        await Promise.all(entries.map(({video})=>video.play()));
+        await Promise.all(entries.map(item=>{
+          if(!onTransport)return item.video.play();
+          trace('play-request',item,{generation:attempt});
+          return item.video.play().then(()=>trace('play-resolved',item,{generation:attempt,canceled:disposed||attempt!==generation}),
+            error=>{trace('play-rejected',item,{generation:attempt,error:String(error)});throw error;});
+        }));
         if(disposed||attempt!==generation)return;
         return true;
       }catch(error){if(!disposed&&attempt===generation){api.pause();throw error;}}
@@ -83,24 +91,27 @@ export function createVideoGroup(entries){
       api.pause();const attempt=++seekGeneration;
       for(const cancel of cancels)cancel();
       if(disposed)return false;
-      const operation=Promise.all(entries.map(({video,start,fps,rate=1})=>{
+      const operation=Promise.all(entries.map(item=>{
+        const {video,start,fps,rate=1}=item;
         const target=start+at*rate,seekTarget=target+1e-5;
         if((!presented||!replacingSeek)&&!video.seeking&&(Math.abs(video.currentTime-target)<1e-6||Math.abs(video.currentTime-seekTarget)<1e-6))return true;
         return new Promise((resolve,reject)=>{
-          let settled=false,timer,frameCallback,seeked=false,frameReady=!presented;
+          let settled=false,timer,frameCallback,seeked=false,frameReady=!presented,frame;
           const finish=(value,error)=>{
             if(settled)return;settled=true;clearTimeout(timer);cancels.delete(cancel);
             video.removeEventListener('seeked',done);video.removeEventListener('error',errorDone);
             if(frameCallback!==undefined)video.cancelVideoFrameCallback(frameCallback);
+            trace('seek-ready',item,{generation:attempt,success:value,frame,error:error?String(error):undefined});
             error?reject(error):resolve(value);
           };
-          const cancel=()=>finish(false),done=()=>{seeked=true;if(frameReady)finish(true);},errorDone=()=>finish(false,Error('Native source seek failed'));
-          const onFrame=(now,frame)=>{
+          const cancel=()=>finish(false),done=()=>{seeked=true;trace('seeked',item,{generation:attempt});if(frameReady)finish(true);},errorDone=()=>finish(false,Error('Native source seek failed'));
+          const onFrame=(now,metadata)=>{
             if(settled)return;
             // Source trims can begin between frame timestamps. Wait for
             // the frame containing the actual seek time, not its neighbor.
-            const delta=seekTarget-frame.mediaTime;
+            const delta=seekTarget-metadata.mediaTime;
             if(delta>=-1e-6&&delta<1/fps-1e-6){
+              frame={media_time:metadata.mediaTime,display_epoch:performance.timeOrigin+metadata.expectedDisplayTime,presented_frames:metadata.presentedFrames};
               frameReady=true;if(seeked)finish(true);
             }else frameCallback=video.requestVideoFrameCallback(onFrame);
           };
@@ -109,6 +120,7 @@ export function createVideoGroup(entries){
           // seeked updates the media clock before the compositor necessarily
           // supplies destination pixels. Held cut canvases need both signals.
           if(presented)frameCallback=video.requestVideoFrameCallback(onFrame);
+          trace('seek-request',item,{generation:attempt,target:seekTarget,presented});
           video.currentTime=seekTarget;
         });
       })).then(values=>!disposed&&attempt===seekGeneration&&values.every(Boolean));

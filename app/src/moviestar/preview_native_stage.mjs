@@ -397,7 +397,10 @@ async function initialize(){
         }
         if(running&&audit){
           recordVideoQuality(item,'frame');
-          metrics.video_frames??=[];metrics.video_frames.push({path:item.path,...item.frame,number:sourceFrame(item).number});
+          metrics.video_frames??=[];metrics.video_frames.push({path:item.path,...item.frame,
+            callback_time:now,current_time:media.currentTime,ready_state:media.readyState,seeking:media.seeking,
+            presentation_time:frame.presentationTime,decode_processing_ms:frame.processingDuration*1000,
+            number:sourceFrame(item).number});
         }
         if(packet.cut_segment&&running&&frame.mediaTime>=item.end-1/packet.fps-1e-6)freezeFollower(item);
         checkReady();item.callback=media.requestVideoFrameCallback(observe);
@@ -420,7 +423,7 @@ async function initialize(){
     await initializeStill(images);return;
   }
   const {createVideoGroup}=await import('./preview_native_videos.mjs');if(disposed)return;
-  videoGroup=createVideoGroup(videos);
+  videoGroup=createVideoGroup(videos,{onTransport:audit?event=>{(metrics.transport_events??=[]).push(event);}:undefined});
   shared=packet.cut_segment?window.parent.moviestarCutShared:null;
   if(packet.cut_segment&&!shared)throw Error('Native cut audio context is unavailable');
   // Use the export audio rate for multiple media clocks, rather than a

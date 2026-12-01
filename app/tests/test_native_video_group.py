@@ -167,3 +167,36 @@ if(ACTION!=='complete'){
         'const MODULE=' + json.dumps(module) + ';const ACTION=' + json.dumps(action) + ';\n' + script],
         capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('outcome',['resolved','canceled','rejected'])
+def test_transport_audit_preserves_delayed_play_and_seek_presentation(outcome):
+    module = (Path(__file__).parents[1]/'src/moviestar/preview_native_videos.mjs').as_uri()
+    script = r'''
+import assert from 'node:assert/strict';
+const {createVideoGroup}=await import(MODULE);
+let now=100,release,reject,callback;const events=[],listeners=new Map();
+Object.defineProperty(globalThis,'performance',{value:{timeOrigin:1000,now:()=>now}});
+const video={currentTime:1,paused:true,seeking:false,readyState:4,playbackRate:1,
+ play(){this.paused=false;return new Promise((r,j)=>{release=r;reject=j;});},pause(){this.paused=true;},
+ addEventListener(k,f){listeners.set(k,f);},removeEventListener(k){listeners.delete(k);},
+ requestVideoFrameCallback(f){callback=f;return 1;},cancelVideoFrameCallback(){callback=null;},
+ removeAttribute(){},load(){}};
+const group=createVideoGroup([{video,start:1,fps:30,path:['scene','picture']}],{onTransport:e=>events.push(e)});
+const started=group.play();await new Promise(r=>setImmediate(r));
+assert.equal(events[0].kind,'play-request');assert.equal(events[0].at,1100);
+now=250;video.currentTime=1.15;
+if(OUTCOME==='canceled')group.pause();
+if(OUTCOME==='rejected'){reject(Error('decoder unavailable'));await assert.rejects(started,/decoder unavailable/);}
+else{release();await started;assert.equal(events[1].canceled,OUTCOME==='canceled');}
+assert.equal(events[1].kind,OUTCOME==='rejected'?'play-rejected':'play-resolved');assert.equal(events[1].at,1250);
+assert.equal(events[1].current_time,1.15);assert.deepEqual(events[1].path,['scene','picture']);
+const seek=group.seek(0,{presented:true});now=270;listeners.get('seeked')();
+assert.equal(events.at(-1).kind,'seeked');
+now=300;callback(now,{mediaTime:1,expectedDisplayTime:305,presentedFrames:7});await seek;
+assert.equal(events.at(-1).kind,'seek-ready');assert.equal(events.at(-1).frame.media_time,1);
+assert.equal(events.at(-1).frame.display_epoch,1305);
+group.dispose();
+'''
+    result=subprocess.run(['node','--input-type=module','-e','const MODULE='+json.dumps(module)+';const OUTCOME='+json.dumps(outcome)+';\n'+script],capture_output=True,text=True,timeout=10)
+    assert result.returncode==0,result.stdout+result.stderr
