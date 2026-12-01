@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id), base=location.pathname, selected=$('version');
 const previewTime=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'});
 let state,current,pending,selection=new URLSearchParams(location.search).get('request')||'',connected=false,failed=null,failureText='',seeking=false,seekGeneration=0;
+let versionListKey=null;
 $('native-controls').hidden=false;
 const events=[];
 const target=()=>selection?state?.history.find(item=>item.request_id===selection):state?.displayed;
@@ -111,10 +112,18 @@ document.addEventListener('fullscreenchange',fit);
 async function poll(){
   try{
     const response=await fetch(base+'state',{cache:'no-store',signal:AbortSignal.timeout(3000)});if(!response.ok)throw Error('Disconnected');
-    state=await response.json();if(state.mode&&state.mode!=='native'){location.reload();return;}connected=true;selected.replaceChildren(new Option('Follow latest edit',''));
-    for(const item of state.history)selected.add(new Option(`Preview · ${previewTime.format(item.requested_at*1000)}`,item.request_id));
-    if(selection&&!state.history.some(item=>item.request_id===selection))selected.add(new Option('Historical preview expired',selection));
-    selected.value=selection;update();
+    state=await response.json();if(state.mode&&state.mode!=='native'){location.reload();return;}connected=true;
+    const expired=selection&&!state.history.some(item=>item.request_id===selection);
+    const key=JSON.stringify([state.history.map(item=>[item.request_id,item.requested_at]),expired?selection:null]);
+    // Keep the native popup stable while the user is choosing a version.
+    if(key!==versionListKey&&(versionListKey===null||document.activeElement!==selected)){
+      selected.replaceChildren(new Option('Follow latest edit',''));
+      for(const item of state.history)selected.add(new Option(`Preview · ${previewTime.format(item.requested_at*1000)}`,item.request_id));
+      if(expired)selected.add(new Option('Historical preview expired',selection));
+      versionListKey=key;
+      selected.value=selection;
+    }
+    update();
   }catch{connected=false;describe();}
   setTimeout(poll,100);
 }

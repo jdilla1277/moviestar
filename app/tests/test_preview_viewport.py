@@ -43,7 +43,7 @@ import assert from 'node:assert/strict';
 const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 try{
  await b.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
- for(const [width,height] of [[1280,900],[390,844],[1440,1000]]){
+ for(const [width,height] of [[1280,900],[390,844],[360,800],[1440,1000]]){
   await b.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   if(!await b.evaluate('Boolean(window.movieStarPreview)'))await b.send('Page.navigate',{url:URL});
   await b.wait('window.movieStarPreview?.is_current',10000);
@@ -62,7 +62,12 @@ try{
   assert.ok(presentation.controlsBottom<=height,'Transport remains in the viewport');
   assert.equal(presentation.overflow,false,'Mobile controls do not cause horizontal scrolling');
   assert.equal(presentation.diagnosticsOpen,false,'Technical detail is secondary by default');
+  const account=await b.evaluate(`Array.from(document.querySelectorAll('.topbar nav a')).filter(a=>['Log in','Create account'].includes(a.textContent)).map(a=>({text:a.textContent,href:a.href,target:a.target,visible:a.getBoundingClientRect().width>0}))`);
+  assert.deepEqual(account,[{text:'Log in',href:'https://trymoviestar.com/account',target:'_blank',visible:true},{text:'Create account',href:'https://trymoviestar.com/account/sign-up',target:'_blank',visible:true}]);
  }
+ await b.evaluate(`window.versionChanges=0;document.getElementById('version').focus();window.versionObserver=new MutationObserver(()=>window.versionChanges++);versionObserver.observe(document.getElementById('version'),{childList:true,subtree:true});`);
+ await new Promise(resolve=>setTimeout(resolve,1000));
+ assert.equal(await b.evaluate('window.versionChanges'),0,'Unchanged polls preserve a focused version picker');
 }finally{await b.close();}
 '''
         prefix = ''.join('const '+k+'='+json.dumps(v)+';\n' for k,v in {'HELPER': helper, 'CHROME': str(_chrome_path()), 'OUT': str(tmp_path/'browser'), 'URL': f'http://127.0.0.1:{server.server_port}/projects/test/', 'CANVAS': canvas}.items())

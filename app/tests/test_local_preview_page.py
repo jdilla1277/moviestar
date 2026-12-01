@@ -79,6 +79,24 @@ def test_page_rejects_stale_media_and_keeps_historical_selection_read_only():
 """)
 
 
+def test_unchanged_poll_preserves_open_version_choices():
+    _run_page(r"""
+  videos[0].emit('canplay');
+  const choices=elements.version.children;
+  elements.version.value='A'; // Browsing a choice before committing change.
+  await poll(state(a,a,[a]));
+  await poll(state(a,a,[a]));
+  assert.equal(elements.version.children,choices,'Polling must not rebuild an open version picker');
+  assert.equal(elements.version.value,'A','Polling must not reset a tentative choice');
+  document.activeElement=elements.version;
+  await poll(state(b,b,[a,b]));
+  assert.equal(elements.version.children,choices,'Defer new choices while the picker is focused');
+  document.activeElement=null;
+  await poll(state(b,b,[a,b]));
+  assert.notEqual(elements.version.children,choices,'New history still becomes available');
+""")
+
+
 @pytest.mark.parametrize("failure", ["error", "timeout"])
 def test_page_clears_load_failure_after_a_later_preview_succeeds(failure):
     fail = "failed.emit('error');" if failure == "error" else "[...timers.values()].find(timer=>timer.ms===30000).fn();"

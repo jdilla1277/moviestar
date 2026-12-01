@@ -67,6 +67,22 @@ def test_late_native_ready_cannot_replace_the_latest_edit():
 ''')
 
 
+def test_unchanged_native_poll_preserves_open_version_choices():
+    run_page(r'''
+ const choices=elements.version.children;
+ elements.version.value='A'; // Browsing a choice before committing change.
+ await poll(state(a,[a]));await poll(state(a,[a]));
+ assert.equal(elements.version.children,choices,'Polling must not rebuild an open version picker');
+ assert.equal(elements.version.value,'A','Polling must not reset a tentative choice');
+ context.document.activeElement=elements.version;
+ await poll(state(b,[a,b]));
+ assert.equal(elements.version.children,choices,'Defer new choices while the picker is focused');
+ context.document.activeElement=null;
+ await poll(state(b,[a,b]));
+ assert.notEqual(elements.version.children,choices,'New history still becomes available');
+''')
+
+
 def test_native_failure_clears_after_a_later_success():
     run_page(r'''
  await poll(state(b,[a,b]));const failed=frames.at(-1);failed.emit('load');failed.reject(Error('Media failed'));await flush();
