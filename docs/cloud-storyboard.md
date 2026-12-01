@@ -23,12 +23,12 @@ never starts new computation.
 
 Ranges are half-open: `--from` is included and `--to` is excluded. Times accept
 seconds, `M:SS`, or `HH:MM:SS.mmm`, with millisecond precision. The Cloud range
-must be at least 100 milliseconds, within a video of at most 24 hours. Omit
+must be at least 100 milliseconds, within the source duration. Omit
 `--to` for the video end. Automatic sampling uses the local storyboard interval
 ladder targeting roughly 15 frames; explicit intervals must be at least 10
 milliseconds and smaller than the range. At most 60 frames and 1–12 columns are
 accepted. Tiles are 384 pixels wide. Output is bounded to 2 MiB, 16 megapixels,
-and 16,384 pixels on either dimension; input is bounded to 1 GiB. Exceeding
+and 16,384 pixels on either dimension. Qualified account-budget workers have no separate 1 GiB input or first-day timestamp ceiling. Exceeding
 resource bounds fails the job rather than silently returning an incomplete sheet.
 Timecode labels are required; missing font/drawtext support fails explicitly.
 

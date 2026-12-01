@@ -17,9 +17,9 @@ moviestar cloud screenshot-show ASSET_ID JOB_ID --out frame-1200.jpg
 The first command returns the durable job ID. Poll `screenshot-show` until
 `job.state` is `succeeded`; then `--out` retrieves its private JPEG. Existing
 files are never overwritten. A failed or cancelled job includes `failure_code`.
-Timestamp inputs have millisecond precision, from zero to 24 hours, and must
+Timestamp inputs have millisecond precision, from zero through the source duration, and must
 identify a frame within the video. Frames are bounded to 4096 pixels on each
-axis and 1 MiB. Oversized or unsupported inputs can fail with a resource limit.
+axis and 1 MiB. Qualified account-budget workers have no separate 1 GiB input or first-day timestamp ceiling. Image envelopes remain bounded for native client delivery.
 
 Keep the same asset, timestamp and key after an uncertain reply. If the key is
 omitted, the CLI saves one before sending the request and retains it across

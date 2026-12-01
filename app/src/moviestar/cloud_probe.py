@@ -1,5 +1,8 @@
 """Canonical asset probing over the approved installation's remote service."""
+
 from __future__ import annotations
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
 
 import json
 import math
@@ -22,7 +25,7 @@ def _loudness(raw):
         return False
     for value in window.values():
         if (not isinstance(value, dict) or set(value) != {'seconds', 'text'}
-                or type(value['seconds']) not in (int, float) or not 0 <= value['seconds'] <= 86400
+                or type(value['seconds']) not in (int, float) or not 0 <= value['seconds'] <= MAX_SOURCE_SECONDS
                 or not isinstance(value['text'], str) or not re.fullmatch(r'\d+:\d{2}:\d{2}\.\d{3}', value['text'])):
             return False
     return window['to']['seconds'] > window['from']['seconds'] and abs(window['to']['seconds'] - window['from']['seconds'] - window['duration']['seconds']) < 0.0011
@@ -111,13 +114,13 @@ def register_probe(cloud):
             if loudness:
                 start = parse_timecode(from_tc) if from_tc is not None else 0.0
                 end = parse_timecode(to_tc) if to_tc is not None else None
-                if not 0 <= start < 86400 or (end is not None and not start < end <= 86400):
+                if not 0 <= start < MAX_SOURCE_SECONDS or (end is not None and not start < end <= MAX_SOURCE_SECONDS):
                     raise ValueError()
                 options = {'loudness': True, 'from_seconds': start}
                 if end is not None:
                     options['to_seconds'] = end
         except ValueError:
-            _fail(command, 'invalid_request', 'Ranges require --loudness and finite, increasing source times within 24 hours. Reopen --job-id without analysis flags.')
+            _fail(command, 'invalid_request', 'Ranges require --loudness and finite, increasing source times within the source duration. Reopen --job-id without analysis flags.')
         asset_id = asset_id.lower()
         job_id = job_id.lower() if job_id else None
         endpoint, credential = _connection(command)
@@ -126,6 +129,7 @@ def register_probe(cloud):
         common = {}
         def read(status, body, expected=None):
             if status not in (200, 202):
+                account_error(command,body,**common)
                 code = body.get('error', {}).get('code') if isinstance(body.get('error'), dict) else None
                 safe = code if code in ('credential_invalid', 'account_consent_required', 'account_setup_required',
                     'not_found', 'asset_not_ready', 'idempotency_conflict', 'queue_busy', 'unsupported_asset', 'probe_limit', 'invalid_range', 'no_audio') else 'probe_unavailable'

@@ -4,6 +4,7 @@ Uses the local activity detector unchanged. The process runner must additionally
 bound wall time, scratch and process memory when handling untrusted media.
 """
 from __future__ import annotations
+from .source_clock import MAX_SOURCE_SECONDS
 import json
 import math
 import os
@@ -35,13 +36,13 @@ def normalize_options(options):
         raise ActivityError('invalid_request')
     result = {**defaults, **options}
     for name, value in result.items():
-        if type(value) not in (float, int) or not 0 <= value <= 86400:
+        if type(value) not in (float, int) or not 0 <= value <= MAX_SOURCE_SECONDS:
             raise ActivityError('invalid_request')
         if name == 'threshold': valid = 0 <= value <= 1
-        elif name == 'interval_seconds': valid = 0 < value <= 86400
-        elif name == 'from_seconds': valid = 0 <= value < 86400
-        elif name == 'to_seconds': valid = result['from_seconds'] < value <= 86400
-        else: valid = 0 <= value <= 86400
+        elif name == 'interval_seconds': valid = 0 < value <= MAX_SOURCE_SECONDS
+        elif name == 'from_seconds': valid = 0 <= value < MAX_SOURCE_SECONDS
+        elif name == 'to_seconds': valid = result['from_seconds'] < value <= MAX_SOURCE_SECONDS
+        else: valid = 0 <= value <= MAX_SOURCE_SECONDS
         if not valid: raise ActivityError('invalid_request')
     if 'to_seconds' in result:
         _sample_count(result['to_seconds'] - result['from_seconds'], result['interval_seconds'])
@@ -60,7 +61,7 @@ def analyze_file_activity(filename, options):
     # default sample grid at rounded endpoints. Explicit controls stay exact.
     duration = format_timecode(duration)['seconds']
     start, end = options['from_seconds'], options.get('to_seconds', duration)
-    if not math.isfinite(duration) or not 0 <= start < end <= duration + 0.001 or end > 86400:
+    if not math.isfinite(duration) or not 0 <= start < end <= duration + 0.001 or end > MAX_SOURCE_SECONDS:
         raise ActivityError('invalid_range')
     interval = options['interval_seconds']
     count = _sample_count(end-start, interval)

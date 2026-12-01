@@ -1,4 +1,7 @@
 """Durable Cloud asset storyboards; local storyboard stays account-free."""
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
+
 import json
 import math
 from pathlib import Path
@@ -27,6 +30,7 @@ def _job(body, asset, job_id=None, options=None):
 
 def _check(status, body, **fields):
     if status not in (200, 202):
+        account_error('cloud storyboard',body,**fields)
         error = body.get('error', {})
         code = error.get('code', 'storyboard_unavailable') if isinstance(error, dict) else 'storyboard_unavailable'
         allowed = {'credential_invalid', 'not_found', 'invalid_request', 'idempotency_conflict', 'queue_busy', 'asset_not_ready', 'timestamp_out_of_range', 'unsupported_asset', 'storyboard_limit', 'storyboard_unavailable'}
@@ -56,8 +60,8 @@ def register_storyboard_commands(cloud):
                 if value is None:
                     continue
                 seconds = parse_timecode(value)
-                if not math.isfinite(seconds) or seconds < 0 or seconds > 86400:
-                    raise ValueError('Times must be between 0 and 86400 seconds.')
+                if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_SOURCE_SECONDS:
+                    raise ValueError('Times must be at nonnegative, representable source times.')
                 milliseconds = round(seconds * 1000)
                 if abs(seconds*1000-milliseconds) > 0.000001:
                     raise ValueError('Use millisecond precision.')

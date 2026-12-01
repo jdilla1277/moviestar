@@ -1,4 +1,7 @@
 """Durable Cloud asset screenshots; local screenshot stays account-free."""
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
+
 import json
 import math
 from pathlib import Path
@@ -18,7 +21,7 @@ def _job(body, asset, job_id=None, at_ms=None):
     if (not isinstance(job, dict) or not isinstance(job.get('id'), str)
             or not service._UUID.fullmatch(job['id']) or job.get('asset_id') != asset
             or job.get('state') not in ('queued', 'running', 'succeeded', 'failed', 'cancelled')
-            or type(job.get('at_ms')) is not int or not 0 <= job['at_ms'] <= 86400000
+            or type(job.get('at_ms')) is not int or not 0 <= job['at_ms'] <= MAX_SOURCE_MS
             or (job_id is not None and job['id'] != job_id)
             or (at_ms is not None and job['at_ms'] != at_ms)):
         service._fail('cloud screenshot', 'invalid_response', 'Preserve the original request key and retry; the screenshot outcome is uncertain.')
@@ -27,6 +30,7 @@ def _job(body, asset, job_id=None, at_ms=None):
 
 def _check(status, body, **fields):
     if status not in (200, 202):
+        account_error('cloud screenshot',body,**fields)
         error = body.get('error', {})
         code = error.get('code', 'screenshot_unavailable') if isinstance(error, dict) else 'screenshot_unavailable'
         allowed = {'credential_invalid', 'not_found', 'invalid_request', 'idempotency_conflict', 'queue_busy', 'asset_not_ready', 'timestamp_out_of_range', 'unsupported_asset', 'screenshot_limit', 'screenshot_unavailable'}
@@ -48,8 +52,8 @@ def register_screenshot_commands(cloud):
         command = 'cloud screenshot'
         try:
             seconds = parse_timecode(at)
-            if not math.isfinite(seconds) or seconds < 0 or seconds > 86400:
-                raise ValueError('Timestamp must be between 0 and 86400 seconds.')
+            if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_SOURCE_SECONDS:
+                raise ValueError('Timestamp must be at nonnegative, representable source times.')
             at_ms = round(seconds * 1000)
             if abs(seconds*1000-at_ms) > 0.000001:
                 raise ValueError('Use millisecond precision.')

@@ -27,7 +27,7 @@ def test_bad_timestamps_do_not_connect(monkeypatch):
  def connection(_):
   raise AssertionError('must validate before connecting')
  monkeypatch.setattr(cloud,'_connection',connection)
- for at in ['nan','inf','-1','86401','0.0001']:
+ for at in ['nan','inf','-1','9007199254741','0.0001']:
   result=CliRunner().invoke(cli,['cloud','storyboard',A,'--from',at])
   assert result.exit_code==1,result.output
   assert json.loads(result.output)['status']=='invalid_request'

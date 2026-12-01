@@ -1,5 +1,8 @@
 """Canonical asset probing over the approved installation's remote service."""
+
 from __future__ import annotations
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
 
 import json
 import math
@@ -14,10 +17,10 @@ def _result(raw):
     # printing server data. Strings occur only in known enumerations/timecodes.
     from moviestar.activity_file import normalize_options
     def shape(value, keys): return isinstance(value, dict) and set(value) == set(keys.split())
-    def num(value, lo=0, hi=86400): return type(value) in (int,float) and lo <= value <= hi and math.isfinite(value)
+    def num(value, lo=0, hi=MAX_SOURCE_SECONDS): return type(value) in (int,float) and lo <= value <= hi and math.isfinite(value)
     def tc(value): return shape(value,'seconds text') and num(value['seconds']) and isinstance(value['text'],str) and re.fullmatch(r'\d+:\d{2}:\d{2}\.\d{3}',value['text'])
     if not shape(raw,'file_size_bytes range settings analysis_dimensions samples active_ranges idle_ranges no_new_frame_ranges summary hint'): return None
-    if type(raw['file_size_bytes']) is not int or not 1 <= raw['file_size_bytes'] <= 1073741824: return None
+    if type(raw['file_size_bytes']) is not int or not 1 <= raw['file_size_bytes'] <= MAX_SOURCE_MS: return None
     window=raw['range'];settings=raw['settings'];summary=raw['summary']
     if not shape(window,'clock from to duration') or window['clock']!='asset' or not all(tc(window[k]) for k in ('from','to','duration')): return None
     if not shape(settings,'interval_seconds active_threshold merge_gap_seconds metric metric_range changed_pixel_min_luma_delta analysis_width'): return None
@@ -112,7 +115,7 @@ def register_activity(cloud):
                 values = {k:v for k,v in [('interval_seconds',interval),('threshold',threshold),('merge_gap_seconds',merge_gap),('from_seconds',parse_timecode(from_tc) if from_tc is not None else None),('to_seconds',parse_timecode(to_tc) if to_tc is not None else None)] if v is not None}
                 options = normalize_options(values)
         except ValueError:
-            _fail(command, 'invalid_request', 'Use finite controls and an increasing asset range yielding 2–5000 samples. Reopen --job-id without analysis flags.')
+            _fail(command, 'invalid_request', 'Use finite controls and an increasing asset range yielding 2–5000 samples. For longer analysis, use windows of 5000 samples with one overlapping baseline sample: next --from = previous --to minus --interval. Reopen --job-id without analysis flags.')
         asset_id = asset_id.lower()
         job_id = job_id.lower() if job_id else None
         endpoint, credential = _connection(command)
@@ -121,6 +124,7 @@ def register_activity(cloud):
         common = {}
         def read(status, body, expected=None):
             if status not in (200, 202):
+                account_error(command,body,**common)
                 code = body.get('error', {}).get('code') if isinstance(body.get('error'), dict) else None
                 safe = code if code in ('credential_invalid', 'account_consent_required', 'account_setup_required',
                     'not_found', 'asset_not_ready', 'idempotency_conflict', 'queue_busy', 'unsupported_asset', 'activity_limit', 'invalid_range', 'no_video', 'sample_limit') else 'activity_unavailable'

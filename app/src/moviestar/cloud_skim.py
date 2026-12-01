@@ -1,4 +1,7 @@
 """Durable visual skims of existing ready Cloud video assets."""
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
+
 import json
 import math
 import shutil
@@ -16,8 +19,8 @@ from moviestar.timecodes import parse_timecode, format_timecode
 def _timestamp(value):
     seconds = parse_timecode(value)
     millis = round(seconds * 1000) if math.isfinite(seconds) else -1
-    if not 0 <= millis <= 86400000 or abs(seconds*1000-millis)>0.000001:
-        raise ValueError('Use finite timestamps between 0 and 86400 seconds at millisecond precision.')
+    if not 0 <= millis <= MAX_SOURCE_MS or abs(seconds*1000-millis)>0.000001:
+        raise ValueError('Use finite timestamps at nonnegative, representable source times at millisecond precision.')
     return millis
 
 
@@ -28,8 +31,8 @@ def _job(body, asset, job_id=None, options=None):
         actual = job.get('options')
         valid = (job.get('asset_id') == asset and job.get('state') in ('queued','running','succeeded','failed','cancelled')
                  and isinstance(actual, dict) and set(actual)=={'from_ms','to_ms','count'}
-                 and type(actual['from_ms']) is int and 0<=actual['from_ms']<=86400000
-                 and (actual['to_ms'] is None or type(actual['to_ms']) is int and actual['from_ms']<actual['to_ms']<=86400000)
+                 and type(actual['from_ms']) is int and 0<=actual['from_ms']<=MAX_SOURCE_MS
+                 and (actual['to_ms'] is None or type(actual['to_ms']) is int and actual['from_ms']<actual['to_ms']<=MAX_SOURCE_MS)
                  and type(actual['count']) is int and 1<=actual['count']<=16
                  and (job_id is None or job['id']==job_id) and (options is None or actual==options))
     if not valid:
@@ -39,6 +42,7 @@ def _job(body, asset, job_id=None, options=None):
 
 def _check(status, body, **fields):
     if status not in (200,202):
+        account_error('cloud skim',body,**fields)
         error=body.get('error',{})
         code=error.get('code','skim_unavailable') if isinstance(error,dict) else 'skim_unavailable'
         allowed={'credential_invalid','not_found','invalid_request','idempotency_conflict','queue_busy','asset_not_ready','range_out_of_bounds','unsupported_asset','skim_limit','skim_unavailable'}
@@ -65,9 +69,9 @@ def _frames(job):
     for index,frame in enumerate(frames):
         if not isinstance(frame,dict):raise ValueError('Invalid thumbnail')
         at=frame.get('at_ms');requested=frame.get('requested_at_ms') if decoded else at
-        if (frame.get('index')!=index or type(at) is not int or not 0<=at<=86400000
+        if (frame.get('index')!=index or type(at) is not int or not 0<=at<=MAX_SOURCE_MS
                 or (at<previous if decoded else at<=previous)
-                or type(requested) is not int or not previous_requested<requested<=86400000
+                or type(requested) is not int or not previous_requested<requested<=MAX_SOURCE_MS
                 or requested<job['options']['from_ms']
                 or job['options']['to_ms'] is not None and requested>job['options']['to_ms']
                 or decoded and (requested%sampling['index_interval_ms']!=0 or frame.get('timecode')!=format_timecode(at/1000)['text'])
@@ -102,8 +106,8 @@ def register_skim_commands(cloud):
             service._fail(command,'invalid_request','Count must be between 1 and 16.')
         try:
             options={'from_ms':_timestamp(start),'to_ms':_timestamp(end) if end is not None else None,'count':count}
-            if options['from_ms']>=86400000:
-                raise ValueError('The start must be earlier than 86400 seconds.')
+            if options['from_ms']>=MAX_SOURCE_MS:
+                raise ValueError('The start must be earlier than MAX_SOURCE_SECONDS seconds.')
             if options['to_ms'] is not None and options['from_ms']>=options['to_ms']:
                 raise ValueError('The end must be later than the start.')
         except ValueError as error:
