@@ -147,6 +147,9 @@ def _input_paths(root, *documents):
                 collect(item)
     for document in documents:
         collect(document)
+    from moviestar.spatial_fonts import font_input_paths
+    for path in font_input_paths(root, *documents):
+        paths.update((str(path.absolute()), str(path.resolve())))
     return sorted(paths)
 
 
