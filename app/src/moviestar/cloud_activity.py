@@ -115,7 +115,7 @@ def register_activity(cloud):
                 values = {k:v for k,v in [('interval_seconds',interval),('threshold',threshold),('merge_gap_seconds',merge_gap),('from_seconds',parse_timecode(from_tc) if from_tc is not None else None),('to_seconds',parse_timecode(to_tc) if to_tc is not None else None)] if v is not None}
                 options = normalize_options(values)
         except ValueError:
-            _fail(command, 'invalid_request', 'Use finite controls and an increasing asset range yielding 2–5000 samples. For longer analysis, use windows of 5000 samples with one overlapping baseline sample: next --from = previous --to minus --interval. Reopen --job-id without analysis flags.')
+            _fail(command, 'invalid_request', 'Use finite controls and an increasing asset range yielding 2–5000 samples. For longer analysis, use windows of 5000 samples with one overlapping baseline sample: next --from is the previous final sample on its source clock. Reopen --job-id without analysis flags.')
         asset_id = asset_id.lower()
         job_id = job_id.lower() if job_id else None
         endpoint, credential = _connection(command)

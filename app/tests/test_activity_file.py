@@ -132,10 +132,11 @@ def test_audio_tail_holds_the_actual_final_video_frame(tmp_path, loaded_project,
         assert all(s['decoded_frame']['source_time']['seconds']==0.9 for s in tail['samples'])
         assert all(s['frame_state']=='held' for s in tail['samples'][1:])
 
-def test_overlapping_windows_preserve_the_boundary_comparison(video):
+@pytest.mark.parametrize('split',[1,1.1])
+def test_overlapping_windows_preserve_the_boundary_comparison(video,split):
     whole=analyze_file_activity(video,{'interval_seconds':0.25})
-    first=analyze_file_activity(video,{'from_seconds':0,'to_seconds':1,'interval_seconds':0.25})
-    second=analyze_file_activity(video,{'from_seconds':0.75,'to_seconds':2,'interval_seconds':0.25})
+    first=analyze_file_activity(video,{'from_seconds':0,'to_seconds':split,'interval_seconds':0.25})
+    second=analyze_file_activity(video,{'from_seconds':first['samples'][-1]['clock']['source']['seconds'],'to_seconds':2,'interval_seconds':0.25})
     combined=first['samples']+second['samples'][1:]
     assert len(combined)==len(whole['samples'])
     for actual,expected in zip(combined,whole['samples']):

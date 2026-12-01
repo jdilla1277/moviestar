@@ -35,8 +35,9 @@ credential, reopen with the original job ID or explicitly reuse the original key
 | `--merge-gap` | 0.5 seconds | Finite nonnegative gap |
 
 A request must produce 2–5000 samples. For a longer selection, use consecutive
-windows with one overlapping sample: the next `--from` is the previous `--to`
-minus `--interval`. Retain one key per window; discard the repeated baseline
+windows with one overlapping sample: the next `--from` is the previous result’s
+last sample’s `clock.source.seconds` (equal to `--to` minus `--interval` for a
+full, grid-aligned batch). Retain one key per window; discard the repeated baseline
 when combining comparisons. This preserves the change at the boundary;
 per-window range merging stays local to that window. The result contains `settings`,
 `analysis_dimensions`, timestamped `samples`, `active_ranges`, `idle_ranges`,
