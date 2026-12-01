@@ -955,7 +955,8 @@ keyframes, each with an optional `easing` field. `at` is a non-negative numeric
 the starting key's optional `easing`, hold the first value before the first key,
 and hold the last value after the last key. A one-key track is constant.
 Omitted properties use translation
-zero, scale one, and opacity one. An empty `motion` object has no effect.
+zero, scale one, opacity one, and rotation zero. Rotation defaults to a centered
+pivot when a `rotate` track is present. An empty `motion` object has no effect.
 Keyframes past the scene end are allowed; a shortened scene samples the portion
 that still exists. There is no automatic retiming of these visual tracks.
 
@@ -984,7 +985,7 @@ The names use the standard [CSS easing curves](https://www.w3.org/TR/css-easing-
 cubic-bezier(0, 0, 0.58, 1), and `ease-in-out` is
 cubic-bezier(0.42, 0, 0.58, 1). The engine evaluates them on the canonical
 scene-result clock for inspection, rendered output and native preview. This
-also works on `media_motion` pan/zoom/fade tracks. There is no independent
+also works on `media_motion` pan/zoom/fade/rotation tracks. There is no independent
 browser animation clock.
 
 Omitted easing remains linear, including in existing projects. Easing on the
@@ -995,6 +996,39 @@ existing `motion.KEY` or `media_motion.KEY` operations; saved layouts,
 component variations, local overrides, resets and undo retain its easing.
 Shortening/reordering scenes and source speed changes keep the existing scene
 clock rules: easing does not automatically retime animations or move sound.
+
+### Rotate a card or the picture inside its frame
+
+Use `rotate` for finite numeric **degrees**, positive clockwise. For example,
+this card settles from a slight tilt around its center:
+
+```json
+{
+  "motion": {
+    "rotate": [{"at": 0, "value": -12, "easing": "ease-out"}, {"at": 1, "value": 0}],
+    "rotate_origin_x": [{"at": 0, "value": "50%"}],
+    "rotate_origin_y": [{"at": 0, "value": "50%"}]
+  }
+}
+```
+
+Each origin is an independent pixel/percentage keyframe track using the same
+clock and easing rules. Omitted origins are `"50%"`; use `0` / `0` for the top-left
+corner. Percentages resolve against the untransformed border box after responsive
+layout. On `media_motion`, they resolve against the fixed media content viewport:
+`{"media_motion":{"rotate":[{"at":0,"value":-5},{"at":1,"value":5}]}}`
+turns the picture inside that viewport while its frame stays in place. Ancestor
+clips, rounded corners, opacity, and media fitting still apply.
+
+Angles interpolate literally: `0` to `720` makes two clockwise turns, while
+`350` to `10` turns backwards through 340 degrees. Use `350` to `370` for a short
+clockwise crossing. Strings such as `"12deg"` and 3D rotation axes reject.
+Rotation happens around its own pivot, then uniform scaling happens around the
+existing top-left origin, then translation happens in the parent's axes.
+Ancestors compose outside that transform. Adding rotation zero leaves existing
+scale/translation geometry unchanged; authoring only origins in `motion`
+introduces no element transform. All three tracks support shared components, local overrides,
+variations, resets, saved layouts, undo, and explicit `scene.retime_motion`.
 
 ### Motion coordinates and sampling
 
@@ -1007,16 +1041,16 @@ Opacity is a finite factor from zero to one, multiplied by the resolved
 `style.opacity`; nested opacities multiply. Use opacity zero to hide a target.
 These transforms use normal CSS stacking contexts and ancestor overflow clips.
 They do not move siblings, change text wrapping, or change the base layout.
-Translated or scaled targets use the normal spatial `position: relative` default or an
-explicit non-static position; `position: static` is rejected for animated
+Translated, scaled, or rotated targets use the normal spatial
+`position: relative` default or an explicit non-static position; `position: static` is rejected for animated
 targets because transforming it would change its descendants' containing block.
-Fixed-position descendants of translated/scaled targets are also rejected; use
-absolute positioning inside the component. Opacity-only tracks can fade a static
+Fixed-position descendants of translated/scaled/rotated targets are also
+rejected; use absolute positioning inside the component. Opacity-only tracks can fade a static
 target without introducing a transform. Geometric motion also requires a
 transformable box: non-replaced `display: inline`, `contents`, `table-column`,
 and `table-column-group` targets return an addressed error. Use `block` or
-`inline-block` when moving/scaling that target. Inline text can still fade, and
-a flex/grid item that CSS blockifies can move normally.
+`inline-block` when moving, scaling, or rotating that target. Inline text can
+still fade, and a flex/grid item that CSS blockifies can move normally.
 
 Visual motion uses `scene_time_s`, so it keeps advancing while source footage
 is held and is unaffected by source playback speed. It restarts at each scene's
@@ -1029,16 +1063,21 @@ same time. Every measured box reports `base_rect` before any motion, and `rect`
 after its own and its ancestors' motion. These are geometric border boxes;
 `rect` can extend outside an ancestor clip or the canvas and does not claim to
 be a segmentation of visible pixels. Text line rectangles use transformed
-coordinates. Animated boxes also report their sampled `motion`; all boxes
+coordinates. Rotated targets and their descendants additionally report a
+`quad`: the four transformed border corners in original top-left, top-right,
+bottom-right, bottom-left order. Media boxes include `content_quad` and, for
+`media_motion`, `camera_quad`. Existing `rect` / `content_rect` / `camera_rect`
+fields remain axis-aligned bounds, including when those bounds exceed a clip.
+Animated boxes also report their sampled `motion`; all boxes
 report `effective_opacity`, including ancestors. Labeled PNGs show the same
 transformed boxes, while rendered PNGs include the assets. Compare snapshots
 before, during, and after a move to inspect intermediate positions. Automated
 interval-wide collision checking is not part of this slice.
 
 Use the existing `instance.customize`, `component.update`, and `instance.reset`
-operations with `property: "motion.translate_x"` (or the other three track
-names) and the keyframe array as `value`. This replaces that whole track. Local
-occurrence tracks take precedence over shared tracks and survive saving a
+operations with `property: "motion.translate_x"` (or another track
+name, such as `motion.rotate` or `motion.rotate_origin_x`) and the keyframe
+array as `value`. This replaces that whole track. Local occurrence tracks take precedence over shared tracks and survive saving a
 component variation. To remove a track from a direct scene node, reset that
 property; an empty motion object is a no-op. Persistence, dry-run conflict
 checks, revisions, and undo use the existing model editing path.
@@ -1048,8 +1087,10 @@ Chrome paints that still with the subtree's transforms. This keeps resampling,
 text, images, opacity, and clips in the same coordinate system. Stationary video
 continues through the existing browser-mask/FFmpeg composition path, including
 when moving graphics overlap it. Both paths report the sampled media rectangle.
-This adds no rendered-clip cache, video export, or scene transition renderer.
-Rotation, nonuniform scale, user-defined easing curves, and transcript-triggered
+Authored rotation keeps local media fitting at zero degrees too, avoiding
+rounding changes as a turn crosses zero. Rotation uses the existing export and
+scene transition renderers.
+Nonuniform scale, 3D rotation, user-defined easing curves, and transcript-triggered
 motion are not supported by these tracks.
 
 ## Fit animations after changing scene length
@@ -1110,7 +1151,8 @@ Preview the beginning, middle and last output frame in both target formats.
 
 Active caption glyphs must fit even when the authored box has zero width.
 Inspection still reports `caption_overflow` for such text, including under a
-scaled ancestor; preview rejects it before replacing either output artifact.
+scaled or rotated ancestor; preview rejects it before replacing either output
+artifact.
 Overflow is checked in untransformed layout coordinates with a one-layout-pixel
 tolerance, so shrinking or growing a component cannot hide overflowing text.
 The rendered pose and inspection glyph rectangles retain the authored motion.
@@ -1343,11 +1385,11 @@ read-only compatibility adapter.
 ## Camera pan and zoom inside a fixed frame
 
 A video or image element can have `media_motion` tracks alongside its ordinary
-`motion`. `motion` moves/scales the whole element, including its padding and
-border. `media_motion` moves/scales its media pixels inside the fixed content
+`motion`. `motion` moves/scales/rotates the whole element, including its padding
+and border. `media_motion` moves/scales/rotates its pixels inside the fixed content
 viewport; the element's layout, border, rounded clipping and siblings stay put.
 The two motions compose, so an entire framed component can move while its
-picture zooms independently.
+picture zooms or rotates independently.
 
 ```json
 {
@@ -1384,8 +1426,10 @@ can fade the picture while leaving its border/background visible.
 
 Tracks use the same validation, optional named easing and endpoint holds as
 `motion`. Translation accepts finite pixels or viewport percentages; scale is
-finite and positive, and opacity is 0–1. Defaults are zero translation, scale
-one and opacity one. The clock is scene-relative **result time**, not source
+finite and positive, and opacity is 0–1. Rotation uses numeric clockwise degrees
+and `rotate_origin_x` / `rotate_origin_y` pivot tracks in viewport pixels or
+percentages. Defaults are zero translation/rotation, scale one, opacity one,
+and a centered rotation pivot. The clock is scene-relative **result time**, not source
 seconds or project time. Reusing a component in another scene starts its motion
 on that scene's clock. Keyframes beyond the scene end stay authored and do not
 stretch the scene. Media motion does not change footage selection, pacing,
@@ -1407,9 +1451,11 @@ Inspection without assets reports sampled `media_motion`, the stationary
 `media_box.camera_rect`. The latter is not the fitted source's visible bounds;
 cover/contain may extend beyond or inside that coordinate box. Rendered
 inspection's `media` array reports fitted video-plane rectangles. Labeled layout
-views show the sampled media zoom and a cyan dashed camera coordinate box. Native snapshots expose the same camera box
-and inner opacity, so a correct outer rectangle alone cannot pass the preview
-readiness checks.
+views show the sampled media zoom and a cyan dashed camera coordinate box.
+Rotation additionally reports ordered `content_quad` / `camera_quad` corners;
+the rectangle fields remain axis-aligned bounds. Native snapshots expose the
+same camera box and inner opacity, so a correct outer rectangle alone cannot
+pass the preview readiness checks.
 
 Native preview retains its existing source-clock/window/profile restrictions.
 This path does not apply legacy slot camera records to a structured tree; the

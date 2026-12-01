@@ -135,6 +135,10 @@ jobs:
   # Fixed ABBA order retains failures on both revisions rather than rerunning
   # the candidate until it passes. Base failures must not fail unrelated PRs.
   visual-base-head:
+    strategy:
+      fail-fast: false
+      matrix:
+        canvas: ['360x640', '1080x1920']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -169,12 +173,13 @@ jobs:
         run: |
           python experiments/live_browser_preview/compare_visual.py \
             --base "$COMPARISON_BASE" --head "$COMPARISON_HEAD" \
+            --canvas '${{ matrix.canvas }}' \
             --out "$RUNNER_TEMP/visual-comparison"
       - name: Retain every comparison trial
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: native-visual-base-head-${{ github.run_attempt }}
+          name: native-visual-base-head-${{ matrix.canvas }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/visual-comparison
           if-no-files-found: warn
           retention-days: 7

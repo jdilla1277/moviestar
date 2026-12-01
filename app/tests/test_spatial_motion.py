@@ -54,7 +54,7 @@ def test_motion_samples_scene_time_without_mutating_authored_tracks(at, x, y, sc
 
 
 @pytest.mark.parametrize('motion', [
-    None, [], {'rotate': _track(0, 90)}, {'scale': []}, {'scale': [{'at': 0, 'value': 0}]},
+    None, [], {'rotate_x': _track(0, 90)}, {'scale': []}, {'scale': [{'at': 0, 'value': 0}]},
     {'opacity': _track(0, 2)}, {'opacity': _track(True, 1)},
     {'translate_x': _track('0%', 100)}, {'translate_x': _track('0px', 'calc(10px)')},
     {'translate_y': [{'at': -1, 'value': 0}]},

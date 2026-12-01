@@ -406,7 +406,12 @@ async function initialize(){
       else item.callback=media.requestVideoFrameCallback(observe);
     }
   }
-  mediaResize=new ResizeObserver(()=>{if(!disposed)try{syncMediaFrames();}catch(error){fail(error);}});
+  const rotating=[...walk(packet.initial.nodes)].some(n=>Object.hasOwn(n.motion??{},'rotate')||Object.hasOwn(n.media_motion??{},'rotate'));
+  mediaResize=new ResizeObserver(()=>{if(!disposed)try{
+    if(rotating)window.moviestarScene.refreshLayout();
+    syncMediaFrames();
+  }catch(error){fail(error);}});
+  if(rotating)for(const{element}of window.moviestarScene.entries)mediaResize.observe(element,{box:'border-box'});
   // Content width may stay constant while percentage padding and the outer
   // frame resize. Track both boxes so the inner source follows either change.
   for(const {element,frame} of mediaFrames){mediaResize.observe(element);mediaResize.observe(frame,{box:'border-box'});}
@@ -610,8 +615,25 @@ window.moviestarLiveStage={ready,metrics,
       boxes:window.moviestarScene.entries.map(({node,element})=>{
         const r=element.getBoundingClientRect();let opacity=1;
         for(let ancestor=element;ancestor;ancestor=ancestor.parentElement)opacity*=Number(getComputedStyle(ancestor).opacity);
+        const scene=window.moviestarScene,rotated=scene.hasRotation(element);
+        let mediaBox;
+        if(['video','image'].includes(node.kind)){
+          if(node.media_motion)mediaBox=scene.mediaBox(element);
+          else{
+            const m=scene.contentMetrics(element.querySelector('video,img,canvas')??element);
+            mediaBox={object_fit:m.css.objectFit,object_position:m.css.objectPosition,content_rect:m.rect,
+              ...(rotated?{content_quad:scene.mediaBox(element).content_quad}:{})};
+          }
+        }
         return {path:node.path,kind:node.kind,text:element.textContent,
-          ...(node.media_motion?{media_motion:node.media_motion}:{}),...(['video','image'].includes(node.kind)?{media_box:node.media_motion?window.moviestarScene.mediaBox(element):(()=>{const m=window.moviestarScene.contentMetrics(element.querySelector('video,img,canvas')??element);return{object_fit:m.css.objectFit,object_position:m.css.objectPosition,content_rect:m.rect};})()} : {}),rect:{x:r.x,y:r.y,width:r.width,height:r.height},opacity,caption:node.kind==='caption'?node.caption:undefined,caption_words:node.kind==='caption'?window.moviestarScene.captionWords(element):undefined,text_lines:['text','caption'].includes(node.kind)?window.moviestarScene.textLines(element):undefined};
+          ...(Object.hasOwn(node.motion??{},'rotate')?{motion:node.motion}:{}),
+          ...(rotated?{quad:scene.borderQuad(element)}:{}),
+          ...(node.media_motion?{media_motion:node.media_motion}:{}),
+          ...(mediaBox?{media_box:mediaBox}:{}),
+          rect:{x:r.x,y:r.y,width:r.width,height:r.height},opacity,
+          caption:node.kind==='caption'?node.caption:undefined,
+          caption_words:node.kind==='caption'?scene.captionWords(element):undefined,
+          text_lines:['text','caption'].includes(node.kind)?scene.textLines(element):undefined};
       })};
   },
   dispose(){

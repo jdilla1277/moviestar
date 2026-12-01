@@ -162,7 +162,8 @@ def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, tempora
     images = {name: _asset_path(asset['path'], root)
               for name, asset in spec.get('spatial', {}).get('assets', {}).items()}
     nodes = {tuple(node['occurrence_path']): node for node in _walk(frame['children'])}
-    moving_paths = [tuple(node['path']) for node in _walk(prepared['nodes']) if node.get('motion')]
+    moving_paths = [tuple(node['path']) for node in _walk(prepared['nodes'])
+                    if node.get('motion') or 'rotate' in node.get('media_motion', {})]
     decoded = {}
     probed = set()
     videos = {}
