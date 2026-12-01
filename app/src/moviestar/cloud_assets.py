@@ -60,6 +60,12 @@ def _asset(raw):
             or (raw["ready_at"] is not None and not isinstance(raw["ready_at"], str))):
         return None
     result = {k: raw[k] for k in ("id", "owner_account_id", "kind", "format", "filename", "content_type", "size_bytes", "state", "metadata", "created_at", "ready_at")}
+    if "provenance" in raw:
+        from moviestar.render_asset_provenance import render_provenance
+        provenance=render_provenance(raw['provenance'],raw)
+        if provenance is None:
+            return None
+        result['provenance']=provenance
     if "display_name" in raw:
         name = raw["display_name"]
         if not isinstance(name, str) or not 1 <= len(name) <= 240:

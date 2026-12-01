@@ -98,6 +98,17 @@ unsupported layout/audio/text or substitute source-asset watch for edited output
 Private grants are not publication, saving or perception. See
 `cloud renders --help` and the public Cloud preview guide for current limits.
 
+For an explicit request to reuse a verified output as footage, use
+`cloud artifacts save-as-asset PROJECT ARTIFACT --idempotency-key KEY` (hosted
+MCP: `moviestar_save_render_as_asset`). Retain the same IDs/key across uncertain
+replies; a new key deliberately creates another storage copy. This saves a
+private independent asset server-side without another render or local transfer.
+Preview stays preview quality. Captions, layouts and the audio mix are baked in;
+editable layers remain in the source revision. Read its returned asset with
+`cloud assets get ASSET`, then explicitly attach with
+`cloud projects add-asset DESTINATION_PROJECT ASSET` when requested. No public sharing
+or human audiovisual approval is implied. See the public save-render-as-asset guide.
+
 ## Hosted account setup
 
 When the human requests hosted services, `moviestar account connect EMAIL --terminal`
