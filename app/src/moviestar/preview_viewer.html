@@ -1,50 +1,43 @@
 <!doctype html>
 <html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b122b">
-<title>Local preview · moviestar</title>
+<title>Preview · Moviestar</title>
 <style>
 @font-face{font-family:Inter;src:url('fonts/Inter-Regular.ttf') format('truetype');font-weight:400;font-display:swap}
 @font-face{font-family:Inter;src:url('fonts/Inter-Bold.ttf') format('truetype');font-weight:700;font-display:swap}
 @font-face{font-family:'DM Serif Display';src:url('fonts/DMSerifDisplay-Regular.ttf') format('truetype');font-weight:400;font-display:swap}
-:root{color-scheme:dark;--navy:#0b122b;--surface:#111e43;--blue:#16307d;--gold:#ffb81c;--text:#f5f8ff;--muted:#b5c1e1;font:15px/1.6 Inter,system-ui,sans-serif;background:var(--navy);color:var(--text)}
-*{box-sizing:border-box}body{margin:0}a{color:inherit;text-decoration:none}a:hover{color:var(--gold)}a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline-offset:5px}
-.shell{max-width:1160px;margin:auto;padding-inline:28px}.topbar{border-bottom:1px solid #a9bcff26;background:#0d1735}.topbar .shell{min-height:82px;display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;padding-block:14px}
-.brand{display:inline-flex;align-items:center;gap:11px;flex-shrink:0}.brand-mark{width:36px;height:36px;display:grid;place-items:center;border-radius:50%;background:var(--blue);color:var(--gold)}.brand-name{font:28px/1 'DM Serif Display',Georgia,serif;letter-spacing:-.6px}.topbar nav{display:flex;align-items:center;gap:25px;color:var(--muted);font-size:13px}.account-link{border:1px solid #b5c1e144;border-radius:999px;padding:7px 17px}
-main{padding-top:36px;padding-bottom:28px}.intro{display:flex;align-items:end;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:22px}.eyebrow{margin:0 0 6px;color:var(--gold);font-size:11px;letter-spacing:2px;font-weight:700}h1{font:40px/1.15 'DM Serif Display',Georgia,serif;letter-spacing:-.6px;margin:0 0 8px}.intro-copy{margin:0;color:var(--muted);font-size:14px}.review-control{font-size:12px;color:var(--muted);display:grid;gap:6px;min-width:240px}select{font:14px Inter,system-ui;padding:11px 34px 11px 14px;background:var(--surface);color:var(--text);border:1px solid #8296cb66;border-radius:10px;max-width:100%}
-#status{margin:0;border:1px solid #a9bcff26;border-radius:12px;padding:12px 16px;background:var(--surface);font-size:13px}#status::before{content:'';display:inline-block;width:7px;height:7px;background:var(--gold);border-radius:50%;margin-right:10px}
-#stage{position:relative;aspect-ratio:16/9;background:#030713;margin:16px 0;border:1px solid #a9bcff26;border-radius:20px;overflow:hidden;box-shadow:0 18px 60px #0004}
-body[data-preview-mode="native"] #stage{margin-inline:auto}
-video{width:100%;height:100%;object-fit:contain}video.pending{position:absolute;inset:0;visibility:hidden;pointer-events:none}
-#empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:14px}
-#empty[hidden]{display:none}
-#details{color:var(--muted);font-size:12px;margin:14px 0;overflow-wrap:anywhere}.diagnostics{color:var(--muted);border-top:1px solid #a9bcff26;margin-top:22px;padding-top:14px;font-size:12px}.diagnostics summary{cursor:pointer;display:list-item}.diagnostics p{overflow-wrap:anywhere}.guidance{font-size:13px;color:var(--muted)}.error{color:#ffb5a7;white-space:pre-wrap;font-size:13px}.error:empty{display:none}
-#stage iframe{border:0;position:absolute;inset:0;transform-origin:0 0}#stage iframe.pending{visibility:hidden}
-.preview-toolbar{display:flex;align-items:end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px}#fullscreen-error:empty{display:none}
-#preview:fullscreen{width:100%;height:100%;max-width:none;background:var(--navy);padding:16px;display:flex;flex-direction:column;gap:8px;overflow:hidden}
-#preview:fullscreen .preview-toolbar,#preview:fullscreen #status,#preview:fullscreen #native-controls,#preview:fullscreen .error{flex:none;margin:0}
-#preview:fullscreen .review-control{min-width:0;width:auto}#preview:fullscreen #stage-area{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
-#preview:fullscreen #stage{flex:none;margin:0;border:0;border-radius:0;box-shadow:none}
-#native-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#native-controls[hidden]{display:none}button{font:inherit;color:var(--text);background:var(--blue);border:1px solid #b5c1e166;border-radius:8px;padding:7px 18px;cursor:pointer}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:3px}#seek{flex:1;min-width:100px;accent-color:var(--gold)}#clock{min-width:65px;color:var(--muted)}
-footer{border-top:1px solid #a9bcff26;color:var(--muted);font-size:12px}footer .shell{display:flex;justify-content:space-between;gap:20px;padding-block:22px;flex-wrap:wrap}footer a{color:var(--gold)}
-@media(max-width:640px){.shell{padding-inline:18px}.topbar .shell{gap:18px}.topbar nav{gap:18px}main{padding-top:26px}h1{font-size:34px}.review-control{width:100%;min-width:0}#stage{border-radius:12px}}
+/* Moviestar: navy surfaces, royal blue, gold, Inter and DM Serif Display. */
+:root{color-scheme:dark;--navy:#0b122b;--surface:#101a36;--raised:#172340;--blue:#16307d;--gold:#ffb81c;--text:#f5f8ff;--muted:#aab8d5;--line:#b5c1e124;font:14px/1.5 Inter,system-ui,sans-serif;background:var(--navy);color:var(--text)}
+*{box-sizing:border-box}body{margin:0;-webkit-font-smoothing:antialiased}a{color:inherit;text-decoration:none}a:hover{color:var(--gold)}button,input,select{font:inherit}button,select,input{color-scheme:dark}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--gold);outline-offset:4px}
+.shell{max-width:1120px;margin:auto;padding-inline:32px}.topbar{border-bottom:1px solid var(--line)}.topbar .shell{height:68px;display:flex;align-items:center;justify-content:space-between;gap:24px}.brand{display:inline-flex;align-items:center;gap:9px}.brand-mark{width:32px;height:32px;display:grid;place-items:center;border-radius:50%;background:var(--blue);color:var(--gold)}.brand-name{font:24px/1 'DM Serif Display',Georgia,serif;letter-spacing:-.5px}.topbar nav{display:flex;align-items:center;gap:24px;color:var(--muted);font-size:12px}
+main{padding-top:28px;padding-bottom:24px}.intro{margin-bottom:20px}h1{font:32px/1.2 'DM Serif Display',Georgia,serif;letter-spacing:-.4px;margin:0 0 6px}.intro-copy{margin:0;color:var(--muted);font-size:13px}
+#preview{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden}.preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-bottom:1px solid var(--line)}.review-control{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;min-width:0}select{background:var(--raised);color:var(--text);border:1px solid #b5c1e138;border-radius:8px;padding:9px 30px 9px 12px;max-width:100%;min-height:40px;width:240px;text-overflow:ellipsis}button{color:var(--text);background:transparent;border:1px solid #b5c1e138;border-radius:8px;padding:9px 14px;min-height:40px;cursor:pointer;font-size:12px;white-space:nowrap}button:hover:not(:disabled){background:var(--raised);border-color:#b5c1e16b}button:disabled{opacity:.4;cursor:default}#play{background:var(--gold);border-color:var(--gold);color:#0b122b;font-weight:700;padding-inline:22px}#play:hover:not(:disabled){background:#ffc84e;border-color:#ffc84e}
+#status{display:flex;align-items:center;gap:9px;color:var(--muted);margin:0;padding:12px 20px;font-size:12px;min-height:42px}#status::before{content:'';width:6px;height:6px;flex:none;background:#8997b4;border-radius:50%}#status.is-ready::before{background:#71c9a2}#status.is-updating::before{background:var(--gold)}#status.is-error::before{background:#f5988c}#status.is-history::before{background:#95adff}
+#stage-area{padding:0 20px;display:flex;align-items:center;justify-content:center;min-width:0}#stage{position:relative;aspect-ratio:16/9;width:100%;background:#030713;border:1px solid #ffffff0d;border-radius:8px;overflow:hidden;margin:0 auto}video{display:block;width:100%;height:100%;object-fit:contain}video.pending{position:absolute;inset:0;visibility:hidden;pointer-events:none}#stage iframe{border:0;position:absolute;inset:0;transform-origin:0 0}#stage iframe.pending{visibility:hidden}#empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:13px;text-align:center;padding:24px}#empty[hidden]{display:none}
+#native-controls{display:flex;align-items:center;gap:16px;padding:16px 20px;margin:0;min-width:0}#native-controls[hidden]{display:none}.transport-buttons{display:flex;gap:6px}.seek-control{display:flex;align-items:center;gap:10px;flex:1;min-width:100px}.seek-control label{color:var(--muted);font-size:12px}#seek{width:100%;min-width:0;accent-color:var(--gold);cursor:pointer}#clock{min-width:58px;text-align:right;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}.preview-caption{display:flex;justify-content:space-between;gap:12px;padding:12px 20px 16px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}body[data-preview-mode="native"] .preview-caption{padding-top:0}
+.error{color:#ffc0b5;background:#f5988c0d;border:1px solid #f5988c38;border-radius:8px;padding:12px 14px;margin:12px 20px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.error:empty{display:none}.guidance{font-size:12px;color:var(--muted);margin:16px 0}.diagnostics{border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:12px}.diagnostics summary{cursor:pointer;width:fit-content}.diagnostics summary:hover{color:var(--text)}.diagnostics p{overflow-wrap:anywhere;line-height:1.7}#details{font-variant-numeric:tabular-nums}
+#preview:fullscreen{width:100%;height:100%;max-width:none;background:var(--navy);border:0;border-radius:0;padding:12px;display:flex;flex-direction:column;gap:0;overflow:hidden}#preview:fullscreen .preview-toolbar,#preview:fullscreen #status,#preview:fullscreen #native-controls,#preview:fullscreen .error,#preview:fullscreen .preview-caption{flex:none;margin:0}#preview:fullscreen #stage-area{flex:1;min-height:0;padding:0;display:flex;align-items:center;justify-content:center}#preview:fullscreen #stage{flex:none;margin:0;border:0;border-radius:0}#preview:fullscreen .review-control{min-width:0}
+footer{color:var(--muted);font-size:11px}footer .shell{border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;padding-block:20px;flex-wrap:wrap}footer nav{display:flex;gap:20px}
+@media(max-width:640px){.shell{padding-inline:16px}.topbar .shell{height:60px}.topbar nav{gap:18px}main{padding-top:22px}h1{font-size:28px}.preview-toolbar{padding:12px;gap:10px}.review-control{display:grid;gap:4px;flex:1}.review-control select{width:100%;min-width:0}.preview-toolbar>button{align-self:end}button,select{min-height:44px}#status{padding:12px;font-size:11px}#stage-area{padding-inline:12px}#native-controls{padding:12px;gap:12px;flex-wrap:wrap}.transport-buttons{flex:1}.seek-control{order:3;flex-basis:100%}#clock{margin-left:auto}.preview-caption{padding:12px}.error{margin-inline:12px}footer .shell{padding-block:16px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 </style></head><body data-preview-mode="rendered">
 <header class="topbar"><div class="shell">
-<a class="brand" href="https://trymoviestar.com/" target="_blank" rel="noopener noreferrer" aria-label="moviestar home">
-<span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.6 6.3L21 9l-4.8 4.3L17.6 20 12 16.5 6.4 20l1.4-6.7L3 9l6.4-.7z"/></svg></span><span class="brand-name">moviestar</span></a>
-<nav aria-label="moviestar"><a href="https://trymoviestar.com/docs" target="_blank" rel="noopener noreferrer">Docs</a><a href="https://trymoviestar.com/getting-started#feedback" target="_blank" rel="noopener noreferrer">Feedback</a><a class="account-link" href="https://trymoviestar.com/account" target="_blank" rel="noopener noreferrer">Account ↗</a></nav>
+<a class="brand" href="https://trymoviestar.com/" target="_blank" rel="noopener noreferrer" aria-label="Moviestar home">
+<span class="brand-mark"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.6 6.3L21 9l-4.8 4.3L17.6 20 12 16.5 6.4 20l1.4-6.7L3 9l6.4-.7z"/></svg></span><span class="brand-name">moviestar</span></a>
+<nav aria-label="Help"><a href="https://trymoviestar.com/docs" target="_blank" rel="noopener noreferrer">Docs ↗</a><a href="https://trymoviestar.com/getting-started#feedback" target="_blank" rel="noopener noreferrer">Feedback ↗</a></nav>
 </div></header>
-<main class="shell"><div class="intro"><div><p class="eyebrow">LOCAL PREVIEW</p><h1>See your latest edit.</h1><p class="intro-copy">Review video and sound as your agent makes changes.</p></div>
-</div>
+<main class="shell"><div class="intro"><h1>Preview your edit.</h1><p class="intro-copy">Changes appear here as your agent edits. You choose when to press play.</p></div>
 <section id="preview" aria-label="Video preview">
-<div class="preview-toolbar"><label class="review-control">Review version<select id="version"><option value="">Follow latest edit</option></select></label><button id="fullscreen" type="button" aria-pressed="false">Fullscreen</button></div>
-<p id="status" role="status">Connecting to your project…</p>
-<p id="native-controls" hidden><button id="play" type="button">Play</button><button id="pause" type="button">Pause</button><button id="restart" type="button">Restart</button><label for="seek">Position</label><input id="seek" type="range" min="0" max="5" step="0.033333" value="0"><span id="clock"></span></p>
+<div class="preview-toolbar"><label class="review-control" for="version">Version<select id="version"><option value="">Follow latest edit</option></select></label><button id="fullscreen" type="button" aria-pressed="false">Fullscreen</button></div>
+<p id="status" role="status" aria-live="polite">Connecting to your project…</p>
 <div id="stage-area"><div id="stage"><div id="empty">Preparing your first preview…</div></div></div>
-<p id="error" class="error"></p><p id="fullscreen-error" class="error" role="status"></p>
-</section><p id="details"></p>
-<p class="guidance">Ask your agent to make changes or undo an edit. This page follows along.</p>
-<details class="diagnostics"><summary>Preview diagnostics</summary><p id="timing">Waiting for a preview.</p><p>Review quality. Export the final video with your agent when you’re ready.</p></details>
-</main><footer><div class="shell"><span>Rendered on your machine. Your video stays local.</span><a href="https://trymoviestar.com/getting-started" target="_blank" rel="noopener noreferrer">Make more with moviestar ↗</a></div></footer>
+<div id="native-controls" hidden aria-label="Playback controls"><div class="transport-buttons"><button id="play" type="button">Play</button><button id="pause" type="button">Pause</button><button id="restart" type="button">Restart</button></div><div class="seek-control"><label for="seek">Seek</label><input id="seek" type="range" min="0" max="5" step="0.033333" value="0" aria-label="Playback position"></div><span id="clock" aria-label="Current position"></span></div>
+<div class="preview-caption"><span id="review-range">Preparing review window</span><span>Preview quality</span></div>
+<p id="error" class="error" role="alert"></p><p id="fullscreen-error" class="error" role="status"></p>
+</section>
+<p class="guidance">This page follows the latest edit. Choosing an earlier preview does not change your project.</p>
+<details class="diagnostics"><summary>Technical details</summary><p id="details">No preview loaded.</p><p id="timing">Waiting for a preview.</p></details>
+</main><footer><div class="shell"><span>Local preview · Rendered on your machine.</span><nav aria-label="More"><a href="https://trymoviestar.com/account" target="_blank" rel="noopener noreferrer">Account ↗</a><a href="https://trymoviestar.com/getting-started" target="_blank" rel="noopener noreferrer">Getting started ↗</a></nav></div></footer>
 <script type="module" src="preview_fullscreen.mjs"></script>
 <script type="module">
 if (document.body.dataset.previewMode === 'native') {
@@ -53,6 +46,7 @@ if (document.body.dataset.previewMode === 'native') {
   });
 } else {
 const $ = id => document.getElementById(id);
+const previewTime = new Intl.DateTimeFormat(undefined, {hour:'numeric', minute:'2-digit', second:'2-digit'});
 const base = location.pathname;
 const selected = $('version');
 let state = null, current = null, pending = null;
@@ -77,16 +71,19 @@ function describe() {
   const latest = state?.latest;
   const upToDate = !selection && current && current.item.request_id === latest?.request_id;
   let text;
-  if (!connected) text = 'Disconnected — showing the last loaded preview.';
+  if (!connected) text = current ? 'Disconnected — showing the last loaded preview.' : 'Connecting to your project…';
   else if (selection) text = current?.item.request_id === selection ? 'Historical preview — project unchanged.' : 'Loading historical preview…';
   else if (latest?.status === 'failed') text = 'Latest preview failed. Any video shown is from an older edit.';
   else if (upToDate) text = 'Current preview · Play to review video and sound.';
   else text = current ? 'Updating — showing an older preview.' : 'Generating preview…';
-  $('status').textContent = text;
-  $('error').textContent = selection && !state?.history.some(item => item.request_id === selection) ? 'That historical preview is no longer retained in this session.' : latest?.status === 'failed' ? latest.error :
+  $('status').className = !connected ? '' : selection ? 'is-history' : latest?.status === 'failed' || failedRequest ? 'is-error' : upToDate ? 'is-ready' : 'is-updating';
+  if ($('status').textContent !== text) $('status').textContent = text;
+  const errorText = selection && !state?.history.some(item => item.request_id === selection) ? 'That historical preview is no longer retained in this session.' : latest?.status === 'failed' ? latest.error :
     failedRequest ? 'The requested video could not load. The previous preview remains visible.' : '';
+  if ($('error').textContent !== errorText) $('error').textContent = errorText;
   if (current) {
     const item = current.item, p = item.profile, range = item.range;
+    $('review-range').textContent = `Review window · ${range.from}–${range.to} s`;
     $('details').textContent = `Version ${item.state_id.slice(7,19)} · ${range.from}–${range.to}s · ${p.width}×${p.height} · ${p.fps} fps · Review quality`;
     const timing = results.get(item.request_id);
     $('timing').textContent = `Generation ${item.generation_ms ?? '?'} ms` + (timing ?
@@ -96,7 +93,7 @@ function describe() {
 function load(item) {
   discard();
   const video = document.createElement('video');
-  video.className = 'pending'; video.controls = true; video.playsInline = true; video.preload = 'auto';
+  video.title = 'Video preview'; video.className = 'pending'; video.controls = true; video.playsInline = true; video.preload = 'auto';
   const candidate = {item, video, timer: setTimeout(() => fail(), 30000)};
   pending = candidate;
   function fail() {
@@ -167,7 +164,7 @@ async function poll() {
     if (state.mode && state.mode !== 'rendered') { location.reload(); return; }
     connected = true;
     selected.replaceChildren(new Option('Follow latest edit', ''));
-    for (const item of state.history) selected.add(new Option(`${item.state_id.slice(7,19)} · ${item.request_id.slice(0,6)}`, item.request_id));
+    for (const item of state.history) selected.add(new Option(`Preview · ${previewTime.format(item.requested_at * 1000)}`, item.request_id));
     if (selection && !state.history.some(item => item.request_id === selection)) {
       selected.add(new Option('Historical preview expired', selection));
       $('error').textContent = 'That preview is no longer retained in this session.';

@@ -42,6 +42,7 @@ def test_native_viewer_fits_and_centers_canvas_on_resize(tmp_path, canvas):
 import assert from 'node:assert/strict';
 const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 try{
+ await b.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
  for(const [width,height] of [[1280,900],[390,844],[1440,1000]]){
   await b.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   if(!await b.evaluate('Boolean(window.movieStarPreview)'))await b.send('Page.navigate',{url:URL});
@@ -54,6 +55,13 @@ try{
   assert.ok(Math.abs(box.stage.x+box.stage.width/2-width/2)<=2,'Preview is centered');
   assert.ok(Math.abs(box.frame.width/box.frame.height-CANVAS[0]/CANVAS[1])<.001,'Authored picture proportions survive resize');
   assert.ok(box.frame.height<=box.stage.height+1,'Full frame is visible');
+  const presentation=await b.evaluate(`(()=>{const stage=document.getElementById('stage').getBoundingClientRect(),controls=document.getElementById('native-controls').getBoundingClientRect();return{scheme:getComputedStyle(document.documentElement).colorScheme,background:getComputedStyle(document.documentElement).backgroundColor,controlsTop:controls.top,controlsBottom:controls.bottom,stageBottom:stage.bottom,overflow:document.documentElement.scrollWidth>innerWidth,diagnosticsOpen:document.querySelector('.diagnostics').open};})()`);
+  assert.equal(presentation.scheme,'dark','Preview starts dark even with a light system preference');
+  assert.notEqual(presentation.background,'rgb(255, 255, 255)');
+  assert.ok(presentation.controlsTop>=presentation.stageBottom,'Transport sits below the picture');
+  assert.ok(presentation.controlsBottom<=height,'Transport remains in the viewport');
+  assert.equal(presentation.overflow,false,'Mobile controls do not cause horizontal scrolling');
+  assert.equal(presentation.diagnosticsOpen,false,'Technical detail is secondary by default');
  }
 }finally{await b.close();}
 '''

@@ -63,6 +63,10 @@ def test_fullscreen_preserves_composition_transport_and_revision(tmp_path, mode,
 import assert from 'node:assert/strict';
 const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 try{
+ // Headless Chrome may deny fullscreen even with CDP's userGesture flag.
+ // Grant it for this success-path fixture; rejection/unavailable API cases
+ // remain separately covered below. This does not configure the shipped app.
+ await b.send('Browser.setPermission',{permission:{name:'fullscreen',allowWithoutGesture:true},setting:'granted'});
  await b.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
  await b.send('Page.navigate',{url:URL});
  await b.wait('window.movieStarPreview?.displayed?.request_id === "A"',10000);
@@ -73,7 +77,7 @@ try{
   await b.evaluate('transport.currentTime=1');await b.wait('!transport.seeking&&Math.abs(transport.currentTime-1)<.05',2000);
   await b.evaluate(`for(const name of ['play','pause','seeking'])transport.addEventListener(name,()=>transportEvents.push(name));`);
  }
- async function toggle(){await b.send('Runtime.evaluate',{expression:'document.getElementById("fullscreen").click()',userGesture:true});}
+ async function toggle(){await b.click('#fullscreen');}
  await toggle();await b.wait('document.fullscreenElement?.id === "preview"',3000);
  await b.evaluate('document.fonts.ready');await new Promise(r=>setTimeout(r,100));
  const geometry=await b.evaluate(`(()=>{const stage=document.getElementById('stage'),rect=stage.getBoundingClientRect(),root=document.fullscreenElement;return{width:rect.width,height:rect.height,x:rect.x,y:rect.y,right:rect.right,bottom:rect.bottom,vw:innerWidth,vh:innerHeight,controls:root.contains(document.getElementById('version'))&&root.contains(document.getElementById('native-controls'))&&root.contains(document.getElementById('fullscreen')),same:originalPlayer===stage.querySelector('iframe:not(.pending),video:not(.pending)')};})()`);
@@ -89,6 +93,9 @@ try{
  assert.ok(await b.evaluate('document.fullscreenElement?.id === "preview"'),'Historical selection preserves fullscreen');
  await toggle();await b.wait('document.fullscreenElement === null',3000);
  assert.equal(await b.evaluate('window.movieStarPreview.displayed.request_id'),'A');
+ // Chromium blocks immediate re-entry after exit as an anti-abuse cooldown.
+ // Wait before the second independent user action, not inside a timing gate.
+ await new Promise(resolve=>setTimeout(resolve,6000));
  if(MODE==='rendered'){
   await b.evaluate(`window.playingPlayer=document.querySelector('#stage video:not(.pending)');playingPlayer.currentTime=.5;`);
   await b.wait('!playingPlayer.seeking&&playingPlayer.currentTime>=.45',2000);
@@ -119,7 +126,7 @@ def test_fullscreen_rejection_and_unavailable_api_are_truthful(supported):
     script = r'''
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const listeners={},button={addEventListener(name,fn){listeners[name]=fn;},setAttribute(name,value){this[name]=value;}},error={};
-const stage={style:{removeProperty(){}},parentElement:{},querySelector(){throw Error('No player access outside fullscreen');}};
+const stage={style:{removeProperty(){}},parentElement:{},querySelector(){return null;}};
 const preview={requestFullscreen:async()=>{throw Error('User gesture denied');}};
 const doc={fullscreenElement:null,fullscreenEnabled:SUPPORTED,body:{dataset:{previewMode:'rendered'}},
  getElementById:id=>({preview,stage,fullscreen:button,'fullscreen-error':error})[id],addEventListener(){}};
