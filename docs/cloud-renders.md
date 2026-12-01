@@ -1,5 +1,8 @@
 # Preview and deliver an exact saved Cloud edit
 
+To retain an existing verified output as reusable footage, see
+[Save a render as a private asset](save-render-as-asset.md).
+
 Local `export` and `export --preview` stay local. Remote renders explicitly use
 one immutable saved version with the same engine and x264 encoder.
 Saving or undoing instructions does not automatically render. A save verifies
