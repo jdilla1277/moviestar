@@ -109,10 +109,13 @@ MCP exposes `moviestar_storyboard_render_artifact` and
 JPEG block and the same canonical job. Transport, agent image perception and
 human viewing are separate checks.
 
-The bounded profile accepts one verified MP4 up to 64 MiB and a whole-file
-sampling duration of 100–30000 ms. Tiles are 384px wide with at least 48px height
+Rendered-output inspection accepts one verified MP4 without a separate input-size
+or whole-file duration cutoff. Cloud processing is allocated from the account’s
+remaining allowance and actual use is settled once; unused reservations are released.
+There is no separate four-job queue limit. Automatic sampling remains the local
+engine’s representative contact sheet, rather than every frame of a long video. Tiles are 384px wide with at least 48px height
 for labels. Output is at most 2 MiB, 16 megapixels and 16384px on either edge;
-processing is bounded at 180 seconds. These are limits, not success guarantees.
+these are inline JPEG format/transport bounds, not video eligibility limits.
 Exact media/labels and installed worker support must be qualified before
 activation. Unsupported or oversized results fail rather than silently dropping
 cells. Current project/input permissions and original withdrawal authority are

@@ -7,17 +7,17 @@ import pytest
 def test_saved_plan_matches_local_auto_sampling():
     from moviestar.rendered_storyboard import plan_storyboard
     from moviestar.cli import _storyboard_plan
-    for duration in [100,501,3000,5177,30000]:
+    for duration in [1,13,99,100,501,3000,5177,30000,58000,3600000,86400001,3000000000,3000000001]:
         plan=plan_storyboard(duration)
         local=_storyboard_plan(duration/1000,'result duration',None,None,None,None)
         assert plan['requested_times_ms']==[round(t*1000)for t in local['frame_times']]
         assert (plan['columns'],plan['rows'])==(local['columns'],local['rows'])
 
-@pytest.mark.parametrize('vfr,offset,sar,limited,rate,duration',[(False,0,'1/1',False,'30',3000),(True,0,'1/1',False,'30',2300),(True,5,'2/1',False,'30',2300),(False,0,'1/1',True,'30',3000),(False,0,'1/1',False,'30000/1001',3000),(False,0,'1/1',False,'30',1700)])
+@pytest.mark.parametrize('vfr,offset,sar,limited,rate,duration',[(False,0,'1/1',False,'30',3000),(True,0,'1/1',False,'30',2300),(True,5,'2/1',False,'30',2300),(False,0,'1/1',True,'30',3000),(False,0,'1/1',False,'30000/1001',3000),(False,0,'1/1',False,'30',1700),(False,0,'1/1',False,'2',58000)])
 def test_real_sheet_preserves_observed_pts_and_image_identity(tmp_path,vfr,offset,sar,limited,rate,duration):
     from moviestar.rendered_storyboard import plan_storyboard,render_storyboard
     import json
-    video=tmp_path/'input.mp4';source=f'nullsrc=s=64x64:r={rate}:d=3,geq=lum=16+N:cb=128:cr=128'
+    video=tmp_path/'input.mp4';source=f'nullsrc=s=64x64:r={rate}:d={max(3,duration/1000)},geq=lum=16+N:cb=128:cr=128'
     if vfr:source+=",select='eq(n,0)+eq(n,3)+eq(n,12)+eq(n,42)+eq(n,57)+eq(n,69)'"
     source+=f',setsar={sar}'
     if offset:source+=f',setpts=PTS+{offset}/TB'
@@ -59,3 +59,10 @@ def test_never_publishes_a_sheet_without_legible_required_labels(tmp_path,monkey
     with pytest.raises(ValueError,match='resource_limit'if fault=='unreadable_label_space'else'labels_unavailable'):
         render_storyboard(str(video),str(output),plan_storyboard(1000))
     assert not output.exists()
+
+
+def test_auto_sampling_uses_deterministic_milliseconds_outside_interval_ladder():
+    from moviestar.rendered_storyboard import plan_storyboard
+    assert plan_storyboard(13)['interval_ms']==7
+    assert plan_storyboard(3000000001)['interval_ms']==200000001
+    assert plan_storyboard(3000000001)['frame_count']==15

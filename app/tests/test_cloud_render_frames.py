@@ -38,7 +38,7 @@ def test_submit_uses_exact_artifact_and_milliseconds(remote):
  assert json.loads(result.output)['job']==job()
  assert remote==[(f'https://service.invalid/api/v1/account/cloud/projects/{P}/artifacts/{A}/screenshots',{'payload':{'at_ms':10017},'key':'retained'})]
 
-@pytest.mark.parametrize('at',['-1','86400001','10000.5','nan'])
+@pytest.mark.parametrize('at',['-1','9007199254740992','10000.5','nan'])
 def test_bad_times_fail_before_connecting(monkeypatch,at):
  monkeypatch.setattr(cloud,'_connection',lambda _:pytest.fail('must not connect'))
  r=CliRunner().invoke(cli,['cloud','artifacts','screenshot',P,A,'--at-ms',at])
@@ -112,3 +112,11 @@ def test_failed_result_is_terminal_and_keeps_failure(remote,monkeypatch,tmp_path
  assert r.exit_code!=0
  d=json.loads(r.output);assert d['error']['code']=='frame_extraction_failed'
  assert 'Poll' not in d['error']['message']
+
+
+def test_long_result_clock_is_not_rejected_by_remote_client(remote,monkeypatch):
+ value=job();value['request']['at_ms']=3000000000;value['result']['requested_at_ms']=3000000000;value['result']['at_ms']=2999999999
+ monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(200,{'job':value,'idempotency_key':'long-clock','replayed':False}))
+ r=CliRunner().invoke(cli,['cloud','artifacts','screenshot',P,A,'--at-ms','3000000000','--idempotency-key','long-clock'])
+ assert r.exit_code==0,r.output
+ assert json.loads(r.output)['job']['result']['at_ms']==2999999999
