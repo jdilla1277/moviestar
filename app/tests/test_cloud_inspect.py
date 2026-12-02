@@ -27,7 +27,7 @@ def test_request_recovers_same_key_and_normalizes_timecodes(monkeypatch,tmp_path
 def test_invalid_inspection_options_do_not_authenticate(monkeypatch):
  def connection(_):raise AssertionError('validate before connecting')
  monkeypatch.setattr(cloud,'_connection',connection)
- for args in [['--from','0','--to','121'],['--from','1','--to','1'],['--from','0','--to','10','--interval','0.001'],['--from','nan','--to','10']]:
+ for args in [['--from','0','--to','9007199254741'],['--from','1','--to','1'],['--from','0','--to','10','--interval','0'],['--from','nan','--to','10']]:
   result=CliRunner().invoke(cli,['cloud','inspect',A,*args])
   assert result.exit_code==1,result.output
   assert json.loads(result.output)['status']=='invalid_request'

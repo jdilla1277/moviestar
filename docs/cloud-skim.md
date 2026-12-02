@@ -78,8 +78,9 @@ the service neither invents a transcript relationship nor starts transcription.
 `Idempotency-Key` and retain it. `GET /api/v1/assets/{asset_id}/skims/{job_id}`
 reopens metadata; append `/images/{index}` to fetch each private JPEG using the
 same account credential. Ranges use integer milliseconds and must satisfy
-`0 <= from_ms < to_ms <= duration`. The bounded first version supports video up
-to 1 GiB and 24 hours, at most 16 images and 2 MiB total image output. Access is
+`0 <= from_ms < to_ms <= duration`. Qualified account-budget workers have no separate 1 GiB input or first-day
+timestamp ceiling. The native delivery envelope retains at most 16 images
+and 2 MiB total image output. Access is
 rechecked on every read and worker transition. Images do not use public URLs.
 
 Authenticated MCP clients use `moviestar_skim_asset` with the same options and a

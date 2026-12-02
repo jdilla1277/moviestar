@@ -24,7 +24,7 @@ def test_matches_local_activity_on_identical_file(video, loaded_project):
     assert 'commands' not in result and 'source' not in result
     assert result['file_size_bytes'] > 0
 
-@pytest.mark.parametrize('options', [{'interval_seconds':0},{'threshold':float('nan')},{'merge_gap_seconds':-1},{'from_seconds':2,'to_seconds':1},{'extra':True},{'interval_seconds':True},{'to_seconds':86401}])
+@pytest.mark.parametrize('options', [{'interval_seconds':0},{'threshold':float('nan')},{'merge_gap_seconds':-1},{'from_seconds':2,'to_seconds':1},{'extra':True},{'interval_seconds':True},{'to_seconds':9007199254741}])
 def test_invalid_options_before_probing(options, monkeypatch):
     monkeypatch.setattr('moviestar.activity_file.run_ffprobe', lambda _: pytest.fail('must not probe'))
     with pytest.raises(ActivityError, match='invalid_request'):
@@ -131,3 +131,15 @@ def test_audio_tail_holds_the_actual_final_video_frame(tmp_path, loaded_project,
         assert tail['summary']['sample_count']==3
         assert all(s['decoded_frame']['source_time']['seconds']==0.9 for s in tail['samples'])
         assert all(s['frame_state']=='held' for s in tail['samples'][1:])
+
+@pytest.mark.parametrize('split',[1,1.1])
+def test_overlapping_windows_preserve_the_boundary_comparison(video,split):
+    whole=analyze_file_activity(video,{'interval_seconds':0.25})
+    first=analyze_file_activity(video,{'from_seconds':0,'to_seconds':split,'interval_seconds':0.25})
+    second=analyze_file_activity(video,{'from_seconds':first['samples'][-1]['clock']['source']['seconds'],'to_seconds':2,'interval_seconds':0.25})
+    combined=first['samples']+second['samples'][1:]
+    assert len(combined)==len(whole['samples'])
+    for actual,expected in zip(combined,whole['samples']):
+        assert actual['clock']==expected['clock']
+        assert actual['visual_change']==expected['visual_change']
+        assert actual['classification']==expected['classification']

@@ -137,3 +137,12 @@ def test_storyboard_help_explains_polling_and_terminal_failures():
         assert 'Poll only queued/running' in text
         assert 'failed/cancelled' in text
         assert 'terminal' in text
+
+
+def test_remote_client_accepts_full_length_contact_sheet():
+ from moviestar.cloud_render_storyboards import valid_job,timecode
+ from moviestar.rendered_storyboard import plan_storyboard
+ value=job();p=plan_storyboard(58000);value['sampling']=p
+ value['result']['frames']=[{'index':i,'requested_at_ms':t,'at_ms':t,'timecode':timecode(t)}for i,t in enumerate(p['requested_times_ms'])]
+ value['result']['image']['width']=384*p['columns'];value['result']['image']['height']=384*p['rows']
+ assert valid_job(value,P,A)

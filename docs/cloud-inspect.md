@@ -25,10 +25,15 @@ overwritten. Retain the job ID if a transfer is interrupted or you reconnect.
 Reading a result does not start another execution.
 
 The defaults match local visual inspection: a 0.5-second interval and 640-pixel
-width. Use `--interval SECONDS` and `--width PIXELS` to change them. Cloud limits
-are 120 seconds per section, 240 frames, width 16–640 pixels, 256 KiB per JPEG,
-and 16 MiB of images per job. Input is limited to 1 GiB. Increase the interval,
-reduce the width, or choose a shorter section if the job exceeds a limit.
+width. Use `--interval SECONDS` and `--width PIXELS` to change them. Qualified
+account-budget workers accept longer ranges and collections under account
+processing/output allowance, without separate input-size, two-minute or
+240-frame job ceilings. Frame uploads remain bounded to eight JPEGs; metadata
+reads return up to 240 frames with `result.frame_page.next_index`. Follow it
+using `GET .../inspections/J?start_index=N` or `inspect-show --start-index N`.
+The CLI’s `--out-dir` follows all remaining metadata pages automatically. MCP
+continues to return eight native images per `start_index` page. Width remains
+16–640 pixels and each JPEG at most 256 KiB, preserving the existing image envelope.
 
 Sampling uses a half-open range: a 5–15 second section at a 0.5-second interval
 has nominal samples at 5.0, 5.5, …, 14.5 seconds. New results use the same held-frame sampler as local inspection: `at_ms` and

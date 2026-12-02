@@ -22,8 +22,8 @@ def valid_job(j, project, artifact, job=None):
                 or j['state'] not in ('queued','running','succeeded','failed','cancelled')):
             return False
         p=j['sampling'];keys=('from_ms','to_ms','interval_ms','columns','rows','frame_count')
-        if (not all(type(p[k]) is int for k in keys) or p['from_ms'] != 0 or not 100<=p['to_ms']<=30000
-                or not 1<=p['interval_ms']<p['to_ms'] or p['interval_auto'] is not True
+        if (not all(type(p[k]) is int for k in keys) or p['from_ms'] != 0 or not 1<=p['to_ms']<=9007199254740991
+                or not 1<=p['interval_ms']<=p['to_ms'] or p['interval_auto'] is not True
                 or not 1<=p['columns']<=12 or not 1<=p['frame_count']<=60
                 or p['frame_count'] != (p['to_ms']+p['interval_ms']-1)//p['interval_ms']
                 or p['rows'] != (p['frame_count']+p['columns']-1)//p['columns']

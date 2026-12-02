@@ -49,7 +49,10 @@ def test_reopen_downloads_private_mp4_without_overwriting(monkeypatch,tmp_path):
   headers['Content-Type']='video/mp4'
   def __enter__(self):return self
   def __exit__(self,*args):pass
-  def read(self,limit):return bytes.fromhex('000000186674797069736f6d0000000069736f6d6d703431')
+  def read(self,limit):
+   if getattr(self,'done',False):return b''
+   self.done=True
+   return bytes.fromhex('000000186674797069736f6d0000000069736f6d6d703431')
  class Opener:
   def open(self,request,**kwargs):
    assert request.get_header('X-moviestar-client')=='moviestar-cli-v1'
@@ -68,9 +71,9 @@ def test_reopen_downloads_private_mp4_without_overwriting(monkeypatch,tmp_path):
  assert out.read_bytes()==b'keep'
 
 
-def test_reversed_and_over_budget_ranges_never_connect(monkeypatch):
+def test_reversed_and_unrepresentable_ranges_never_connect(monkeypatch):
  monkeypatch.setattr(cloud,'_connection',lambda _:(_ for _ in ()).throw(AssertionError('must not connect')))
- for start,end in [('1','1'),('2','1'),('0','30.001')]:
+ for start,end in [('1','1'),('2','1'),('0','9007199254741')]:
   result=CliRunner().invoke(cli,['cloud','watch',A,'--from',start,'--to',end])
   assert result.exit_code==1,result.output
   assert json.loads(result.output)['status']=='invalid_request'

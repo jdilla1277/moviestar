@@ -47,7 +47,7 @@ def valid_job(j, project, artifact, job=None, at=None):
                 or job is not None and j['id'] != job
                 or j['clock'] != 'rendered_result' or not re.fullmatch('[a-f0-9]{64}', j['artifact_sha256'])
                 or j['state'] not in ('queued', 'running', 'succeeded', 'failed', 'cancelled')
-                or type(j['request']['at_ms']) is not int or not 0 <= j['request']['at_ms'] <= 86400000
+                or type(j['request']['at_ms']) is not int or not 0 <= j['request']['at_ms'] <= 9007199254740991
                 or at is not None and j['request']['at_ms'] != at):
             return False
         if j['state'] != 'succeeded':
@@ -107,7 +107,7 @@ def register_frame_commands(artifacts):
         Poll/reopen using screenshot-show. Actual and requested frame times differ.
         """
         project_id, artifact_id = ids(project_id, artifact_id)
-        if not re.fullmatch('[0-9]+', at_ms) or not 0 <= int(at_ms) <= 86400000:
+        if not re.fullmatch('[0-9]+', at_ms) or not 0 <= int(at_ms) <= 9007199254740991:
             fail('invalid_request', 'Use integer result-time milliseconds, for example --at-ms 10000.')
         at_ms = int(at_ms)
         if idempotency_key is not None and not service._KEY.fullmatch(idempotency_key):

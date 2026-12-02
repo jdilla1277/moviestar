@@ -14,7 +14,7 @@ from . import ffmpeg
 
 def plan_storyboard(duration_ms):
     from .cli import _storyboard_plan
-    if type(duration_ms) is not int or not 100 <= duration_ms <= 30000:
+    if type(duration_ms) is not int or not 1 <= duration_ms <= 9007199254740991:
         raise ValueError('unsupported_media')
     p = _storyboard_plan(duration_ms / 1000, 'rendered duration', None, None, None, None)
     return {'from_ms': 0, 'to_ms': duration_ms, 'interval_ms': round(p['interval'] * 1000),

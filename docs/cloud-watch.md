@@ -33,12 +33,12 @@ connect`. The first command returns a durable `job.id` immediately. Poll with
 file is never overwritten. Disconnecting and reconnecting does not lose the job.
 Reopening with the same IDs does not run another extraction.
 An existing destination returns `output_exists`; choose another filename.
-Downloads must match the saved artifact's byte count and any HTTP Content-Length
+Downloads must match the saved artifact's byte count, SHA-256 when present, and any HTTP Content-Length
 before the CLI creates the file. A truncated or inconsistent response returns
 `media_unavailable` without saving it; retry the same asset and job IDs.
 
 Seconds and timecodes accept millisecond precision. Both endpoints are required;
-use an increasing range of at most 30 seconds within the asset. Cloud uses the
+use an increasing range within the asset. Cloud uses the
 local precise review extraction engine: H.264 video inside an orientation-aware
 720p box with available audio encoded to AAC. For a local comparison on the
 raw file clock, use `watch --source SOURCE_ID --review`; omitting `--source`
@@ -48,9 +48,12 @@ and AAC padding can affect measured duration; the result reports requested and
 effective ranges, actual media duration, and first video/audio offsets relative
 to the excerpt. These are timing measurements, not semantic analysis.
 
-Inputs are limited to 1 GiB, decoded frames to 16,777,216 pixels, extraction to
-90 seconds, and output to 2 MiB. A source can therefore pass admission but fail
-execution if its output exceeds the resource budget. Silent video stays silent;
+Qualified account-budget workers use the account’s remaining processing, output
+and storage allowance. They impose no separate 1 GiB input, 30-second selection
+or 2 MiB video ceiling. Older workers keep their existing limits until replaced;
+requests requiring the new profile fail as unavailable instead of entering an
+incapable worker. Large clips use private multipart storage and streamed CLI
+downloads verified against the retained byte count and SHA-256. Silent video stays silent;
 audio-only assets are unsupported. Worker capability and service enablement
 are required; unavailable workers produce a structured availability error.
 

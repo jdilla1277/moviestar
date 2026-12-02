@@ -1,6 +1,13 @@
 """Durable private Cloud watch excerpts; local watch stays account-free."""
+from .cloud_inspection_errors import account_error
+from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
+
 import json
 import math
+import re
+from urllib.parse import urlsplit
+from moviestar.cloud_media_transfer import save_mp4
+from moviestar.cloud_renders import _storage_target
 from pathlib import Path
 from urllib.request import Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -19,7 +26,7 @@ def _job(body, asset, job_id=None, from_ms=None, to_ms=None):
             or not service._UUID.fullmatch(job['id']) or job.get('asset_id') != asset
             or job.get('state') not in ('queued', 'running', 'succeeded', 'failed', 'cancelled')
             or type(job.get('from_ms')) is not int or type(job.get('to_ms')) is not int
-            or not 0 <= job['from_ms'] < job['to_ms'] <= 86400000 or job['to_ms']-job['from_ms']>30000
+            or not 0 <= job['from_ms'] < job['to_ms'] <= MAX_SOURCE_MS
             or ('clock' in job and job['clock'] != 'source')
             or (job_id is not None and job['id'] != job_id)
             or (from_ms is not None and (job['from_ms'], job['to_ms']) != (from_ms, to_ms))):
@@ -32,6 +39,7 @@ def _job(body, asset, job_id=None, from_ms=None, to_ms=None):
 
 def _check(status, body, **fields):
     if status not in (200, 202):
+        account_error('cloud watch',body,**fields)
         error = body.get('error', {})
         code = error.get('code', 'watch_unavailable') if isinstance(error, dict) else 'watch_unavailable'
         allowed = {'credential_invalid', 'not_found', 'invalid_request', 'idempotency_conflict', 'queue_busy', 'asset_not_ready', 'timestamp_out_of_range', 'unsupported_asset', 'watch_limit', 'watch_unavailable', 'artifact_unavailable', 'account_consent_required', 'account_setup_required'}
@@ -43,7 +51,7 @@ def register_watch_commands(cloud):
     @cloud.command('watch')
     @click.argument('asset_id')
     @click.option('--from', 'from_tc', required=True, help='Source time: seconds, M:SS, or HH:MM:SS.mmm.')
-    @click.option('--to', 'to_tc', required=True, help='Exclusive end; at most 30 seconds after --from.')
+    @click.option('--to', 'to_tc', required=True, help='Exclusive end on the selected source clock.')
     @click.option('--idempotency-key', help='Retain this key on retries; generated and saved if omitted.')
     def watch(asset_id, from_tc, to_tc, idempotency_key):
         """Request a bounded excerpt of a ready Cloud video, including available audio; returns a durable job ID.
@@ -58,13 +66,13 @@ def register_watch_commands(cloud):
         command = 'cloud watch'
         try:
             times = [parse_timecode(t) for t in (from_tc, to_tc)]
-            if not all(math.isfinite(t) and 0 <= t <= 86400 for t in times):
-                raise ValueError('Use finite timestamps between 0 and 86400 seconds.')
+            if not all(math.isfinite(t) and 0 <= t <= MAX_SOURCE_SECONDS for t in times):
+                raise ValueError('Use finite timestamps at nonnegative, representable source times.')
             from_ms, to_ms = [round(t*1000) for t in times]
             if any(abs(t*1000-ms)>0.000001 for t, ms in zip(times, (from_ms, to_ms))):
                 raise ValueError('Use millisecond precision.')
-            if not 0 < to_ms-from_ms <= 30000:
-                raise ValueError('Use an increasing range of at most 30 seconds.')
+            if not 0 < to_ms-from_ms:
+                raise ValueError('Use an increasing source range.')
         except ValueError as error:
             service._fail(command, 'invalid_request', str(error))
         if not service._UUID.fullmatch(asset_id) or (idempotency_key is not None and not service._KEY.fullmatch(idempotency_key)):
@@ -109,25 +117,30 @@ def register_watch_commands(cloud):
                 service._fail(command, 'artifact_unavailable', 'The saved result remains, but its private media is unavailable. Reopening never extracts again; use a new request key only to request new work.', job=job)
             metadata = job.get('result')
             expected_bytes = metadata.get('file_size_bytes') if isinstance(metadata, dict) else None
-            if type(expected_bytes) is not int or not 12 <= expected_bytes <= 2097152:
+            if type(expected_bytes) is not int or not 12 <= expected_bytes <= MAX_SOURCE_MS:
                 service._fail(command, 'invalid_response', 'The saved result has no valid media length. Reopen these same IDs; no new extraction is scheduled.', job=job)
             req = Request(url+'/media', headers={'Authorization': 'Bearer '+credential, 'x-moviestar-client': _CLIENT_MARKER, 'Accept': 'video/mp4'})
             try:
-                with build_opener(_NoRedirectHandler()).open(req, timeout=30) as response:
-                    if response.status != 200 or response.headers.get_content_type() != 'video/mp4':
-                        raise ValueError('Invalid MP4 response')
-                    declared_bytes = response.headers.get('Content-Length')
-                    if declared_bytes is not None and (not declared_bytes.isascii() or not declared_bytes.isdecimal() or int(declared_bytes) != expected_bytes):
-                        raise ValueError('Invalid MP4 response length')
-                    media = response.read(2097153)
-                # A bounded HTTPResponse.read can end early without raising
-                # IncompleteRead. Check the retained artifact's size before
-                # creating a destination, including when HTTP omits its length.
-                if len(media) != expected_bytes or media[4:8]!=b'ftyp':
-                    raise ValueError('Invalid MP4')
-                with out.open('xb') as output:
-                    output.write(media)
-                result['out'] = str(out.resolve())
+                digest=metadata.get('sha256')
+                if digest is not None and (not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest)):
+                    raise ValueError('Invalid retained media hash')
+                opener=build_opener(_NoRedirectHandler())
+                try:
+                    response=opener.open(req,timeout=30)
+                except HTTPError as redirect:
+                    location=redirect.headers.get('Location')
+                    allowed=(redirect.code==303 and digest is not None and location
+                             and _storage_target(urlsplit(location),urlsplit(endpoint))
+                             and redirect.headers.get('X-Moviestar-Media-Bytes')==str(expected_bytes)
+                             and redirect.headers.get('X-Moviestar-Media-Sha256')==digest)
+                    redirect.close()
+                    if not allowed:raise ValueError('Invalid private media handoff') from None
+                    # Only the first-party request receives the account credential.
+                    # Storage gets its short-lived URL and no forwarded headers.
+                    response=opener.open(Request(location),timeout=60)
+                with response:
+                    result['out']=save_mp4(response,out,expected_bytes,digest)
+                result['file_saved']=True
             except HTTPError as error:
                 service._fail(command, 'artifact_unavailable' if error.code == 410 else 'media_unavailable', 'Reopen these same IDs with current credentials; no new extraction is scheduled. Expired retained media needs an explicit new request key.')
             except FileExistsError:

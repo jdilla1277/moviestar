@@ -7781,8 +7781,10 @@ def _auto_storyboard_interval(range_duration: float) -> float:
             best = (score, nice)
     if best is not None:
         return best[1]
-    # Range shorter than the finest ladder step: bisect it.
-    return round(max(range_duration / 2, 0.001), 3)
+    # Outside the nice ladder: retain representative coverage for long media,
+    # or bisect a sub-100ms range. Integer milliseconds avoid half-ms drift.
+    target = STORYBOARD_TARGET_FRAMES if range_duration > _STORYBOARD_NICE_INTERVALS[-1] else 2
+    return max(1, math.ceil(range_duration * 1000 / target)) / 1000
 
 
 def _storyboard_columns_fit(frame_count: int) -> int:

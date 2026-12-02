@@ -209,9 +209,12 @@ MCP tools are `moviestar_screenshot_render_artifact` and
 JPEG image block as well as canonical job metadata. Delivery of a block is not
 proof that a client displayed or perceived it.
 
-The bounded profile accepts verified personal render MP4s up to 64 MiB, returns
-one aspect-preserving JPEG up to 640 pixels wide (no upscale) and 1 MiB, and
-bounds processing at 180 seconds. Pending image storage holds and actual saved
+Rendered-output inspection accepts verified personal render MP4s without a separate
+input-size or duration cutoff. It allocates the account’s remaining Cloud processing
+allowance, then settles actual usage and releases unused reservations. There is no
+separate four-job queue limit. The inline image format remains one aspect-preserving
+JPEG up to 640 pixels wide (no upscale) and 1 MiB; these image transport bounds do
+not limit the video’s size or duration. Result timestamps use safe integer milliseconds. Pending image storage holds and actual saved
 image bytes count toward capacity. Existing Cloud allowance and screenshot
 Activity track this work, including its exact rendered-output links. The compatible
 Activity kind is `asset_screenshot`; `resource_name` labels the rendered frame and

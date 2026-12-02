@@ -23,12 +23,12 @@ never starts new computation.
 
 Ranges are half-open: `--from` is included and `--to` is excluded. Times accept
 seconds, `M:SS`, or `HH:MM:SS.mmm`, with millisecond precision. The Cloud range
-must be at least 100 milliseconds, within a video of at most 24 hours. Omit
+must be at least 100 milliseconds, within the source duration. Omit
 `--to` for the video end. Automatic sampling uses the local storyboard interval
 ladder targeting roughly 15 frames; explicit intervals must be at least 10
 milliseconds and smaller than the range. At most 60 frames and 1–12 columns are
 accepted. Tiles are 384 pixels wide. Output is bounded to 2 MiB, 16 megapixels,
-and 16,384 pixels on either dimension; input is bounded to 1 GiB. Exceeding
+and 16,384 pixels on either dimension. Qualified account-budget workers have no separate 1 GiB input or first-day timestamp ceiling. Exceeding
 resource bounds fails the job rather than silently returning an incomplete sheet.
 Timecode labels are required; missing font/drawtext support fails explicitly.
 
@@ -109,10 +109,13 @@ MCP exposes `moviestar_storyboard_render_artifact` and
 JPEG block and the same canonical job. Transport, agent image perception and
 human viewing are separate checks.
 
-The bounded profile accepts one verified MP4 up to 64 MiB and a whole-file
-sampling duration of 100–30000 ms. Tiles are 384px wide with at least 48px height
+Rendered-output inspection accepts one verified MP4 without a separate input-size
+or whole-file duration cutoff. Cloud processing is allocated from the account’s
+remaining allowance and actual use is settled once; unused reservations are released.
+There is no separate four-job queue limit. Automatic sampling remains the local
+engine’s representative contact sheet, rather than every frame of a long video. Tiles are 384px wide with at least 48px height
 for labels. Output is at most 2 MiB, 16 megapixels and 16384px on either edge;
-processing is bounded at 180 seconds. These are limits, not success guarantees.
+these are inline JPEG format/transport bounds, not video eligibility limits.
 Exact media/labels and installed worker support must be qualified before
 activation. Unsupported or oversized results fail rather than silently dropping
 cells. Current project/input permissions and original withdrawal authority are

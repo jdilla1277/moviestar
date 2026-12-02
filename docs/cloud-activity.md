@@ -30,11 +30,16 @@ credential, reopen with the original job ID or explicitly reuse the original key
 | --- | --- | --- |
 | `--from` | 0 | Asset time in seconds, M:SS or HH:MM:SS.mmm |
 | `--to` | File duration | Increasing endpoint within that file |
-| `--interval` | 0.25 seconds | Finite positive sampling interval, at most 86400 |
+| `--interval` | 0.25 seconds | Finite positive sampling interval, within the representable source clock |
 | `--threshold` | 0.005 | Normalized mean luma difference, 0 through 1 |
-| `--merge-gap` | 0.5 seconds | Finite gap from 0 through 86400 seconds |
+| `--merge-gap` | 0.5 seconds | Finite nonnegative gap |
 
-A request must produce 2–5000 samples. The result contains `settings`,
+A request must produce 2–5000 samples. For a longer selection, use consecutive
+windows with one overlapping sample: the next `--from` is the previous result’s
+last sample’s `clock.source.seconds` (equal to `--to` minus `--interval` for a
+full, grid-aligned batch). Retain one key per window; discard the repeated baseline
+when combining comparisons. This preserves the change at the boundary;
+per-window range merging stays local to that window. The result contains `settings`,
 `analysis_dimensions`, timestamped `samples`, `active_ranges`, `idle_ranges`,
 `no_new_frame_ranges`, and a `summary`. Scores include mean absolute luma
 difference and the changed-pixel ratio. Frame states distinguish held VFR
@@ -56,10 +61,10 @@ bridging. Local `activity` can map edits across source clocks; Cloud analyzes
 only the actual file. Hosted results omit local paths and diagnostic commands.
 Local `--dry-run` and source selection remain local project controls.
 
-Cloud adds bounded processing: at most 1 GiB input, 24-hour endpoints, a
-3,500,000-byte compact result, source dimensions at most 16384 on either axis,
-scaled height at most 640, and a 128,000,000-byte decoded-frame budget. A worker
-may impose smaller byte/time limits. Reduce the range or increase the interval
+Qualified account-budget workers use account processing/output allowance with
+no separate 1 GiB input or first-day timestamp ceiling. A practical batch retains
+2–5000 samples and a 3,500,000-byte compact result, source dimensions at most 16384 on either axis,
+scaled height at most 640, and a 128,000,000-byte decoded-frame budget. Older workers retain their original profile until replaced. Reduce the range or increase the interval
 if `sample_limit` or `resource_limit` is returned. Media without usable video
 fails with `no_video`; invalid actual media ranges fail with `invalid_range`.
 A short clip can work with a smaller interval if it yields at least two samples.
