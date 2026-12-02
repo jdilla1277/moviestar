@@ -97,7 +97,7 @@ slots and 25 GB total storage. Sharing does not change storage usage.
 Each finished MP4 can use any remaining portion of account storage. The service
 checks stored originals and pending reservations before issuing transfer grants.
 A 700 MB file fits a Free account with enough remaining storage. Large files use
-multipart transfers when required by the storage provider.
+multipart transfers from 100 MiB when supported by the service, with bounded part retries and recovery of provider-confirmed parts.
 
 Read current plan, stored usage, pending reservations, and capacity eligibility:
 

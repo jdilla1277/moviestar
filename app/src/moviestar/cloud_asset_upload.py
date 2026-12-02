@@ -15,7 +15,7 @@ import click
 from moviestar.account import _CLIENT_MARKER, _NoRedirectHandler
 from moviestar.cloud import _connection
 from moviestar.upload import _safe_signed_url
-from moviestar.upload_parts import multipart_parts, put_file_parts
+from moviestar.upload_parts import multipart_parts, put_file_parts, UPLOAD_RESPONSE_BYTES, decode_upload_json
 
 COMMAND = "cloud assets create"
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
@@ -71,11 +71,8 @@ def _request(url: str, credential: str, payload=None, key: str | None = None):
         except HTTPError as error:
             response = error
         with response:
-            status, raw = response.status, response.read(65_537)
-        if len(raw) > 65_536:
-            return status, {}
-        body = json.loads(raw)
-        return status, body if isinstance(body, dict) else {}
+            status, raw = response.status, response.read(UPLOAD_RESPONSE_BYTES+1)
+        return status, decode_upload_json(raw)
     except (URLError, HTTPException, OSError, ValueError):
         return 0, {}
 

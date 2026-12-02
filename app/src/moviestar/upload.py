@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener
 
 import click
 from moviestar.account_plan import capacity_failure
+from moviestar.upload_parts import UPLOAD_RESPONSE_BYTES, decode_upload_json
 
 from moviestar.account import (
     _CLIENT_MARKER,
@@ -87,19 +88,13 @@ def _json_request(url: str, credential: str, payload: dict | None = None, *, met
     try:
         try:
             with opener.open(request, timeout=330) as response:
-                status, body = response.status, response.read(65_537)
+                status, body = response.status, response.read(UPLOAD_RESPONSE_BYTES+1)
         except HTTPError as error:
             with error:
-                status, body = error.code, error.read(65_537)
+                status, body = error.code, error.read(UPLOAD_RESPONSE_BYTES+1)
     except (URLError, HTTPException, TimeoutError, OSError):
         return 0, {}
-    if len(body) > 65_536:
-        return status, {}
-    try:
-        result = json.loads(body)
-    except (UnicodeDecodeError, ValueError):
-        return status, {}
-    return status, result if isinstance(result, dict) else {}
+    return status, decode_upload_json(body)
 
 
 def _put_file(url: str, headers: dict[str, str], file: Path) -> int:

@@ -103,6 +103,18 @@ class Source:
                 raise FileChanged()
         return block
 
+    def tell(self):
+        position = self.size-self.remaining
+        self._retry_checkpoint = (position,self.remaining,self.sent_hash.copy())
+        return position
+
+    def seek(self, position):
+        saved, remaining, digest = self._retry_checkpoint
+        if position != saved:
+            raise FileChanged()
+        self.stream.seek(position)
+        self.remaining, self.sent_hash = remaining, digest.copy()
+
     def fingerprint(self):
         return {"filename": self.path.name, "size_bytes": self.size, "sha256": self.sha256}
 
