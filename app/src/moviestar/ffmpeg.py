@@ -3134,20 +3134,6 @@ def _filtergraph_escape(value: str) -> str:
 # override. libass lays out identical text identically across events,
 # so only the word color changes frame to frame.
 
-_ASS_COLOR_NAMES = {
-    "white": "ffffff",
-    "black": "000000",
-    "red": "ff0000",
-    "green": "008000",
-    "blue": "0000ff",
-    "yellow": "ffff00",
-    "cyan": "00ffff",
-    "magenta": "ff00ff",
-    "orange": "ffa500",
-    "gray": "808080",
-    "grey": "808080",
-}
-
 _ASS_ALIGNMENT = {
     "bottom-left": 1,
     "bottom-center": 2,
@@ -3176,8 +3162,9 @@ def _ass_ffmpeg_color(color: str) -> str:
     value, alpha = color.lower().rsplit("@", 1)
     if value.startswith("0x"):
         value = value[2:]
-    elif value in _ASS_COLOR_NAMES:
-        value = _ASS_COLOR_NAMES[value]
+    else:
+        from .color_names import NAMED_COLORS
+        value = NAMED_COLORS.get(value, value)
     if not re.fullmatch(r"[0-9a-f]{6}", value):
         raise ValueError(
             f"Color {color!r} is not supported for spoken-word "

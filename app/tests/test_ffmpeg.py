@@ -2890,9 +2890,13 @@ class TestHighlightAss:
     def test_ass_color_rejects_unknown_names(self):
         plan = self._plan()
         plan["highlight"]["color"] = "chartreuse"
+        content = build_highlight_ass([plan], self.CANVAS)
+        assert r"\1c&H00FF7F&\1a&H00&" in content  # named RGB #7fff00
+        plan["highlight"]["color"] = "not-a-color"
         with pytest.raises(ValueError) as exc:
             build_highlight_ass([plan], self.CANVAS)
-        assert "hex color" in str(exc.value)
+        assert "highlight.color" in str(exc.value)
+        assert "Unknown color" in str(exc.value)
 
     def test_zero_width_stroke_does_not_resolve_unreachable_color(self):
         plan = self._plan(stroke=None)

@@ -34,10 +34,9 @@ def test_stored_shadow_reset_is_understood_without_reauthoring(value):
 
 
 @pytest.mark.parametrize("value,warning", [
-    ("nonsense", "was not understood"),
     ("2px 3px 4px black", "blur radius is ignored"),
 ])
-def test_invalid_and_blurred_shadow_warnings_remain(value, warning):
+def test_blurred_shadow_warning_remains(value, warning):
     record = _record()
     record["style"]["resolved"]["text_shadow"] = value
     planned = plan_overlays([record], (1080, 1920), 0, 6)
@@ -108,3 +107,10 @@ def test_none_survives_imports_and_matches_actual_unshadowed_pixels(
     invoke("overlays", "set", str(replacement))
     assert reset == render("unshadowed-reference")
     assert reset != shadowed
+
+
+def test_invalid_stored_shadow_fails_with_style_path():
+    record = _record()
+    record["style"]["resolved"]["text_shadow"] = "nonsense"
+    with pytest.raises(ValueError, match=r"manual_0001\.style\.resolved\.text_shadow"):
+        plan_overlays([record], (1080, 1920), 0, 6)

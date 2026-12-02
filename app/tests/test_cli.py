@@ -14159,6 +14159,19 @@ class TestCaptions:
         )
         assert generated.exit_code == 0, generated.stdout
 
+        # Chartreuse is a valid named color in both rendering lanes.
+        valid = runner.invoke(cli, ["screenshot", "--at", "0.2", "--dry-run"])
+        assert valid.exit_code == 0, valid.stdout
+
+        # Older/manually edited files can still contain invalid colors. They
+        # must fail with a structured field path at render time, even though
+        # current authoring and full-spec imports reject them before saving.
+        path = tmp_path / "moviestar" / "spec.json"
+        stored = json.loads(path.read_text())
+        stored["overlays"][0]["highlight"]["color"] = "notacolor"
+        stored["overlays"][0]["style"]["resolved"]["highlight_color"] = "notacolor"
+        path.write_text(json.dumps(stored))
+        before = path.read_bytes()
         shot = runner.invoke(
             cli, ["screenshot", "--at", "0.2", "--dry-run"]
         )
@@ -14166,7 +14179,9 @@ class TestCaptions:
         assert shot.exit_code == 1
         data = json.loads(shot.stdout)
         assert data["command"] == "screenshot"
-        assert "chartreuse" in data["error"]
+        assert "notacolor" in data["error"]
+        assert "style.resolved.highlight_color" in data["error"]
+        assert path.read_bytes() == before
 
     def test_custom_project_font_feeds_highlight_fontsdir(
         self, runner, test_video, tmp_path, loaded_project
