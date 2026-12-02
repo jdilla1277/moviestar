@@ -78,7 +78,9 @@ jobs:
   test:
     # Keep the OS/distro FFmpeg policy explicit as ubuntu-latest migrates.
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    # Main plus spatial now exceeds the former 25-minute budget. Individual
+    # edit, playback and memory acceptance gates retain their own bounds.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

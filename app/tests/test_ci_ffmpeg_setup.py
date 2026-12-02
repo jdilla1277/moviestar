@@ -224,7 +224,7 @@ def test_ci_caches_only_downloads_and_saves_after_setup_before_package_tests():
     assert 'steps.ffmpeg-cache.outputs.image' in job
     assert job.index('actions/cache/save@v5') < job.index('- name: Install moviestar')
     assert 'suite: [fast, full]' in job
-    assert 'timeout-minutes: 25' in job
+    assert 'timeout-minutes: 40' in job
 
 
 @pytest.mark.parametrize('variant', [None, 'amd64v3'])
