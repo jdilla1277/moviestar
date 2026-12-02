@@ -175,8 +175,11 @@ def test_mixed_layer_failures_preserve_all_prior_outputs(project, tmp_path, monk
         render_spatial_frame(spec, frame, {'width': 160, 'height': 90}, output_path=out,
             layout_output_path=labels, reference_path=reference, project_root=tmp_path)
     assert all(path.read_bytes() == b'prior' for path in (out, labels, reference))
-    assert len(sessions) == 1 and sessions[0]._process.poll() is not None
-    assert not Path(sessions[0]._profile.name).exists()
+    if failure == 'missing_asset':
+        assert sessions == [], 'Reject missing preset media before starting Chrome'
+    else:
+        assert len(sessions) == 1 and sessions[0]._process.poll() is not None
+        assert not Path(sessions[0]._profile.name).exists()
 
 
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
@@ -467,9 +470,5 @@ def test_recipe_eligibility_preserves_frozen_and_spatial_caption_policies(projec
     monkeypatch.setattr(c, '_caption_staleness', current)
     _, frame, _ = spatial_frame_context(metadata, spec, resolve_project(metadata, spec), .35,
                                         {'width': 160, 'height': 90})
-    if preset:
-        assert set().union(*calls) == {'live', 'another-live'}
-        assert all('frozen' not in tracks for tracks in calls)
-    else:
-        assert calls == []
+    assert calls == ([{'live', 'another-live'}] if preset else [])
     assert frame['diagnostics'] == []

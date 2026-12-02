@@ -146,6 +146,17 @@ def measure_preset_layout(frame, canvas, *, output_path=None, browser_session=No
     return report
 
 
+def resolve_preset_assets(frame, root):
+    """Validate preset inputs before a mixed-frame renderer starts Chrome."""
+    from moviestar.spatial_render import _asset_path
+    slots = deepcopy(frame['preset_plan']['render_slots'])
+    for slot in slots:
+        slot['path'] = str(_asset_path(slot['path'], root))
+        if not Path(slot['path']).is_file():
+            raise ValueError(f"preset asset {slot['source']!r} is unavailable: {slot['path']}")
+    return slots
+
+
 def render_preset_frame(spec, frame, canvas, *, output_path, project_root=None,
                         layout_output_path=None, reference_path=None, browser_session=None):
     from moviestar import cli as c
@@ -154,11 +165,8 @@ def render_preset_frame(spec, frame, canvas, *, output_path, project_root=None,
     root = (project_root or Path.cwd()).resolve()
     _validate_frame_destinations(spec, root, output_path, layout_output_path, reference_path)
     report = measure_preset_layout(frame, canvas)
-    slots = deepcopy(frame['preset_plan']['render_slots'])
+    slots = resolve_preset_assets(frame, root)
     for slot in slots:
-        slot['path'] = str(_asset_path(slot['path'], root))
-        if not Path(slot['path']).is_file():
-            raise ValueError(f"preset asset {slot['source']!r} is unavailable: {slot['path']}")
         if not slot['held'] and slot['source_from'] > 0:
             prior = c.probe_last_video_packet_timestamp(slot['path'], slot['source_from'])
             if prior is not None:

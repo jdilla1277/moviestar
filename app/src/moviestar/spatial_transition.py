@@ -225,6 +225,10 @@ def render_transition_frame(spec, frame, canvas, *, output_path, project_root=No
     root = (project_root or Path.cwd()).resolve()
     _validate_frame_destinations(spec, root, output_path, layout_output_path, reference_path)
     size = _canvas(canvas)
+    from moviestar.spatial_preset import resolve_preset_assets
+    for layer in frame['layers']:
+        if layer['frame'].get('kind') == 'preset':
+            resolve_preset_assets(layer['frame'], root)
     context = nullcontext(browser_session) if browser_session is not None else BrowserSession()
     with TemporaryDirectory(prefix='moviestar-transition-') as directory:
         temporary = Path(directory)
