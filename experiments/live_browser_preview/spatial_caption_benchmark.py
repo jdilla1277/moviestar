@@ -44,7 +44,7 @@ def prepare(root, canvas, mode):
     for i in range(5):
         spec['overlays'].append({'id':f'cue-{i}','kind':'caption','track':'captions',
             'from':f'0:00:0{i}.000','to':f'0:00:0{i+1}.000','text':'First second',
-            'position':{'preset':'bottom'},'style':{'preset':'plain'},
+            'position':{'preset':'bottom'},'style':{'preset':'caption-default'},
             'highlight':{'mode':'spoken-word','color':'#ffe94a'},'tokens':[
                 {'text':'First','from':f'0:00:0{i}.000','to':f'0:00:0{i}.400'},
                 {'text':'second','from':f'0:00:0{i}.400','to':f'0:00:0{i+1}.000'}]})
@@ -62,6 +62,11 @@ def prepare(root, canvas, mode):
             'bindings':{'track':{'track':'captions'}},'style':{'highlight_color':'#ffe94a'},
             'layout':{'position':'absolute','left':20,'bottom':40,'width':canvas[0]-40,'height':120}})
     save_spec(spec,cwd=root)
+    # Full-spec edits must carry canonical authored styles, as ordinary CLI
+    # users receive. The spatial caption element still owns the visible paint.
+    overlay_file = root/'fixture-overlays.json'
+    overlay_file.write_text(json.dumps({'overlays': spec['overlays']}))
+    command(root, ['overlays', 'set', str(overlay_file)])
 
 
 def wanted(root,folder,painted,poses):
