@@ -436,7 +436,14 @@ def test_empty_cached_preset_sample_reports_failed_refresh_and_preserves_outputs
             assert stale[0] in data['layout']['diagnostics']
     else:
         assert result.exit_code == 1, result.output
-        assert 'stale_caption_track' in data['error']
+        if command in {'screenshot', 'inspect'}:
+            # Released CLI reads refresh before spatial dispatch and retain
+            # their shared actionable caption-refresh envelope.
+            assert data['command'] == 'captions refresh'
+            assert 'could not refresh' in data['error']
+            assert data['hint']
+        else:
+            assert 'stale_caption_track' in data['error']
     assert Path('prior.png').read_bytes() == b'prior image'
     assert Path('moviestar/spec.json').read_bytes() == before
     assert not (tmp_path / 'moviestar' / 'inspect-frames').exists()
@@ -460,5 +467,9 @@ def test_recipe_eligibility_preserves_frozen_and_spatial_caption_policies(projec
     monkeypatch.setattr(c, '_caption_staleness', current)
     _, frame, _ = spatial_frame_context(metadata, spec, resolve_project(metadata, spec), .35,
                                         {'width': 160, 'height': 90})
-    assert calls == ([{'live', 'another-live'}] if preset else [])
+    if preset:
+        assert set().union(*calls) == {'live', 'another-live'}
+        assert all('frozen' not in tracks for tracks in calls)
+    else:
+        assert calls == []
     assert frame['diagnostics'] == []

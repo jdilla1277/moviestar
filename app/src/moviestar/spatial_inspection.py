@@ -43,12 +43,33 @@ def spatial_frame_context(project, spec, timeline, at_s, dimensions):
     preset_tracks = (_caption_recipe_tracks(spec)
         if any(child.get('kind') == 'preset' for child in scene_frames(frame)) else set())
     tracks.update(preset_tracks)
+    refresh_errors = {}
     if tracks:
-        spec = _refresh_caption_tracks(project, spec, tracks=tracks)
+        # Inspection returns identified problems; actual rendering rejects those
+        # diagnostics. Preserve main's hard refresh failures without emitting a
+        # second CLI response, and do not classify valid empty derivations stale.
+        from contextlib import redirect_stdout
+        from io import StringIO
+        try:
+            with redirect_stdout(StringIO()):
+                spec = _refresh_caption_tracks(project, spec, tracks=tracks)
+        except SystemExit:
+            # Isolate failed tracks only on the error path. Successful reads
+            # retain the shared one-pass refresh and its returned document.
+            for track in sorted(tracks):
+                diagnostic = StringIO()
+                try:
+                    with redirect_stdout(diagnostic):
+                        spec = _refresh_caption_tracks(project, spec, tracks={track})
+                except SystemExit:
+                    try:
+                        refresh_errors[track] = json.loads(diagnostic.getvalue())
+                    except ValueError:
+                        refresh_errors[track] = {'error': 'Caption refresh failed.'}
         frame = compile_spatial_frame(spec, timeline, at_s, source_durations=durations, project=project, canvas=dimensions)
     stale = {recipe['track'] for recipe in spec.get('captions', [])
              if recipe['track'] in tracks and not recipe.get('frozen')
-             and _caption_staleness(project, spec, recipe)}
+             and (_caption_staleness(project, spec, recipe) or recipe['track'] in refresh_errors)}
     for node in (node for child in scene_frames(frame) for node in _captions(child['children'])):
         if node['caption']['track'] in stale:
             frame['diagnostics'].append({'code': 'stale_caption_track', 'path': node['occurrence_path'],
@@ -67,6 +88,9 @@ def spatial_frame_context(project, spec, timeline, at_s, dimensions):
                 frame['diagnostics'].append({'code': 'stale_caption_track',
                     'path': [child['scene_id'], 'captions', track], 'track': track,
                     'reason': 'live caption cues could not be refreshed; check the transcript and audio routing'})
+    for diagnostic in frame['diagnostics']:
+        if diagnostic.get('code') == 'stale_caption_track' and diagnostic.get('track') in refresh_errors:
+            diagnostic['refresh_error'] = refresh_errors[diagnostic['track']]
     return spec, frame, dimensions
 
 

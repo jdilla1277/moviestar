@@ -231,6 +231,8 @@ def test_caption_cli_refreshes_live_cues_after_scene_reorder(
 
 def test_caption_cli_reports_failed_refresh_only_for_placed_track(caption_project, tmp_path, monkeypatch):
     spec, project = caption_project
+    project['sources'][0].update(has_audio=True, audio_codec='aac')
+    spec['composition'][0]['audio_from'] = 'camera'
     spec['captions'] = [{'track': 'captions', 'style': 'social-bold',
                          'highlight': {'mode': 'none'}, 'cache_fingerprint': 'old'}]
     save_spec(spec, cwd=tmp_path)
@@ -240,9 +242,17 @@ def test_caption_cli_reports_failed_refresh_only_for_placed_track(caption_projec
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     frame = json.loads(result.output)['frame']
+    cause = frame['diagnostics'][0].pop('refresh_error')
+    assert 'no transcript' in cause['error']
+    assert cause['hint']
     assert frame['diagnostics'] == [{'code': 'stale_caption_track',
         'path': ['first', 'subtitles', 'words'], 'track': 'captions',
         'reason': 'live caption cues could not be refreshed; check the transcript and audio routing'}]
+    preview = CliRunner().invoke(cli, ['composition', 'model', 'preview',
+        '--at', '0:00:00.500', '--out', str(tmp_path/'invalid.png')])
+    assert preview.exit_code == 1, preview.output
+    assert 'stale_caption_track' in json.loads(preview.stdout)['error']
+    assert not (tmp_path/'invalid.png').exists()
     spec['spatial']['scenes']['first']['layout']['children'] = []
     save_spec(spec, cwd=tmp_path)
     import moviestar.cli as cli_module
@@ -254,3 +264,19 @@ def test_caption_cli_reports_failed_refresh_only_for_placed_track(caption_projec
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)['frame']['diagnostics'] == []
+
+
+def test_live_caption_track_without_audio_refreshes_to_empty_without_stale_warning(caption_project, tmp_path, monkeypatch):
+    spec, project = caption_project
+    spec['captions'] = [{'track': 'captions', 'style': 'social-bold',
+        'highlight': {'mode': 'none'}, 'cache_fingerprint': 'old'}]
+    save_spec(spec, cwd=tmp_path)
+    save_project(project, cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = (tmp_path/'moviestar/spec.json').read_bytes()
+    result = CliRunner().invoke(cli, ['composition', 'model', 'frame', '--at', '0:00:00.500'])
+    assert result.exit_code == 0, result.output
+    frame = json.loads(result.stdout)['frame']
+    assert frame['diagnostics'] == []
+    assert _caption(frame)['caption']['text'] == ''
+    assert (tmp_path/'moviestar/spec.json').read_bytes() == before
