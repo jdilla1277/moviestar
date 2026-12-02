@@ -4364,7 +4364,10 @@ def build_render_segments_command(
     concat_outputs = (
         f"[{video_output_label}][outa]" if a_count else f"[{video_output_label}]"
     )
-    if output_fps is not None:
+    if output_fps is not None and video_sample_offsets is None:
+        # Preset clips own authored-time placement. Spatial clips already own
+        # exact global samples and fractional fade phase; their frame-sequence
+        # assembly below must not rebase those samples a second time.
         filter_parts.extend(_timed_video_assembly_parts(
             [end - start for _path, start, end in segments],
             transitions_by_index, video_output_label,
