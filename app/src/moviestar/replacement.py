@@ -66,7 +66,7 @@ class Source:
         self.stream, self.path = stream, path
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or not 1 <= before.st_size <= MAX_FILE_BYTES:
-            raise ReplacementError("invalid_file", "Choose a regular MP4 between 1 byte and the 1 GB client ceiling.")
+            raise ReplacementError("invalid_file", "Choose a nonempty regular MP4; the service checks the resulting account storage.")
         self.size, self.stamp = before.st_size, (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
         digest = hashlib.sha256()
         remaining = self.size
@@ -103,6 +103,18 @@ class Source:
                 raise FileChanged()
         return block
 
+    def tell(self):
+        position = self.size-self.remaining
+        self._retry_checkpoint = (position,self.remaining,self.sent_hash.copy())
+        return position
+
+    def seek(self, position):
+        saved, remaining, digest = self._retry_checkpoint
+        if position != saved:
+            raise FileChanged()
+        self.stream.seek(position)
+        self.remaining, self.sent_hash = remaining, digest.copy()
+
     def fingerprint(self):
         return {"filename": self.path.name, "size_bytes": self.size, "sha256": self.sha256}
 
@@ -110,7 +122,7 @@ class Source:
 def _put_stream(url: str, headers: dict, source: Source) -> int:
     try:
         request = Request(url, data=source, headers=headers, method="PUT")
-        with build_opener(_NoRedirectHandler()).open(request, timeout=300) as response:
+        with build_opener(_NoRedirectHandler()).open(request, timeout=900) as response:
             return response.status
     except HTTPError as response:
         with response:
@@ -356,9 +368,20 @@ def _live(store, record: dict, source: Source, origin: str, credential: str, res
         if entry["status"] in {"replaced", "replacement_closed"}:
             return finish(entry)
         if entry["status"] == "reserved" and not resume:
-            url, headers = _safe_upload(raw, record, origin)
             progress["uploaded"] = None
-            code = _put_stream(url, headers, source)
+            upload=raw.get('upload')
+            if isinstance(upload,dict) and upload.get('method')=='MULTIPART':
+                from moviestar.upload_parts import multipart_parts, put_parts
+                try:
+                    parts=multipart_parts(upload,source.size,origin)
+                except ValueError:
+                    raise _service_error(0,{}) from None
+                code=put_parts(parts,source)
+            elif upload is None and 'upload' in raw:
+                code=412  # The service found the already committed staging object.
+            else:
+                url, headers = _safe_upload(raw, record, origin)
+                code = _put_stream(url, headers, source)
             if not (200 <= code < 300 or code == 412):
                 raise ReplacementError("transfer_failed", "Retry the same file and request key. The conditional upload cannot overwrite bytes already accepted for this request.")
             progress["uploaded"] = code != 412

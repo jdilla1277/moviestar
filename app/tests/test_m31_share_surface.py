@@ -79,9 +79,8 @@ def test_share_preflight_uses_real_file_and_exact_recipient_without_uploading(
     assert payload["quota"]["current_usage"] == "unavailable"
     assert payload["quota"]["projected_usage"] == "unavailable"
     assert payload["quota"]["free_limits"] == {
-        "stored_videos": 3,
+        "stored_videos": 100,
         "total_bytes": 1_000_000_000,
-        "per_video_bytes": 500_000_000,
     }
     assert payload["upload_performed"] is False
     assert payload["email_sent"] is False

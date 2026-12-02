@@ -31,6 +31,21 @@ def service_plan():
     }
 
 
+def test_account_asset_capacity_aliases_remain_numeric_and_private_fields_are_removed():
+    from moviestar.account_plan import public_plan
+    plan=service_plan()
+    plan['limits'].update(stored_assets=100,per_file_bytes=1_000_000_000,object_key='private')
+    plan['usage'].update(stored_assets=2,used_assets=2,transcript_bytes=100)
+    plan['remaining']['assets']=98
+    result=public_plan(plan)
+    assert result['limits']['stored_assets']==100
+    assert result['limits']['per_file_bytes']==1_000_000_000
+    assert result['usage']['transcript_bytes']==100 and result['remaining']['assets']==98
+    assert 'private' not in json.dumps(result)
+    plan['usage']['transcript_bytes']=True
+    assert public_plan(plan) is None
+
+
 @pytest.fixture
 def connected(monkeypatch, tmp_path):
     state = tmp_path / "account.json"
@@ -149,15 +164,16 @@ def test_700_mb_offline_preflight_leaves_actual_allowance_unverified(connected, 
 
 
 @pytest.mark.parametrize("command", ["upload", "share"])
-@pytest.mark.parametrize("size", [1_000_000_000, 1_000_000_001])
-def test_cli_file_safety_ceiling_is_independent_of_account_quota(connected, tmp_path, command, size):
+@pytest.mark.parametrize("size", [1_000_000_000, 1_000_000_001,25_000_000_000])
+def test_cli_prepares_large_files_without_claiming_account_capacity(connected, tmp_path, command, size):
     file = tmp_path / "boundary.mp4"
     with file.open("wb") as stream:
         stream.truncate(size)
     result = CliRunner().invoke(cli, [command, str(file), "--dry-run"])
-    assert result.exit_code == (0 if size == 1_000_000_000 else 1), result.output
-    if size > 1_000_000_000:
-        assert "1 GB" in json.loads(result.stdout)["hint"]
+    assert result.exit_code == 0, result.output
+    body=json.loads(result.stdout)
+    assert body["quota"]["limits_verified"] is False
+    assert body["file"]["size_bytes"]==size
 
 
 @pytest.mark.parametrize("command", ["upload", "share"])

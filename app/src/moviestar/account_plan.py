@@ -94,6 +94,20 @@ def public_plan(value: object) -> dict | None:
         if group is None:
             return None
         result[name] = group
+    # Current account-wide storage aliases are optional on older v1 services.
+    # Keep the server's exact counts; never infer a separate file allowance.
+    optional_numbers={
+        'limits':('stored_assets','per_file_bytes'),
+        'usage':('stored_assets','used_assets','transcript_bytes','preview_bytes','frame_bytes','storyboard_bytes',
+                 'handoff_reserved_videos','handoff_reserved_bytes','handoff_temporary_bytes'),
+        'remaining':('assets',),
+    }
+    for group,names in optional_numbers.items():
+        for name in names:
+            if name in value[group]:
+                if not _number(value[group][name]):
+                    return None
+                result[group][name]=value[group][name]
     replacement_fields = ("replacement_reserved_bytes", "replacement_temporary_bytes")
     if any(name in value["usage"] for name in replacement_fields):
         replacement = _fields(value["usage"], dict.fromkeys(replacement_fields, _number))
@@ -122,10 +136,10 @@ def plan_fields(response: dict) -> dict:
 
 
 _CAPACITY_ERRORS = {
-    "file_too_large": "This file exceeds your account's per-video limit. Run 'moviestar account status' to check the limit, then export a smaller MP4.",
+    "file_too_large": "The upload service declined this file. Refresh the service and run 'moviestar account status' to check remaining account storage.",
     "video_limit": "All video slots are in use. Run 'moviestar account status' to inspect stored videos and pending reservations; delete a hosted video to make room.",
     "storage_limit": "The file does not fit your remaining storage. Run 'moviestar account status' and delete hosted videos to make room.",
-    "existing_video_over_limit": "A stored video exceeds the current per-video limit. Run 'moviestar account status' and ask the owner to remove that video or manage the account.",
+    "existing_video_over_limit": "The upload service cannot accept another original. Run 'moviestar account status' and review stored and pending account usage.",
     "over_quota": "The account exceeds its current allowance. Run 'moviestar account status' to inspect the limits and reduce stored usage.",
     "payment_grace": "A renewal payment needs attention and new uploads are blocked. Run 'moviestar account open' to manage the account with the human.",
     "account_deleting": "This account is being deleted and cannot accept uploads. Run 'moviestar account open' to inspect the account with the human.",

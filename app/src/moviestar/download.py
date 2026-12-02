@@ -16,7 +16,7 @@ import click
 from moviestar.account import _NoRedirectHandler, _service_url_error
 from moviestar.upload import _safe_signed_url, _upload_url
 
-MAX_DOWNLOAD_BYTES = 1_000_000_000
+MAX_DOWNLOAD_BYTES = 2**53 - 1  # Exact JSON/HTTP byte lengths.
 
 
 def _origin(url: str) -> str:
@@ -143,7 +143,7 @@ def _transfer(endpoint: str, origin: str, destination: Path) -> int:
         if response.status != 200 or response.headers.get_content_type() != "video/mp4":
             raise ValueError("download_unavailable")
         length = response.headers.get("Content-Length", "")
-        if not re.fullmatch(r"[0-9]{1,10}", length) or not 1 <= int(length) <= MAX_DOWNLOAD_BYTES:
+        if not re.fullmatch(r"[0-9]{1,16}", length) or not 1 <= int(length) <= MAX_DOWNLOAD_BYTES:
             raise ValueError("download_unavailable")
         return _save_mp4(response, destination, int(length))
 

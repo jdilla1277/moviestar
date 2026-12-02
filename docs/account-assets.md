@@ -66,15 +66,13 @@ must be corrected and submitted with a new key.
 | Caption/transcript | UTF-8 SRT, WebVTT (`.vtt`), plain text (`.txt`) |
 
 Extensions declare the format; the server checks the actual content. Renaming
-an unsupported file does not convert it. Files must be nonempty. Format ceilings
-are 1 GB for video/audio, 32 MiB for images and 256 KiB for captions/transcripts;
-account limits may be lower. Media admission is bounded; acceptance is not a
+an unsupported file does not convert it. Files must be nonempty and fit the account’s remaining storage. There is no
+independent limit by file size or kind. Media admission is bounded; acceptance is not a
 full inspection or an editing compatibility guarantee.
 
 All kinds consume one slot in the same account allowance. Free allows 100
-assets, 1 GB total and 500 MB per file; Plus allows 1,000 assets, 25 GB total and
-1 GB per file (GB/MB decimal). Existing hosted media also consumes that
-allowance. Pending uploads reserve capacity. The service checks live capacity
+assets and 1 GB total; Plus allows 1,000 assets and 25 GB total (decimal units).
+Hosted videos and personal Cloud sources also consume that allowance. Pending uploads reserve capacity. The service checks live capacity
 on reservation/completion; the CLI does not bypass it.
 
 ## HTTP API
@@ -84,8 +82,12 @@ for the target service. Use it as `Authorization: Bearer ...` on API requests:
 
 1. `POST /api/v1/assets/uploads` with JSON `filename`, `size_bytes` and an
    `Idempotency-Key` header. Save `asset.id`, `upload_id`, and the key.
-2. If `upload` is non-null, PUT the unchanged original to `upload.url`, using
-   exactly `upload.headers`, including `If-None-Match: *`. Never send your API
+2. If `upload.method` is `PUT`, send the unchanged original to `upload.url`, using
+   exactly `upload.headers`, including `If-None-Match: *`. If the method is
+   `MULTIPART`, PUT each part’s exact `offset`/`size_bytes` slice to its `url`
+   with its `headers`, in part-number order. The service verifies provider part
+   sizes and commits the original during completion. If `upload` is null,
+   continue to completion. Never send your API
    credential to storage. A 412 on a replay means an original is already there;
    completion still checks it against the reservation.
 3. `POST /api/v1/assets/uploads/UPLOAD_ID/complete`. Only `asset.state: "ready"`
