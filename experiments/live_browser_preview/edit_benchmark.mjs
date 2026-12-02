@@ -106,6 +106,7 @@ try{
   await persist();await browser.send('Media.enable');await browser.send('Page.navigate',{url:url+'?audit=1'});
   await browser.wait('window.moviestarLive?.is_current',20000);
   await browser.send('Emulation.setDeviceMetricsOverride',{width:Math.max(1280,fixture.canvas.width+100),height:Math.max(1000,fixture.canvas.height+500),deviceScaleFactor:1,mobile:false});
+  await browser.expandReferenceShell();
   await browser.evaluate(`(async()=>{const s=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(${fixture.canvas.width}+s.offsetWidth-s.clientWidth)+'px!important;${fixture.unclipped_scene?'border-radius:0!important;border-color:transparent!important;box-shadow:none!important;':''}}';document.head.append(style);await window.moviestarLive.stage.seek(.2);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
   result.initial_probe=await browser.evaluate(probe(fixture.initial));await persist();
   await browser.wait(`(${probe(fixture.initial)}).then(p=>p.expected_text_visible)`,5000);
