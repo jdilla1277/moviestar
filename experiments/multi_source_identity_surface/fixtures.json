@@ -602,7 +602,21 @@
       "base": "legacy",
       "target": "adopted",
       "warnings": [],
-      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["duration_ms"]},
+      "expectations": {
+        "scope": "all_modelled_saved_instructions",
+        "changes": [
+          "clip_ids",
+          "dialogue_association"
+        ],
+        "invariants": [
+          "clip_order",
+          "clip_sources",
+          "clip_source_spans",
+          "clip_source_edits",
+          "dialogue_content",
+          "duration_ms"
+        ]
+      },
       "review_windows": []
     },
     "undo-reorder": {
@@ -634,7 +648,21 @@
       "base": "adopted",
       "target": "undo_adopt",
       "warnings": [],
-      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["duration_ms"]},
+      "expectations": {
+        "scope": "all_modelled_saved_instructions",
+        "changes": [
+          "clip_ids",
+          "dialogue_association"
+        ],
+        "invariants": [
+          "clip_order",
+          "clip_sources",
+          "clip_source_spans",
+          "clip_source_edits",
+          "dialogue_content",
+          "duration_ms"
+        ]
+      },
       "review_windows": []
     },
     "assemble": {

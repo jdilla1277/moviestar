@@ -390,3 +390,32 @@ def test_pending_mcp_recovery_uses_exact_revision_not_current_pointer():
     call = r['next_actions'][0]['invocation']
     assert call['tool'] == 'moviestar_get_edit'
     assert call['arguments_template']['revision_id'] == r['save']['state_id']
+
+
+def test_legacy_identity_plans_represent_every_segment_without_claiming_new_footage():
+    for name, before_name, after_name in [('adopt-ids', 'legacy', 'adopted'),
+                                          ('undo-adopt', 'adopted', 'undo_adopt')]:
+        before, after = show(before_name)['clips'], show(after_name)['clips']
+        r = response('validate', '--request', str(HERE / 'requests' / (name + '.json')))
+        rows = r['plan']['changed_clips']
+        assert len(rows) == len(before) == len(after) == 5
+        for index, row in enumerate(rows):
+            for side, clips in [('before', before), ('after', after)]:
+                ref = row[side + '_ref']
+                expected = ({'clip_id': clips[index]['clip_id']} if clips[index]['clip_id'] is not None
+                            else {'legacy_segment_index': index, 'scope': side})
+                assert ref == expected
+            assert row['fields'] == {'clip_id': {'before': before[index]['clip_id'],
+                                                'after': after[index]['clip_id']}}
+            assert {k:v for k,v in before[index].items() if k != 'clip_id'} == {k:v for k,v in after[index].items() if k != 'clip_id'}
+        assert all(value == 0 for value in r['effects'].values())
+
+
+def test_legacy_adoption_and_undo_expectations_preserve_picture_and_audio_content():
+    content = {'clip_order', 'clip_sources', 'clip_source_spans', 'clip_source_edits',
+               'dialogue_content', 'duration_ms'}
+    for name in ['adopt-ids', 'undo-adopt']:
+        r = response('validate', '--request', str(HERE / 'requests' / (name + '.json')))
+        assert content <= set(r['expectations']['invariants'])
+        assert not content & set(r['expectations']['changes'])
+        assert set(r['expectations']['changes']) == {'clip_ids', 'dialogue_association'}

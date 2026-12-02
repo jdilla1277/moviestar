@@ -29,6 +29,10 @@ Source selections use `source_result` ms; saved spans are original-source ms;
 saved snapshot; `selection` explicitly reselects footage. Duplicating a group
 gets a new ID. Legacy reads have null IDs; explicit adoption gives each old
 stored segment an ID without guessing historical grouping. Undo restores them.
+Adoption/undo plans pair all five unchanged segments by position and show only
+ID changes. `legacy_segment_index` with before/after scope is a temporary review
+reference, never a durable ID or accepted edit target. Source order, ranges,
+edit versions, dialogue content and duration remain explicit invariants.
 
 ## 2. Remove picture while keeping dialogue
 
@@ -121,8 +125,7 @@ Real IDs/retained keys and qualified multi-source runtime are prerequisites;
 this experiment does not establish those features are currently available.
 
 Before-save frames need a separate candidate-render path. Smart-watch window
-selection/orchestration, quality scoring, automated perception and a dashboard
-are follow-ons. Structural facts and sample recommendations do not prove sound,
+selection/orchestration is a follow-on. Structural facts and sample recommendations do not prove sound,
 picture quality, lip sync or complete perceptual coverage.
 
 ## Transport and test boundary

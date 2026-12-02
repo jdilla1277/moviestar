@@ -58,15 +58,28 @@ def read_case(ctx, command, path):
 
 def summary(before, after):
     def audio(state):return {k:v for k,v in state['dialogue'].items() if k!='retained_source_spans_ms'}
-    previous={c['clip_id']:c for c in before['clips']}
-    current={c['clip_id']:c for c in after['clips']}
+    # Position is evidence only for an identity-only legacy transition, never a
+    # durable edit target or an inference that adjacent spans form one clip.
+    strip_id=lambda c:{k:v for k,v in c.items() if k!='clip_id'}
+    positional=(any(c['clip_id'] is None for c in before['clips']+after['clips'])
+                and [strip_id(c) for c in before['clips']]==[strip_id(c) for c in after['clips']])
+    def entries(clips):
+        return {(('position',i) if positional or c['clip_id'] is None else ('clip',c['clip_id'])):(i,c)
+                for i,c in enumerate(clips)}
+    def ref(entry,side):
+        if entry is None:return None
+        i,c=entry
+        return dict(clip_id=c['clip_id']) if c['clip_id'] is not None else dict(legacy_segment_index=i,scope=side)
+    previous,current=entries(before['clips']),entries(after['clips'])
     changed=[]
-    for clip_id in dict.fromkeys([*previous,*current]):
-        old,new=previous.get(clip_id),current.get(clip_id)
+    for key in dict.fromkeys([*previous,*current]):
+        old_entry,new_entry=previous.get(key),current.get(key)
+        old=None if old_entry is None else old_entry[1]
+        new=None if new_entry is None else new_entry[1]
         if old==new:continue
         if old is None or new is None:fields=dict(appearance=dict(before=old,after=new))
-        else:fields={k:dict(before=old.get(k),after=new.get(k)) for k in old.keys()|new.keys() if old.get(k)!=new.get(k)}
-        changed.append(dict(clip_id=clip_id,fields=fields))
+        else:fields={k:dict(before=old.get(k),after=new.get(k)) for k in sorted(old.keys()|new.keys()) if old.get(k)!=new.get(k)}
+        changed.append(dict(clip_id=(new or old)['clip_id'],before_ref=ref(old_entry,'before'),after_ref=ref(new_entry,'after'),fields=fields))
     return dict(clip_order=[c['clip_id'] for c in after['clips']],duration_ms=after['duration_ms'],changed_clips=changed,dialogue=dict(before=audio(before),after=audio(after)))
 
 
