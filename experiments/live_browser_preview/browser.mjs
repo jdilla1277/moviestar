@@ -55,6 +55,11 @@ export class Browser {
     while(Date.now()-started<timeout){try{last=await this.evaluate(expression);if(last)return last;}catch(error){last=error.message;}await sleep(20);}
     throw Error('Browser wait timed out: '+expression+'; '+JSON.stringify(last));
   }
+  async expandReferenceShell(){
+    // Explicit 1:1 reference rasters must fit outside the responsive UI's
+    // capped shell, including picture edges used by canonical PNG checks.
+    await this.evaluate(`(()=>{const style=document.createElement('style');style.textContent='.shell{max-width:none!important;padding-inline:0!important}';document.head.append(style);})()`);
+  }
   async click(selector){
     // A 1:1 HD reference may extend beyond the viewport. Reach transport
     // through a real visible user target instead of clicking offscreen.

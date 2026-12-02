@@ -13,6 +13,7 @@ try{
  await b.send('Page.navigate',{url:url+'?audit=1'});
  await b.wait('window.movieStarPreview?.is_current',15000);
  // Preserve authored resolution at 1x, as in the existing reference workload.
+ await b.expandReferenceShell();
  await b.evaluate(`(async()=>{const stage=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(${fixture.canvas[0]}+stage.offsetWidth-stage.clientWidth)+'px!important}';document.head.append(style);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
  const checkRaster=async()=>assert.deepEqual(await b.evaluate(`(()=>{const r=document.querySelector('iframe:not(.pending)').getBoundingClientRect();return{width:r.width,height:r.height};})()`),{width:fixture.canvas[0],height:fixture.canvas[1]},'Authored raster stays at 1x');
  await checkRaster();

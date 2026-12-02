@@ -136,6 +136,7 @@ try{
  await b.send('Emulation.setDeviceMetricsOverride',{width:3200,height:2600,deviceScaleFactor:1,mobile:false});
  await b.send('Page.navigate',{url:url+'?audit=1'+(fixture.capture_pcm?'&audit_pcm=1':'')});
  await b.wait('window.movieStarPreview?.is_current',20000);
+ await b.expandReferenceShell();
  await b.evaluate(`(()=>{const style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:var(--interview-width)!important}';document.head.append(style);})()`);
  await setReferenceWidth(fixture.initial.canvas);report.initial=await waitState(fixture.initial);await persist();
  const initial=await b.evaluate('window.movieStarPreview.current');

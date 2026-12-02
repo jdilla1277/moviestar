@@ -28,6 +28,7 @@ try{
   await persist();await browser.send('Media.enable');await browser.send('Page.navigate',{url:url+'?audit=1'});
   await browser.wait('window.moviestarLive?.is_current',20000);
   await browser.send('Emulation.setDeviceMetricsOverride',{width:Math.max(1280,fixture.canvas[0]+100),height:Math.max(1000,fixture.canvas[1]+500),deviceScaleFactor:1,mobile:false});
+  await browser.expandReferenceShell();
   await browser.evaluate(`(async()=>{const s=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(${fixture.canvas[0]}+s.offsetWidth-s.clientWidth)+'px!important}';document.head.append(style);await window.moviestarLive.stage.seek(.2);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
   await browser.wait(`(${probe(fixture.initial)}).expected_text_visible`,5000);
   const initial=await browser.evaluate('window.moviestarLive.current');

@@ -37,6 +37,7 @@ try{
   await browser.wait('window.moviestarLive?.is_current',20000);
   // Match the authored 360x640 reference raster in software-headless Chrome.
   // UI upscaling/viewport behavior is recorded separately from this benchmark.
+  await browser.expandReferenceShell();
   await browser.evaluate(`(async()=>{const s=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(360+s.offsetWidth-s.clientWidth)+'px!important}';document.head.append(style);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
   result.reference_view=await browser.evaluate(`(()=>{const r=document.querySelector('iframe:not(.pending)').getBoundingClientRect();return{width:r.width,height:r.height,scale:r.width/360};})()`);
   if(result.reference_view.width!==360||result.reference_view.height!==640)throw Error('Reference playback raster must stay at authored 360x640/1x');

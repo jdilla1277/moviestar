@@ -68,6 +68,8 @@ try{
  await b.evaluate(`window.versionChanges=0;document.getElementById('version').focus();window.versionObserver=new MutationObserver(()=>window.versionChanges++);versionObserver.observe(document.getElementById('version'),{childList:true,subtree:true});`);
  await new Promise(resolve=>setTimeout(resolve,1000));
  assert.equal(await b.evaluate('window.versionChanges'),0,'Unchanged polls preserve a focused version picker');
+ await b.send('Emulation.setDeviceMetricsOverride',{width:Math.max(1280,CANVAS[0]+100),height:1000,deviceScaleFactor:1,mobile:false});
+ await b.expandReferenceShell();
  // Match the real reference drivers' explicit 1:1 override. CSS width alone
  // must not be silently reduced by a flex container, including at HD sizes.
  await b.evaluate(`(()=>{const stage=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(${CANVAS[0]}+stage.offsetWidth-stage.clientWidth)+'px!important}';document.head.append(style);})()`);
@@ -75,6 +77,8 @@ try{
  await new Promise(resolve=>setTimeout(resolve,100));
  const raster=await b.evaluate(`(()=>{const rect=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return{width:rect.width,height:rect.height};})()`);
  assert.deepEqual(raster,{width:CANVAS[0],height:CANVAS[1]},'Authored raster stays at 1x under the reference override');
+ const clipped=await b.evaluate(`(()=>{const frame=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return Array.from(document.querySelectorAll('#preview,#stage-area')).some(node=>{const r=node.getBoundingClientRect();return ['hidden','clip'].includes(getComputedStyle(node).overflowX)&&(frame.left<r.left||frame.right>r.right);});})()`);
+ assert.equal(clipped,false,'Reference picture edges remain visible inside clipping ancestors');
  await b.click('#play');
  await b.wait('window.movieStarPreview.stage.played === true',1000);
  const afterClick=await b.evaluate(`(()=>{const rect=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return{width:rect.width,height:rect.height};})()`);
