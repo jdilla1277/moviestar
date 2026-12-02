@@ -92,11 +92,36 @@ follows the authored duration independently of video frame rounding.
 
 ## Composition choices
 
+Local spatial rendering and preview require `moviestar[spatial]`, Node.js 22+
+and Chrome. Add `transcribe` when speech recognition is needed. Account/Cloud
+commands retain the lightweight base installation; see [installation profiles](installation.md).
+
 Use `trim` and `cut` for one source. Use `concat` for ordered segments or one
 global multicamera layout. Use `scenes set` when layouts, slots, framing, audio
 routes, or source ranges change over the finished timeline. Scene motion,
 geometry, transitions, captions, overlays, and audio mixing build on that
 persisted composition.
+
+For editable custom scenes, discover `composition model layouts` and inspect a
+starting point with `composition model layouts show text-video`. Use
+`layouts apply ID --scene SCENE_ID --bindings FILE --dry-run` before saving.
+This copies a scene-owned arrangement and captures ordinary reusable components;
+timing and audio stay on the existing timeline. Missing bindings can be saved
+as drafts. Inspect both rendered and labeled views, then use `model edit` for
+local/shared changes. See the [spatial model guide](spatial-model.md#editable-starting-layouts)
+for inputs, portrait rules, replacement, and undo.
+
+To keep a custom arrangement for reuse, run `composition model layouts save ID
+--scene SCENE_ID --dry-run`, then save and inspect `layouts show saved:ID`.
+Content becomes named inputs, including nested footage, logos, and captions;
+`--keep-text` explicitly retains text defaults. The source design is unchanged
+and saving is undoable. Apply one with `layouts apply saved:ID --scene SCENE_ID
+--bindings FILE --dry-run`, then save and preview both rendered and labeled views.
+The scene owns its content inputs; `model edit` with `scene.bind` changes an
+assignment after reload. Local/shared edits work normally. Save a customized
+scene back with `--replace` to update the catalog, or `layouts delete saved:ID`
+to remove the entry; existing scene copies stay intact. See
+[saving arrangements](spatial-model.md#save-a-scenes-arrangement).
 
 Large scene, overlay, caption, and audio changes are easier to audit through
 their dump/edit/set JSON workflows. Always validate replacement files with
@@ -192,6 +217,16 @@ language is opt-in. Select manual text with `--track NAME`, and combine related
 tracks with `--combine-tracks`. Add `--proof-dir NEW_DIRECTORY` for bounded
 rendered samples and a JSON report. See the [caption audit](caption-audit.md)
 for grouping, rules, geometry estimates, and proof coverage.
+
+For persistent local human review of supported single-video spatial scenes, run
+`moviestar preview --mode native --from 0 --to 5 --no-open` in a persistent terminal
+and return its browser URL. Native mode plays source media with the canonical
+layout instead of encoding an MP4 first. It is opt-in and explicitly rejects
+unsupported projects; retry with `--mode rendered` for the existing completed-MP4
+route. Both modes follow saved edits and undo, identify current versus historical
+versions, and stay paused after updates until the human presses Play. The URL
+works on that machine only and requires no account or upload. See
+[local preview](local-preview.md).
 
 Use stills for framing and text, `watch` for motion and audio, and `probe` for
 file structure. A final export should have a non-zero duration, expected video

@@ -7,13 +7,16 @@ intend to run; installing the package does not connect an account or run a model
 | --- | --- | --- |
 | Account and Cloud project metadata | `python -m pip install moviestar` | Approved account connection and an enabled service for remote operations |
 | Local editing with supplied captions or no transcription | `python -m pip install moviestar` | FFmpeg and ffprobe on PATH; use `load --captions FILE.vtt` or `load --no-transcribe` |
+| Spatial scene rendering and local preview | `python -m pip install 'moviestar[spatial]'` | FFmpeg/ffprobe, Node.js 22+ and Chrome; no speech model required |
 | Local speech recognition | `python -m pip install 'moviestar[transcribe]'` | FFmpeg/ffprobe; model download on first use or a pre-warmed cache |
 | Speaker diarization | `python -m pip install 'moviestar[diarize]'` | Includes transcription dependencies; additional model/provider access may be needed |
 | Fetch captions from a video page | `python -m pip install 'moviestar[url-captions]'` | FFmpeg/ffprobe for local media work; no Whisper needed for a captions-only import |
 
-Extras combine, for example `python -m pip install 'moviestar[transcribe,url-captions]'`.
+Extras combine. For spatial editing with local speech recognition, use
+`python -m pip install 'moviestar[spatial,transcribe]'`. Add `url-captions`
+when fetching caption tracks from video pages.
 
-The base package excludes faster-whisper, PyAV, CTranslate2, ONNX Runtime, and
+The base package excludes faster-whisper, PyAV, NumPy, CTranslate2, ONNX Runtime, and
 Whisper model downloads. Account commands and the Cloud metadata journey run
 without FFmpeg or ffprobe. A lightweight client installation does not enable
 unsupported operations on the remote service; inspect `moviestar cloud capabilities`.
@@ -42,6 +45,12 @@ checks need the transcription extra even for a silent audio track; a video
 with no audio stream remains a separate path that works with the base package.
 `load --dry-run` only probes metadata and reports a possible model download;
 it does not decode audio or run speech detection.
+
+The `spatial` extra supplies PyAV and NumPy for local composition and native
+preview preparation; it does not install Whisper. The base CLI can still
+author/read spatial documents without those libraries. Rendering without the
+extra returns an installation hint. Chrome and Node.js are separate system
+requirements. Upgrades do not enable spatial scenes on the Cloud service.
 
 Run `moviestar doctor` to check local media requirements. Its FFmpeg diagnostics
 do not determine whether account and Cloud metadata commands can run.
@@ -72,7 +81,7 @@ the setting after ONNX Runtime has initialized cannot stop an existing uploader.
 For a source checkout used to develop or run the complete test suite:
 
 ```sh
-python -m pip install -e './app[transcribe]' pytest
+python -m pip install -e './app[spatial,transcribe]' pytest
 bin/preflight
 ```
 

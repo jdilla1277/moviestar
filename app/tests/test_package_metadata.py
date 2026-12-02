@@ -37,13 +37,14 @@ def test_package_metadata_routes_users_to_public_project_surfaces():
     }
 
 
-def test_build_metadata_declares_both_distributed_license_files():
+def test_build_metadata_declares_all_distributed_license_files():
     pyproject = _pyproject()
 
     assert pyproject["build-system"]["requires"] == ["setuptools>=77.0.3"]
     assert pyproject["project"]["license-files"] == [
         "LICENSE",
         "src/moviestar/fonts/OFL-LICENSE.txt",
+        "src/moviestar/fonts/DMSerifDisplay-OFL.txt",
     ]
 
 
@@ -59,21 +60,32 @@ def test_sdist_excludes_repository_tests():
     assert manifest == "prune tests\n"
 
 
-def test_dependencies_cap_pyav_below_19_for_faster_whisper():
+def test_dependencies_require_tested_renderer_pyav_and_cap_below_19_for_whisper():
+    # Test the Python 3.10-compatible floor as well as the newer reformatter.
     # faster-whisper 1.2.1 (latest) calls av.open(metadata_errors=...),
     # which PyAV 19.0.0 removed; every transcription fails on a fresh
     # install. Lift the cap once a faster-whisper release supports av 19.
-    dependencies = _pyproject()["project"]["optional-dependencies"]["transcribe"]
+    dependencies = _pyproject()["project"]["optional-dependencies"]["spatial"]
 
-    assert "av<19" in dependencies
+    from packaging.requirements import Requirement
+    requirement = next(Requirement(item) for item in dependencies if Requirement(item).name == 'av')
+    assert '15.1.0' not in requirement.specifier
+    assert '16.1.0' in requirement.specifier
+    assert '18.1.0' in requirement.specifier
+    assert '19.0.0' not in requirement.specifier
 
 
-def test_base_install_does_not_require_transcription_but_diarize_still_does():
+def test_numpy_is_an_explicit_dependency_of_local_spatial_rendering():
     from packaging.requirements import Requirement
 
+    names = {Requirement(value).name for value in _pyproject()['project']['optional-dependencies']['spatial']}
+    assert 'numpy' in names
+
+
+def test_speech_recognition_remains_optional_with_shared_renderer_dependencies():
+    from packaging.requirements import Requirement
     project = _pyproject()["project"]
-    assert {Requirement(item).name for item in project["dependencies"]}.isdisjoint(
-        {"av", "faster-whisper"}
-    )
+    names = {Requirement(item).name for item in project["dependencies"]}
+    assert names.isdisjoint({"av", "numpy", "faster-whisper"})
     for extra in ("transcribe", "diarize"):
-        assert {"av<19", "faster-whisper>=1.0"} <= set(project["optional-dependencies"][extra])
+        assert "faster-whisper>=1.0" in project["optional-dependencies"][extra]
