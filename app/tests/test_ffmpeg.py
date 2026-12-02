@@ -492,7 +492,7 @@ class TestMixAudio:
 
 
 class TestLayerLoudnessProbe:
-    def test_probe_taps_target_layer_and_nullsinks_the_rest(self):
+    def test_probe_taps_target_layer_and_zero_weights_the_rest(self):
         mix = _resolved_mix(tracks=[_resolved_track("music.wav")])
         render = build_mix_audio_command(
             "base.mp4", "mixed.mp4", mix, 2.0, source_audio_available=True,
@@ -515,9 +515,9 @@ class TestLayerLoudnessProbe:
             if "amix=" not in part and "alimiter=" not in part
         ]
         assert probe_parts[: len(shared)] == shared
-        assert "[source_mix]anullsink" in probe_parts
+        assert "[music_mix][source_mix]amix=inputs=2:duration=first:normalize=0:weights='1 0'[measured_layer]" in probe_parts
         tap = probe_parts[-1]
-        assert tap.startswith("[music_mix]loudnorm=")
+        assert tap.startswith("[measured_layer]loudnorm=")
         assert "print_format=json" in tap
 
         assert probe[probe.index("-loglevel") + 1] == "info"
@@ -525,15 +525,15 @@ class TestLayerLoudnessProbe:
         assert probe[-1] == "-"
         assert "-map" in probe
 
-    def test_probe_source_layer_nullsinks_external_tracks(self):
+    def test_probe_source_layer_zero_weights_external_tracks(self):
         mix = _resolved_mix(tracks=[_resolved_track("music.wav")])
         probe = build_layer_loudness_probe_command(
             "base.mp4", mix, 2.0, source_audio_available=True, layer_id="source",
             prune_unrelated=False,
         )
         probe_parts = probe[probe.index("-filter_complex") + 1].split(";")
-        assert "[music_mix]anullsink" in probe_parts
-        assert probe_parts[-1].startswith("[source_mix]loudnorm=")
+        assert "[source_mix][music_mix]amix=inputs=2:duration=first:normalize=0:weights='1 0'[measured_layer]" in probe_parts
+        assert probe_parts[-1].startswith("[measured_layer]loudnorm=")
 
     def test_probe_rejects_layer_without_signal_in_window(self):
         muted = _resolved_track("music.wav", muted=True)

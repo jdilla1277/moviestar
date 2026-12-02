@@ -1,5 +1,6 @@
 """A report tap processes only its audible dependency closure."""
 import subprocess
+from array import array
 
 import pytest
 
@@ -42,15 +43,28 @@ def test_pruned_loudness_matches_full_graph(test_video,audio_only_file,mode,wind
         window_duration=window[1],prune_unrelated=prune) for prune in [False,True]]
     metrics=[]
     for cmd in commands:
-        # The unpruned oracle drains unused sidechain branches into anullsink.
-        # Serialize filter scheduling for this numerical equivalence check:
-        # FFmpeg's automatic pool can stall those branches before producing a
-        # report. Keep both graphs, the exact metrics and the 15s deadline.
+        # Both taps consume unused mix branches at zero weight. Compare the
+        # complete and pruned dependency graphs with the same scheduler, exact
+        # metrics and 15s deadline; retain unrelated full-graph sidechains.
         cmd[1:1] = ['-filter_complex_threads', '1']
         measured=subprocess.run(cmd,capture_output=True,text=True,check=True,timeout=15)
         raw=_parse_loudnorm_json(measured.stderr)
         metrics.append({key:raw[key] for key in ['input_i','input_tp','input_lra','input_thresh']})
     assert metrics[0]==metrics[1]
+    # Independently compare the actual pre-loudnorm tap, including every sample
+    # through EOF. Equal aggregate loudness must not hide a truncated layer.
+    samples = []
+    for original in commands:
+        cmd = list(original)
+        index = cmd.index('-filter_complex') + 1
+        prefix, tap = cmd[index].rsplit(';', 1)
+        source_label = tap.split(']')[0] + ']'
+        cmd[index] = prefix + ';' + source_label + 'anull[loudness_tap]'
+        cmd[-3:] = ['-f', 'f32le', '-acodec', 'pcm_f32le', '-ar', '48000', '-ac', '2', 'pipe:1']
+        result = subprocess.run(cmd, capture_output=True, check=True, timeout=15)
+        samples.append(array('f', result.stdout))
+    assert len(samples[0]) == len(samples[1]) > 0
+    assert max(abs(a-b) for a,b in zip(*samples)) < 1e-7
 
 
 def test_pruning_does_not_hide_invalid_unrelated_ducking_cycles():

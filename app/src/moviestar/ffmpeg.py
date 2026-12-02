@@ -440,10 +440,7 @@ def _build_mix_layer_graph(
                 layer_duration=placed_duration,
                 layer_offset=placed_offset,
             )
-            + f",adelay={local_delay_ms}:all=1,asetpts=N/SR/TB,"
-            # adelay may be pulled differently through sidechain fan-out.
-            # Own its sample clock before async normalization so pruning an
-            # unrelated branch cannot change the measured/rendered signal.
+            + f",adelay={local_delay_ms}:all=1,"
             f"aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,apad,"
             f"atrim=duration={_audio_number(window_duration)}[{label}]"
         )
@@ -700,8 +697,8 @@ def build_layer_loudness_probe_command(
     measured signal is exactly what :func:`build_mix_audio_command` sums —
     gain, fades, looping, placement, and signal-driven ducking applied; the
     final sum and limiter are not. Only the target and its active transitive
-    ducking dependencies are processed. Retained sidechains drain their unused
-    mix outputs into ``anullsink``. ``prune_unrelated=False`` retains the full
+    ducking dependencies are processed. Retained sidechains consume their unused
+    mix outputs at zero weight through one measurement sink. ``prune_unrelated=False`` retains the full
     reference graph for parity/performance diagnostics.
     """
     graph = _build_mix_layer_graph(
@@ -746,12 +743,22 @@ def build_layer_loudness_probe_command(
             )
 
     filter_parts = list(graph["filter_parts"])
-    for other_id in graph["layer_order"]:
-        if other_id != layer_id:
-            filter_parts.append(f"[{graph['mix_labels'][other_id]}]anullsink")
+    signal = graph['mix_labels'][layer_id]
+    others = [graph['mix_labels'][other] for other in graph['layer_order'] if other != layer_id]
+    if others:
+        # Multiple independent anullsink consumers can pull a shared sidechain
+        # to EOF ahead of the measured branch on FFmpeg 8. Keep a single sink,
+        # consuming unused mix outputs at zero weight on the target's clock.
+        labels = [signal, *others]
+        weights = ' '.join(['1', *('0' for _ in others)])
+        filter_parts.append(
+            ''.join(f'[{label}]' for label in labels)
+            + f"amix=inputs={len(labels)}:duration=first:normalize=0:weights='{weights}'[measured_layer]"
+        )
+        signal = 'measured_layer'
     tap_label = "loudness_tap"
     filter_parts.append(
-        f"[{graph['mix_labels'][layer_id]}]"
+        f"[{signal}]"
         f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
         f"print_format=json[{tap_label}]"
     )
