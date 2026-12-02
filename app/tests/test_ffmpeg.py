@@ -517,7 +517,7 @@ class TestLayerLoudnessProbe:
         assert probe_parts[: len(shared)] == shared
         assert "[music_mix][source_mix]amix=inputs=2:duration=first:normalize=0:weights='1 0'[measured_layer]" in probe_parts
         tap = probe_parts[-1]
-        assert tap.startswith("[measured_layer]asetnsamples=n=1024:p=0,loudnorm=")
+        assert tap.startswith("[measured_layer]loudnorm=")
         assert "print_format=json" in tap
 
         assert probe[probe.index("-loglevel") + 1] == "info"
@@ -533,7 +533,7 @@ class TestLayerLoudnessProbe:
         )
         probe_parts = probe[probe.index("-filter_complex") + 1].split(";")
         assert "[source_mix][music_mix]amix=inputs=2:duration=first:normalize=0:weights='1 0'[measured_layer]" in probe_parts
-        assert probe_parts[-1].startswith("[measured_layer]asetnsamples=n=1024:p=0,loudnorm=")
+        assert probe_parts[-1].startswith("[measured_layer]loudnorm=")
 
     def test_probe_rejects_layer_without_signal_in_window(self):
         muted = _resolved_track("music.wav", muted=True)

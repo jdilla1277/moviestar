@@ -361,6 +361,12 @@ def _build_mix_layer_graph(
         f"channel_layouts={AUDIO_MIX_CHANNEL_LAYOUT}"
     )
     normalize = f"aresample={AUDIO_MIX_SAMPLE_RATE},{sample_format}"
+    # sidechaincompress forwards input EOF even when its internal FIFO still
+    # holds samples. Shared/nested sidechains can therefore lose their tail
+    # when raw branches deliver differently sized frames. Align the raw layer
+    # blocks before any splits/ducking; p=0 preserves the exact final sample
+    # count instead of padding the authored window.
+    layer_blocks = "asetnsamples=n=1024:p=0"
     source = audio_mix.get("source_audio") or {}
     if source_audio_available and not source.get("muted", False):
         source_volume = _audio_volume_filter(
@@ -378,7 +384,7 @@ def _build_mix_layer_graph(
             f"[0:a]aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,"
             f"{sample_format},atrim=duration={_audio_number(window_duration)},"
             f"{source_volume},apad,"
-            f"atrim=duration={_audio_number(window_duration)}[layer_0_raw]"
+            f"atrim=duration={_audio_number(window_duration)},{layer_blocks}[layer_0_raw]"
         )
         raw_labels["source"] = "layer_0_raw"
         coverage["source"] = (window_start, window_end)
@@ -442,7 +448,7 @@ def _build_mix_layer_graph(
             )
             + f",adelay={local_delay_ms}:all=1,"
             f"aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,apad,"
-            f"atrim=duration={_audio_number(window_duration)}[{label}]"
+            f"atrim=duration={_audio_number(window_duration)},{layer_blocks}[{label}]"
         )
         filter_parts.append(chain)
         raw_labels[track["id"]] = label
@@ -758,7 +764,7 @@ def build_layer_loudness_probe_command(
         signal = 'measured_layer'
     tap_label = "loudness_tap"
     filter_parts.append(
-        f"[{signal}]asetnsamples=n=1024:p=0,"
+        f"[{signal}]"
         f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
         f"print_format=json[{tap_label}]"
     )

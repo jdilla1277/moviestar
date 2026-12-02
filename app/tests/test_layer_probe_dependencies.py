@@ -63,6 +63,7 @@ def test_pruned_loudness_matches_full_graph(test_video,audio_only_file,mode,wind
         result = subprocess.run(cmd, capture_output=True, check=True, timeout=15)
         samples.append(array('f', result.stdout))
     assert len(samples[0]) == len(samples[1]) > 0
+    assert len(samples[0]) == 2 * round(window[1] * 48000)
     assert max(abs(a-b) for a,b in zip(*samples)) < 1e-7
     assert metrics[0] == metrics[1], {'metrics': metrics, 'pcm_samples': [len(s) for s in samples]}
 
