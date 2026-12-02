@@ -440,7 +440,10 @@ def _build_mix_layer_graph(
                 layer_duration=placed_duration,
                 layer_offset=placed_offset,
             )
-            + f",adelay={local_delay_ms}:all=1,"
+            + f",adelay={local_delay_ms}:all=1,asetpts=N/SR/TB,"
+            # adelay may be pulled differently through sidechain fan-out.
+            # Own its sample clock before async normalization so pruning an
+            # unrelated branch cannot change the measured/rendered signal.
             f"aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,apad,"
             f"atrim=duration={_audio_number(window_duration)}[{label}]"
         )

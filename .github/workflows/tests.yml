@@ -240,7 +240,8 @@ jobs:
         run: |
           app/.venv/bin/python -m pytest \
             app/tests/test_loudness_probe_windows.py \
-            app/tests/test_loudness_probe_json.py -q
+            app/tests/test_loudness_probe_json.py \
+            app/tests/test_layer_probe_dependencies.py -q
 
       - name: Run fast tests
         if: matrix.suite == 'fast'
