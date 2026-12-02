@@ -50,7 +50,6 @@ def test_pruned_loudness_matches_full_graph(test_video,audio_only_file,mode,wind
         measured=subprocess.run(cmd,capture_output=True,text=True,check=True,timeout=15)
         raw=_parse_loudnorm_json(measured.stderr)
         metrics.append({key:raw[key] for key in ['input_i','input_tp','input_lra','input_thresh']})
-    assert metrics[0]==metrics[1]
     # Independently compare the actual pre-loudnorm tap, including every sample
     # through EOF. Equal aggregate loudness must not hide a truncated layer.
     samples = []
@@ -65,6 +64,7 @@ def test_pruned_loudness_matches_full_graph(test_video,audio_only_file,mode,wind
         samples.append(array('f', result.stdout))
     assert len(samples[0]) == len(samples[1]) > 0
     assert max(abs(a-b) for a,b in zip(*samples)) < 1e-7
+    assert metrics[0] == metrics[1], {'metrics': metrics, 'pcm_samples': [len(s) for s in samples]}
 
 
 def test_pruning_does_not_hide_invalid_unrelated_ducking_cycles():

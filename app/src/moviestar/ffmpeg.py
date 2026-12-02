@@ -758,7 +758,7 @@ def build_layer_loudness_probe_command(
         signal = 'measured_layer'
     tap_label = "loudness_tap"
     filter_parts.append(
-        f"[{signal}]"
+        f"[{signal}]asetnsamples=n=1024:p=0,"
         f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
         f"print_format=json[{tap_label}]"
     )
