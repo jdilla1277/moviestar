@@ -29,7 +29,7 @@ def test_native_viewer_fits_and_centers_canvas_on_resize(tmp_path, canvas):
             elif route == 'state':
                 body = json.dumps({'mode': 'native', 'latest': item, 'displayed': item, 'history': [item]}).encode(); kind = 'application/json'
             elif route == 'stage':
-                body = ('<style>body{margin:0;background:#16307d}</style><script>window.moviestarLiveStage={packet:'+json.dumps(packet)+',ready:Promise.resolve(),metrics:{finished:false},time:0,pause(){},dispose(){},play:async()=>{},seek:async()=>{}};</script>').encode()
+                body = ('<style>body{margin:0;background:#16307d}</style><script>window.moviestarLiveStage={packet:'+json.dumps(packet)+',ready:Promise.resolve(),metrics:{finished:false},time:0,pause(){},dispose(){},play:async function(){this.played=true},seek:async()=>{}};</script>').encode()
             elif route.startswith('fonts/'):
                 body = files('moviestar').joinpath(route).read_bytes(); kind = 'font/ttf'
             else: self.send_error(404); return
@@ -75,6 +75,10 @@ try{
  await new Promise(resolve=>setTimeout(resolve,100));
  const raster=await b.evaluate(`(()=>{const rect=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return{width:rect.width,height:rect.height};})()`);
  assert.deepEqual(raster,{width:CANVAS[0],height:CANVAS[1]},'Authored raster stays at 1x under the reference override');
+ await b.click('#play');
+ await b.wait('window.movieStarPreview.stage.played === true',1000);
+ const afterClick=await b.evaluate(`(()=>{const rect=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return{width:rect.width,height:rect.height};})()`);
+ assert.deepEqual(afterClick,raster,'Reaching below-picture transport preserves the reference raster');
 }finally{await b.close();}
 '''
         prefix = ''.join('const '+k+'='+json.dumps(v)+';\n' for k,v in {'HELPER': helper, 'CHROME': str(_chrome_path()), 'OUT': str(tmp_path/'browser'), 'URL': f'http://127.0.0.1:{server.server_port}/projects/test/', 'CANVAS': canvas}.items())

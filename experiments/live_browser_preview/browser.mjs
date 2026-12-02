@@ -56,6 +56,9 @@ export class Browser {
     throw Error('Browser wait timed out: '+expression+'; '+JSON.stringify(last));
   }
   async click(selector){
+    // A 1:1 HD reference may extend beyond the viewport. Reach transport
+    // through a real visible user target instead of clicking offscreen.
+    await this.evaluate(`new Promise(resolve=>{document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(resolve));})`);
     const point=await this.evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await this.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
     await this.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
