@@ -11,7 +11,7 @@ from moviestar.spatial_layout import browser_available, _chrome_path
 
 
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
-@pytest.mark.parametrize('canvas', [(360, 640), (1280, 720)])
+@pytest.mark.parametrize('canvas', [(360, 640), (1280, 720), (1080, 1920), (1920, 1080)])
 def test_native_viewer_fits_and_centers_canvas_on_resize(tmp_path, canvas):
     width, height = canvas
     item = {'request_id': 'viewport', 'state_id': 'sha256:'+'a'*64,
@@ -68,6 +68,13 @@ try{
  await b.evaluate(`window.versionChanges=0;document.getElementById('version').focus();window.versionObserver=new MutationObserver(()=>window.versionChanges++);versionObserver.observe(document.getElementById('version'),{childList:true,subtree:true});`);
  await new Promise(resolve=>setTimeout(resolve,1000));
  assert.equal(await b.evaluate('window.versionChanges'),0,'Unchanged polls preserve a focused version picker');
+ // Match the real reference drivers' explicit 1:1 override. CSS width alone
+ // must not be silently reduced by a flex container, including at HD sizes.
+ await b.evaluate(`(()=>{const stage=document.getElementById('stage'),style=document.createElement('style');style.textContent='#stage{max-width:none!important;width:'+(${CANVAS[0]}+stage.offsetWidth-stage.clientWidth)+'px!important}';document.head.append(style);})()`);
+ await b.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+ await new Promise(resolve=>setTimeout(resolve,100));
+ const raster=await b.evaluate(`(()=>{const rect=document.querySelector('#stage iframe:not(.pending)').getBoundingClientRect();return{width:rect.width,height:rect.height};})()`);
+ assert.deepEqual(raster,{width:CANVAS[0],height:CANVAS[1]},'Authored raster stays at 1x under the reference override');
 }finally{await b.close();}
 '''
         prefix = ''.join('const '+k+'='+json.dumps(v)+';\n' for k,v in {'HELPER': helper, 'CHROME': str(_chrome_path()), 'OUT': str(tmp_path/'browser'), 'URL': f'http://127.0.0.1:{server.server_port}/projects/test/', 'CANVAS': canvas}.items())
