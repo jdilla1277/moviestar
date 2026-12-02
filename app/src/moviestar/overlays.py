@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 import re
 
+from .color_names import NAMED_COLORS
 from .fonts import resolve_font
 from .text_metrics import TextMeasurer
 from .timecodes import format_timecode, parse_timecode
@@ -43,6 +44,9 @@ def ffmpeg_color(value: str, alpha: float = 1.0) -> str:
     """Convert a CSS-ish color value to an ffmpeg color string with an
     explicit alpha component."""
     value = str(value).strip()
+    # Preserve the legacy ASS spelling while making it valid in drawtext too.
+    if value.lower() == "grey":
+        value = "gray"
     # CSS transparent is zero-alpha black, not an FFmpeg named color.
     # Multiplying by overlay/background opacity must leave it invisible.
     if value.lower() == "transparent":
@@ -51,6 +55,8 @@ def ffmpeg_color(value: str, alpha: float = 1.0) -> str:
     if value.lower().startswith(("rgb(", "rgba(")) and match is None:
         raise ValueError(f"Invalid RGB/RGBA color {value!r}.")
     if match:
+        if value.lower().startswith("rgba(") != (match.group(4) is not None):
+            raise ValueError(f"Invalid RGB/RGBA color {value!r}; rgb() needs three channels and rgba() needs an alpha.")
         r, g, b = (int(match.group(i)) for i in (1, 2, 3))
         if max(r, g, b) > 255:
             raise ValueError(f"RGB channels must be between 0 and 255: {value!r}.")
@@ -76,23 +82,33 @@ def ffmpeg_color(value: str, alpha: float = 1.0) -> str:
         raise ValueError(
             f"Unsupported color syntax {value!r}; use a color name, hex, rgb() or rgba()."
         )
+    elif value.lower() not in NAMED_COLORS:
+        raise ValueError(f"Unknown color {value!r}; use a supported named color, hex, rgb() or rgba().")
     alpha = min(max(alpha, 0.0), 1.0)
     return f"{value}@{round(alpha, 4)}"
 
 
-def validate_style_colors(resolved: dict) -> None:
+def validate_style_colors(resolved: dict, *, where: str = "style.resolved") -> None:
     """Reject malformed CSS colors before saving, preserving the style path."""
     colors = {key: resolved[key] for key in (
         "color", "background_color", "stroke_color", "highlight_color"
     ) if resolved.get(key) is not None}
-    shadow = _SHADOW_RE.fullmatch(str(resolved.get("text_shadow", "")))
+    shadow_value = resolved.get("text_shadow")
+    shadow = None
+    if shadow_value is not None and str(shadow_value).strip().lower() != "none":
+        shadow = _SHADOW_RE.fullmatch(str(shadow_value))
+        try:
+            if shadow is None or not all(math.isfinite(float(x)) for x in shadow.groups()[:3] if x is not None):
+                raise ValueError("invalid shadow")
+        except ValueError:
+            raise ValueError(f"{where}.text_shadow: use 'Xpx Ypx [BLURpx] color' or 'none'.") from None
     if shadow:
         colors["text_shadow"] = shadow.group(4)
     for key, value in colors.items():
         try:
             ffmpeg_color(value)
         except ValueError as exc:
-            raise ValueError(f"style.resolved.{key}: {exc}") from exc
+            raise ValueError(f"{where}.{key}: {exc}") from exc
 
 
 # CSS viewport units resolve against the render canvas, so one stored
@@ -470,6 +486,9 @@ def plan_overlays(
 
         resolved = record.get("style", {}).get("resolved", {})
         oid = record["id"]
+        validate_style_colors(resolved, where=f"{oid}.style.resolved")
+        if record.get("highlight", {}).get("color") is not None:
+            validate_style_colors({"color": record["highlight"]["color"]}, where=f"{oid}.highlight")
 
         font = resolve_font(
             resolved.get("font_family", "Inter"),

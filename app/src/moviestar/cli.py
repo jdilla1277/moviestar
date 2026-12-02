@@ -19482,6 +19482,14 @@ def _validate_imported_overlay_styles(spec: dict) -> None:
             raise ValueError(f"{where}.preset: must be a style preset name.")
         if css is not None and not isinstance(css, str):
             raise ValueError(f"{where}.css: must be a string or null.")
+        resolved = style.get("resolved")
+        if not isinstance(resolved, dict):
+            raise ValueError(f"{where}.resolved: missing complete derived styling.")
+        # Resolved-only imports are explicit, but must obey the same color grammar.
+        validate_style_colors(resolved, where=f"{where}.resolved")
+        highlight_color = (overlay.get("highlight") or {}).get("color")
+        if highlight_color is not None:
+            validate_style_colors({"color": highlight_color}, where=f"overlays[{index}].highlight")
         if not preset and not (css or "").strip():
             continue
         try:
@@ -19495,9 +19503,6 @@ def _validate_imported_overlay_styles(spec: dict) -> None:
             declared = _parse_overlay_css(css)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f"{where}: {exc}") from exc
-        resolved = style.get("resolved")
-        if not isinstance(resolved, dict):
-            raise ValueError(f"{where}.resolved: missing complete derived styling.")
         missing = sorted(set(expected) - set(resolved))
         if missing:
             raise ValueError(
@@ -24307,6 +24312,13 @@ def overlays(ctx: click.Context) -> None:
       transform (rotate/scale only), transform-origin,
       -moviestar-stroke (width + color, e.g. '4px black'),
       -moviestar-highlight-color
+
+    Colors accept standard named colors (case-insensitive), #RGB, #RRGGBB,
+    #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), and transparent. Embedded alpha
+    multiplies opacity; background alpha also multiplies background opacity.
+    text-shadow accepts one 'Xpx Ypx [BLURpx] color' or 'none'; blur remains
+    a reported rendering limitation. Malformed colors/shadows fail with the
+    style field path before saving, including resolved-only spec imports.
     """
     if ctx.invoked_subcommand is not None:
         return

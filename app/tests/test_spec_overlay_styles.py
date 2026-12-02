@@ -248,3 +248,30 @@ def test_cross_project_source_guard_precedes_style_resolution(project, monkeypat
     assert result.exit_code == 1
     assert "source IDs" in json.loads(result.stdout)["error"]
     assert snapshot(project) == before
+
+
+@pytest.mark.parametrize("resolved", [None, [], "not-an-object", 42, False])
+@pytest.mark.parametrize("resolved_only", [False, True])
+@pytest.mark.parametrize("dry", [False, True])
+def test_non_object_resolved_styles_return_structured_atomic_errors(
+    project, resolved, resolved_only, dry
+):
+    before = snapshot(project)
+    document = stored(project)
+    style = document["overlays"][0]["style"]
+    if resolved_only:
+        style.clear()
+    style["resolved"] = resolved
+    path = project / "bad-resolved.json"
+    path.write_text(json.dumps(document))
+    result = CliRunner().invoke(
+        cli, ["spec", "--edit", str(path), *(["--dry-run"] if dry else [])]
+    )
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert data["command"] == "spec"
+    assert "overlays[0].style.resolved" in data["error"]
+    assert "missing complete derived styling" in data["error"]
+    assert data["reason"] == "overlay_style_unresolved"
+    assert "overlays set" in data["hint"]
+    assert snapshot(project) == before
