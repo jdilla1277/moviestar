@@ -3,242 +3,256 @@
     "joined": {
       "state_id": "00000000-0000-4000-8000-000000000101",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 4,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "reordered": {
       "state_id": "00000000-0000-4000-8000-000000000102",
       "clips": [
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000},
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [4000, 14000], "duration_ms": 10000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [4000, 14000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-a-media-1": ["video", "dialogue"], "fixture-c-media-1": ["video"]}
     },
     "shortened": {
       "state_id": "00000000-0000-4000-8000-000000000103",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 18000]], "result_range_ms": [0, 3000], "duration_ms": 3000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [3000, 7000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [7000, 10000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [10000, 13000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 18000]], "result_range_ms": [0, 3000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [3000, 7000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [7000, 10000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [10000, 13000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 33000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 33000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 13000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "keep": {
       "state_id": "00000000-0000-4000-8000-000000000104",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 39000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 39000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 19000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "reanchored": {
       "state_id": "00000000-0000-4000-8000-000000000105",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 19000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "removed_rerouted": {
       "state_id": "00000000-0000-4000-8000-000000000106",
       "clips": [
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [4000, 7000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [7000, 10000], "duration_ms": 3000}
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [4000, 7000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [7000, 10000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_close", "source_anchor_ms": 50000, "result_anchor_ms": 0, "source_spans_ms": [[50000, 60000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_close", "source_anchor_ms": 50000, "result_anchor_ms": 0, "source_spans_ms": [[50000, 60000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_close", "anchor_binding": "clip"},
       "duration_ms": 10000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"], "fixture-a-media-1": ["video", "dialogue"]}
     },
     "removed_per_clip": {
       "state_id": "00000000-0000-4000-8000-000000000107",
       "clips": [
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [4000, 7000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [7000, 10000], "duration_ms": 3000}
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [4000, 7000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [7000, 10000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
       "dialogue": {"mode": "per_clip", "policy": "preserve_audible_clips_fill_silent_clips_with_silence"},
       "duration_ms": 10000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"], "fixture-a-media-1": ["video"]}
     },
     "duplicated": {
       "state_id": "00000000-0000-4000-8000-000000000108",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000},
-        {"clip_id": "clip_a_copy", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [20000, 30000], "duration_ms": 10000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_a_copy", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [20000, 30000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 50000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 50000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 30000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "legacy": {
       "state_id": "00000000-0000-4000-8000-000000000090",
       "clips": [
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000},
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000},
-        {"clip_id": null, "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": null, "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": null, "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": null, "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "legacy_resolved_view", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "legacy_resolved_view", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": null, "anchor_binding": "legacy_unidentified"},
       "duration_ms": 20000,
       "undo_remaining": 3,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "adopted": {
       "state_id": "00000000-0000-4000-8000-000000000109",
       "clips": [
-        {"clip_id": "clip_a_piece1", "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000},
-        {"clip_id": "clip_a_piece2", "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_a_piece1", "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_a_piece2", "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_piece1", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_piece1", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_piece1", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 4,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "undo_reorder": {
       "state_id": "00000000-0000-4000-8000-000000000110",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 4,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "undo_remove": {
       "state_id": "00000000-0000-4000-8000-000000000111",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 4,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "undo_retarget": {
       "state_id": "00000000-0000-4000-8000-000000000112",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
       "duration_ms": 20000,
       "undo_remaining": 4,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "undo_adopt": {
       "state_id": "00000000-0000-4000-8000-000000000113",
       "clips": [
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000},
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000},
-        {"clip_id": null, "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000},
-        {"clip_id": null, "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000},
-        {"clip_id": null, "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000}
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[15000, 20000]], "result_range_ms": [0, 5000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[25000, 30000]], "result_range_ms": [5000, 10000], "duration_ms": 5000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": null, "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": null, "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": null, "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
-      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "legacy_resolved_view", "coverage": "complete"},
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "legacy_resolved_view", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": null, "anchor_binding": "legacy_unidentified"},
       "duration_ms": 20000,
       "undo_remaining": 3,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
     },
     "sources_only": {
       "state_id": "00000000-0000-4000-8000-000000000089",
@@ -248,27 +262,260 @@
       "duration_ms": null,
       "undo_remaining": 3,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {}
     },
     "retarget_per_clip": {
       "state_id": "00000000-0000-4000-8000-000000000114",
       "clips": [
-        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000},
-        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000},
-        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000},
-        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000}
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
       ],
       "dialogue": {"mode": "per_clip", "policy": "preserve_audible_clips_fill_silent_clips_with_silence"},
       "duration_ms": 19000,
       "undo_remaining": 5,
       "sources": [
-        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1"},
-        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1"},
-        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1"}
-      ]
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "removed_preserved": {
+      "state_id": "00000000-0000-4000-8000-000000000115",
+      "clips": [
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [4000, 7000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [7000, 10000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 30000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "source_snapshot"},
+      "duration_ms": 10000,
+      "undo_remaining": 5,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"], "fixture-a-media-1": ["video", "dialogue"]}
+    },
+    "picture_only_preserved": {
+      "state_id": "00000000-0000-4000-8000-000000000116",
+      "clips": [
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 40000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 44000]], "result_range_ms": [10000, 20000], "duration_ms": 10000, "source_edit_state_id": "fixture-c-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": null, "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "source_snapshot"},
+      "duration_ms": 20000,
+      "undo_remaining": 5,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"], "fixture-a-media-1": ["dialogue"]}
+    },
+    "undo_preserve": {
+      "state_id": "00000000-0000-4000-8000-000000000117",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 20000,
+      "undo_remaining": 4,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "source_changed": {
+      "state_id": "00000000-0000-4000-8000-000000000120",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 6,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "source_changed_reordered": {
+      "state_id": "00000000-0000-4000-8000-000000000121",
+      "clips": [
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [4000, 13000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 7,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-a-media-1": ["video", "dialogue"], "fixture-c-media-1": ["video"]}
+    },
+    "source_changed_rebound": {
+      "state_id": "00000000-0000-4000-8000-000000000122",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 19000], [30000, 46000]], "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 7,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "source_changed_at15": {
+      "state_id": "00000000-0000-4000-8000-000000000123",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [0, 10000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [10000, 14000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 15000, "result_anchor_ms": 0, "source_spans_ms": [[15000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 20000,
+      "undo_remaining": 5,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "undo_rebind": {
+      "state_id": "00000000-0000-4000-8000-000000000124",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 6,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "reselected_kept": {
+      "state_id": "00000000-0000-4000-8000-000000000125",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 19000], [30000, 36000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-2"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 7,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "reselected_rebound": {
+      "state_id": "00000000-0000-4000-8000-000000000126",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 19000], [30000, 36000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-2"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 19000], [30000, 46000]], "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 7,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "undo_reselect_keep": {
+      "state_id": "00000000-0000-4000-8000-000000000127",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 6,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "undo_reselect_reanchor": {
+      "state_id": "00000000-0000-4000-8000-000000000128",
+      "clips": [
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[16000, 20000], [25000, 30000]], "result_range_ms": [0, 9000], "duration_ms": 9000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [9000, 13000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [13000, 16000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [16000, 19000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 40000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 19000,
+      "undo_remaining": 6,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 33000, "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}, {"source_edit_state_id": "fixture-a-cut-2", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]], "result_duration_ms": 33000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-a-media-1": ["video", "dialogue"], "fixture-b-media-1": ["video"], "fixture-c-media-1": ["video"]}
+    },
+    "reordered_wrong_dialogue": {
+      "state_id": "00000000-0000-4000-8000-000000000102",
+      "clips": [
+        {"clip_id": "clip_b", "source_id": "b", "source_spans_ms": [[30000, 34000]], "result_range_ms": [0, 4000], "duration_ms": 4000, "source_edit_state_id": "fixture-b-1"},
+        {"clip_id": "clip_a_open", "source_id": "a", "source_spans_ms": [[15000, 20000], [25000, 30000]], "result_range_ms": [4000, 14000], "duration_ms": 10000, "source_edit_state_id": "fixture-a-cut-1"},
+        {"clip_id": "clip_c", "source_id": "c", "source_spans_ms": [[34000, 37000]], "result_range_ms": [14000, 17000], "duration_ms": 3000, "source_edit_state_id": "fixture-c-1"},
+        {"clip_id": "clip_a_close", "source_id": "a", "source_spans_ms": [[50000, 53000]], "result_range_ms": [17000, 20000], "duration_ms": 3000, "source_edit_state_id": "fixture-a-cut-1"}
+      ],
+      "dialogue": {"mode": "continuous", "source_id": "a", "anchor_clip_id": "clip_a_open", "source_anchor_ms": 16000, "result_anchor_ms": 0, "source_spans_ms": [[16000, 20000], [25000, 41000]], "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "selection": "pinned_source_snapshot", "coverage": "complete", "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "anchor_origin_clip_id": "clip_a_open", "anchor_binding": "clip"},
+      "duration_ms": 20000,
+      "undo_remaining": 5,
+      "sources": [
+        {"source_id": "a", "original_duration_ms": 60000, "result_duration_ms": 40000, "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-a-cut-1", "media_dependency_id": "fixture-a-media-1", "retained_source_spans_ms": [[15000, 20000], [25000, 60000]], "result_duration_ms": 40000}]},
+        {"source_id": "b", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-b-1", "media_dependency_id": "fixture-b-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]},
+        {"source_id": "c", "original_duration_ms": 60000, "result_duration_ms": 60000, "retained_source_spans_ms": [[0, 60000]], "source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "edit_snapshots": [{"source_edit_state_id": "fixture-c-1", "media_dependency_id": "fixture-c-media-1", "retained_source_spans_ms": [[0, 60000]], "result_duration_ms": 60000}]}
+      ],
+      "active_dependency_roles": {"fixture-b-media-1": ["video"], "fixture-a-media-1": ["video", "dialogue"], "fixture-c-media-1": ["video"]}
     }
   },
   "cases": {
@@ -276,112 +523,142 @@
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_a_open"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
       "base": "joined",
       "target": "reordered",
-      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}]
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order"], "invariants": ["dialogue", "dialogue_content", "duration_ms", "clip_source_spans", "clip_sources", "clip_source_edits"]},
+      "review_windows": [{"from_ms": 3500, "to_ms": 4500, "at_ms": 4000, "reason": "Changed B-to-A join; inspect picture continuity and listen across it."}, {"from_ms": 13500, "to_ms": 14500, "at_ms": 14000, "reason": "Changed A-to-C join; check the intended picture/audio alignment."}]
     },
     "shorten": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 0, "to_ms": 3000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
       "base": "joined",
       "target": "shortened",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "dialogue", "dialogue_content", "duration_ms"], "invariants": ["clip_order", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "retarget-missing": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 1000, "to_ms": 10000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
       "base": "joined",
       "target": null,
       "warnings": [],
-      "error": {"code": "dialogue_anchor_decision_required", "message": "The selected clip start changed. Explicitly keep the saved audio, re-anchor, or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["keep", "reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "keep"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_open", "clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-keep.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-per-clip.json"]}, "retryable": false}
+      "error": {"code": "dialogue_anchor_decision_required", "message": "The selected clip start changed. Explicitly keep the saved audio, re-anchor, or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["keep", "reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "keep"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-1"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_open", "clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-keep.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/retarget-per-clip.json"]}, "retryable": false}
     },
     "retarget-keep": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 1000, "to_ms": 10000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "keep"}}},
       "base": "joined",
       "target": "keep",
-      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}]
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "dialogue", "dialogue_content", "duration_ms"], "invariants": ["clip_order", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "retarget-reanchor": {
-      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 1000, "to_ms": 10000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open"}}},
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 1000, "to_ms": 10000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-1"}}},
       "base": "joined",
       "target": "reanchored",
-      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}]
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "dialogue", "dialogue_content", "duration_ms"], "invariants": ["clip_order", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "remove-missing": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
       "base": "joined",
       "target": null,
       "warnings": [],
-      "error": {"code": "dialogue_anchor_removed", "message": "The dialogue anchor clip was removed. Choose a remaining anchor or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-per-clip.json"]}, "retryable": false}
+      "error": {"code": "dialogue_anchor_removed", "message": "The picture anchor was removed. Explicitly preserve its pinned dialogue, re-anchor, or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["preserve", "reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "preserve"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close", "source_edit_state_id": "fixture-a-cut-1"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-preserve.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-per-clip.json"]}, "retryable": false}
     },
     "remove-reanchor": {
-      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close"}}},
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close", "source_edit_state_id": "fixture-a-cut-1"}}},
       "base": "joined",
       "target": "removed_rerouted",
-      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}]
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "The audio anchor is explicit; inspect/listen to the resulting picture/audio alignment. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
     },
     "remove-per-clip": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "per_clip"}}},
       "base": "joined",
       "target": "removed_per_clip",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
     },
     "duplicate": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}, {"clip_id": "clip_a_copy", "duplicate_of": "clip_a_open"}]}},
       "base": "joined",
       "target": "duplicated",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
     },
     "noop": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
       "base": "joined",
       "target": "joined",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": [], "invariants": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"]},
+      "review_windows": []
     },
     "adopt-ids": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000090", "operation": {"type": "adopt_clip_ids"}},
       "base": "legacy",
       "target": "adopted",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["duration_ms"]},
+      "review_windows": []
     },
     "undo-reorder": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000102", "operation": {"type": "undo"}},
       "base": "reordered",
       "target": "undo_reorder",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order"], "invariants": ["dialogue", "dialogue_content", "duration_ms", "clip_source_spans", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "undo-remove": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000106", "operation": {"type": "undo"}},
       "base": "removed_rerouted",
       "target": "undo_remove",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
     },
     "undo-retarget": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000105", "operation": {"type": "undo"}},
       "base": "reanchored",
       "target": "undo_retarget",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "dialogue", "dialogue_content", "duration_ms"], "invariants": ["clip_order", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "undo-adopt": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000109", "operation": {"type": "undo"}},
       "base": "adopted",
       "target": "undo_adopt",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["duration_ms"]},
+      "review_windows": []
     },
     "assemble": {
-      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000089", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 0, "to_ms": 10000}}, {"clip_id": "clip_b", "selection": {"source_id": "b", "time_space": "source_result", "from_ms": 30000, "to_ms": 34000}}, {"clip_id": "clip_c", "selection": {"source_id": "c", "time_space": "source_result", "from_ms": 34000, "to_ms": 37000}}, {"clip_id": "clip_a_close", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 30000, "to_ms": 33000}}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open"}}},
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000089", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 0, "to_ms": 10000}}, {"clip_id": "clip_b", "selection": {"source_id": "b", "time_space": "source_result", "from_ms": 30000, "to_ms": 34000}}, {"clip_id": "clip_c", "selection": {"source_id": "c", "time_space": "source_result", "from_ms": 34000, "to_ms": 37000}}, {"clip_id": "clip_a_close", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 30000, "to_ms": 33000}}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-1"}}},
       "base": "sources_only",
       "target": "joined",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
     },
     "retarget-per-clip": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 1000, "to_ms": 10000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "per_clip"}}},
       "base": "joined",
       "target": "retarget_per_clip",
-      "warnings": []
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "dialogue", "dialogue_content", "duration_ms"], "invariants": ["clip_order", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
     },
     "remove-keep": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "keep"}}},
       "base": "joined",
       "target": null,
       "warnings": [],
-      "error": {"code": "dialogue_anchor_removed", "message": "The dialogue anchor clip was removed. Choose a remaining anchor or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-per-clip.json"]}, "retryable": false}
+      "error": {"code": "dialogue_anchor_removed", "message": "The picture anchor was removed. Explicitly preserve its pinned dialogue, re-anchor, or use clip audio.", "details": {"clip_id": "clip_a_open", "choices": ["preserve", "reanchor", "per_clip"], "operation_patches": [{"dialogue": {"decision": "preserve"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_close", "source_edit_state_id": "fixture-a-cut-1"}}, {"dialogue": {"decision": "per_clip"}}], "modelled_anchor_clip_ids": ["clip_a_close"], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-preserve.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-reanchor.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/remove-per-clip.json"]}, "retryable": false}
     },
     "extend-too-far": {
       "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "from_ms": 0, "to_ms": 40000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
@@ -389,6 +666,123 @@
       "target": null,
       "warnings": [],
       "error": {"code": "dialogue_coverage_insufficient", "message": "The result needs 50 seconds, but the pinned surviving dialogue has 40 seconds. Shorten the sequence, bind adequate dialogue explicitly, or use clip audio.", "details": {"required_ms": 50000, "available_ms": 40000}, "retryable": false}
+    },
+    "remove-preserve": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "preserve"}}},
+      "base": "joined",
+      "target": "removed_preserved",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"], "invariants": []},
+      "review_windows": []
+    },
+    "picture-only-preserve": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000101", "operation": {"type": "join", "clips": [{"clip_id": "clip_b", "selection": {"source_id": "b", "time_space": "source_result", "from_ms": 30000, "to_ms": 40000}}, {"clip_id": "clip_c", "selection": {"source_id": "c", "time_space": "source_result", "from_ms": 34000, "to_ms": 44000}}], "dialogue": {"decision": "preserve"}}},
+      "base": "joined",
+      "target": "picture_only_preserved",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue"], "invariants": ["dialogue_content", "duration_ms"]},
+      "review_windows": [{"from_ms": 9000, "to_ms": 11000, "at_ms": 10000, "reason": "Replacement B-to-C picture join; A dialogue must continue without a jump."}]
+    },
+    "undo-preserve": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000116", "operation": {"type": "undo"}},
+      "base": "picture_only_preserved",
+      "target": "undo_preserve",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue"], "invariants": ["dialogue_content", "duration_ms"]},
+      "review_windows": []
+    },
+    "reorder-after-source-change": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_b"}, {"clip_id": "clip_a_open"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
+      "base": "source_changed",
+      "target": "source_changed_reordered",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_order"], "invariants": ["dialogue", "dialogue_content", "duration_ms", "clip_source_spans", "clip_sources", "clip_source_edits"]},
+      "review_windows": []
+    },
+    "keep-after-source-change": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "keep"}}},
+      "base": "source_changed",
+      "target": "source_changed",
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": [], "invariants": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"]},
+      "review_windows": []
+    },
+    "reanchor-old-snapshot": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-1"}}},
+      "base": "source_changed",
+      "target": "source_changed",
+      "warnings": [],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": [], "invariants": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content", "duration_ms"]},
+      "review_windows": []
+    },
+    "reanchor-new-snapshot": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-2"}}},
+      "base": "source_changed",
+      "target": "source_changed_rebound",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["dialogue", "dialogue_content"], "invariants": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "duration_ms"]},
+      "review_windows": [{"from_ms": 2500, "to_ms": 3500, "at_ms": 3000, "reason": "Chosen edit2 jumps from source19s to30s here; listen and check picture/audio alignment."}]
+    },
+    "reanchor-missing-snapshot": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open"}}},
+      "base": "source_changed",
+      "target": null,
+      "warnings": [],
+      "error": {"code": "dialogue_snapshot_required", "message": "Name an exact retained source_edit_state_id; there is no latest/default re-anchor.", "details": {"available_source_edit_state_ids": ["fixture-a-cut-1", "fixture-a-cut-2"], "old_source_edit_state_id": "fixture-a-cut-1", "operation_patches": [{"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-1"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-2"}}], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/reanchor-old-snapshot.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/reanchor-new-snapshot.json"]}, "retryable": false}
+    },
+    "reanchor-absent-point": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000123", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open"}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-2"}}},
+      "base": "source_changed_at15",
+      "target": null,
+      "warnings": [],
+      "error": {"code": "dialogue_anchor_outside_snapshot", "message": "Source15s is absent from the chosen edit. Do not snap to16s. Keep the old route, choose another anchor/snapshot, or reselect explicitly.", "details": {"source_anchor_ms": 15000, "source_edit_state_id": "fixture-a-cut-2", "retained_source_spans_ms": [[16000, 19000], [30000, 60000]]}, "retryable": false}
+    },
+    "undo-rebind": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000122", "operation": {"type": "undo"}},
+      "base": "source_changed_rebound",
+      "target": "undo_rebind",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["dialogue", "dialogue_content"], "invariants": ["clip_order", "clip_sources", "clip_source_spans", "clip_source_edits", "duration_ms"]},
+      "review_windows": []
+    },
+    "reselect-missing": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "source_edit_state_id": "fixture-a-cut-2", "from_ms": 0, "to_ms": 9000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}]}},
+      "base": "source_changed",
+      "target": null,
+      "warnings": [],
+      "error": {"code": "dialogue_anchor_decision_required", "message": "The picture anchor selected a different source edit, even though its original start is still16s. Choose the audio snapshot explicitly.", "details": {"choices": ["keep", "reanchor", "per_clip"], "old_source_edit_state_id": "fixture-a-cut-1", "proposed_clip_source_edit_state_id": "fixture-a-cut-2", "operation_patches": [{"dialogue": {"decision": "keep"}}, {"dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-2"}}], "next_commands": ["python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/reselect-keep.json", "python experiments/multi_source_identity_surface/surface.py validate --request experiments/multi_source_identity_surface/requests/reselect-reanchor.json"]}, "retryable": false}
+    },
+    "reselect-keep": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "source_edit_state_id": "fixture-a-cut-2", "from_ms": 0, "to_ms": 9000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "keep"}}},
+      "base": "source_changed",
+      "target": "reselected_kept",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "clip_source_edits"], "invariants": ["clip_order", "clip_sources", "dialogue", "dialogue_content", "duration_ms"]},
+      "review_windows": []
+    },
+    "reselect-reanchor": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000120", "operation": {"type": "join", "clips": [{"clip_id": "clip_a_open", "selection": {"source_id": "a", "time_space": "source_result", "source_edit_state_id": "fixture-a-cut-2", "from_ms": 0, "to_ms": 9000}}, {"clip_id": "clip_b"}, {"clip_id": "clip_c"}, {"clip_id": "clip_a_close"}], "dialogue": {"decision": "reanchor", "anchor_clip_id": "clip_a_open", "source_edit_state_id": "fixture-a-cut-2"}}},
+      "base": "source_changed",
+      "target": "reselected_rebound",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["clip_order", "clip_sources", "duration_ms"]},
+      "review_windows": [{"from_ms": 2500, "to_ms": 3500, "at_ms": 3000, "reason": "Chosen edit2 jumps from source19s to30s here; listen and check picture/audio alignment."}]
+    },
+    "undo-reselect-keep": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000125", "operation": {"type": "undo"}},
+      "base": "reselected_kept",
+      "target": "undo_reselect_keep",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "clip_source_edits"], "invariants": ["clip_order", "clip_sources", "dialogue", "dialogue_content", "duration_ms"]},
+      "review_windows": []
+    },
+    "undo-reselect-reanchor": {
+      "request": {"contract_version": "cloud-editing-v1", "expected_base_revision": "00000000-0000-4000-8000-000000000126", "operation": {"type": "undo"}},
+      "base": "reselected_rebound",
+      "target": "undo_reselect_reanchor",
+      "warnings": [{"code": "dialogue_sync_review_required", "message": "Verify picture/audio alignment from actual media. Metadata does not establish lip sync."}],
+      "expectations": {"scope": "all_modelled_saved_instructions", "changes": ["clip_source_spans", "clip_source_edits", "dialogue", "dialogue_content"], "invariants": ["clip_order", "clip_sources", "duration_ms"]},
+      "review_windows": []
     }
   }
 }

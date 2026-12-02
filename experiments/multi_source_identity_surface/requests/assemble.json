@@ -43,7 +43,8 @@
     ],
     "dialogue": {
       "decision": "reanchor",
-      "anchor_clip_id": "clip_a_open"
+      "anchor_clip_id": "clip_a_open",
+      "source_edit_state_id": "fixture-a-cut-1"
     }
   }
 }
