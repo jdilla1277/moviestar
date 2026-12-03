@@ -174,6 +174,7 @@ def read_snapshot(root, start, end):
     from moviestar.resolved import resolve_project
     from moviestar.spatial_model import spatial_state_id
     from moviestar.spec import load_spec
+    from moviestar.timecodes import TIMING_EPSILON_S
 
     spec = load_spec(root)
     project = load_project(root)
@@ -183,7 +184,7 @@ def read_snapshot(root, start, end):
     # on disk; omit it from dependency scans, queue copies and worker packets.
     spec = {**spec, "revisions": []}
     timeline = resolve_project(project, spec)
-    if not 0 <= start < end <= timeline.duration_s:
+    if not (0 <= start < end and end <= timeline.duration_s + TIMING_EPSILON_S):
         raise ValueError(f"Preview range must be within 0–{timeline.duration_s:g} seconds; restart with a new range.")
     canvas = timeline.canvas
     width, height = canvas["width"], canvas["height"]

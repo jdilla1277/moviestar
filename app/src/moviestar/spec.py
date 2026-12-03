@@ -207,10 +207,11 @@ class TimelineStep:
 
 
 def parse_timecode_string(text: str, where: str) -> float:
-    """Parse an on-disk timecode string ("H:MM:SS.mmm") to seconds.
+    """Parse an on-disk timecode without discarding fractional precision.
 
     Schema validation rejects malformed strings up front; this is the
-    runtime parser used by the resolver.
+    runtime parser used by the resolver. Scene ranges may carry up to twelve
+    fractional digits; historical millisecond strings remain unchanged.
     """
     try:
         h_str, m_str, s_str = text.split(":")
@@ -219,7 +220,7 @@ def parse_timecode_string(text: str, where: str) -> float:
         raise SpecValidationError(
             f"{where}: malformed timecode {text!r} (expected H:MM:SS.mmm)"
         ) from exc
-    return round(seconds, 3)
+    return seconds
 
 
 def _format_timecode_string(seconds: float) -> str:
@@ -562,7 +563,7 @@ def _validate_layout_composition(
                     f"{slot_loc}: 'source_from' ({from_s}s) must be before "
                     f"'source_to' ({to_s}s)"
                 )
-            durations.add(round(to_s - from_s, 3))
+            durations.add(round(to_s - from_s, 9))
             if "framing" in slot:
                 _validate_framing(slot["framing"], f"{slot_loc}.framing")
         missing = expected_slots - seen_slots
@@ -2292,6 +2293,7 @@ def result_to_source_time(
     result_seconds: float,
     *,
     at_end: bool = False,
+    precision: int = 3,
 ) -> float:
     """Map a result-time second back to source-time given a segment list.
 
@@ -2304,6 +2306,9 @@ def result_to_source_time(
     Pass ``at_end=True`` when ``result_seconds`` ends a range: a seam
     then maps to the end of the earlier segment, so a range that stops
     at a cut does not reach across the hole.
+
+    Scene authoring passes ``precision=12`` to preserve frame-aligned source
+    ranges. Legacy callers retain their millisecond mapping contract.
 
     Raises :class:`SpecValidationError` if ``result_seconds`` is
     negative or past the total result duration. A small float-rounding
@@ -2332,7 +2337,7 @@ def result_to_source_time(
             owns = result_seconds < seg_end
         if owns:
             offset = max(0.0, result_seconds - cursor)
-            return round(seg_from + offset, 3)
+            return round(seg_from + offset, precision)
         cursor = seg_end
     raise SpecValidationError(
         f"result_seconds {result_seconds}s exceeds total result duration "
@@ -3296,18 +3301,18 @@ def set_scene_composition(
                     f"source range, so end the slot at {seams[0]}s and "
                     f"continue in a new scene"
                 )
-            src_from = result_to_source_time(timeline.source_segments, result_from)
+            src_from = result_to_source_time(timeline.source_segments, result_from, precision=12)
             src_to = result_to_source_time(
-                timeline.source_segments, result_to, at_end=True
+                timeline.source_segments, result_to, at_end=True, precision=12
             )
             source_ranges_by_slot[slot_name] = (src_from, src_to)
-            duration = round(result_to - result_from, 3)
+            duration = round(result_to - result_from, 9)
             durations.add(duration)
             record = {
                 "slot": slot_name,
                 "source": sid,
-                "source_from": _format_timecode_string(src_from),
-                "source_to": _format_timecode_string(src_to),
+                "source_from": format_timecode(src_from, precision=12)["text"],
+                "source_to": format_timecode(src_to, precision=12)["text"],
             }
             if framing is not None:
                 record["framing"] = framing

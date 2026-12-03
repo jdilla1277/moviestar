@@ -47,7 +47,9 @@ def prepare_preset(spec, project, timeline, span, start, end, fail):
                 'width': region['width']+2*pad, 'height': region['height']+2*pad},
             'style': {'border_radius': outer_radius, 'background_color': border.get('color', 'black')},
             'children': [media]})
-    identity = span.scene_id
+    # Repeated-flag scene authoring can predate stable scene IDs. Keep its
+    # transient descriptor addressable without changing the saved document.
+    identity = span.scene_id or f"scene_{span.scene_index}"
     def address(children, path):
         for node in children:
             node['occurrence_path'] = [*path, node['id']]

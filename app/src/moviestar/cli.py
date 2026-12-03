@@ -6112,8 +6112,19 @@ def _scene_video_render_artifacts(
         **({'render_transitions': True} if render_transitions else {}),
     )
     # Both renderers must own the same global samples before concat can
-    # preserve every frame. Preset-only projects keep their existing path.
-    global_frame_grid = bool((spec.get('spatial') or {}).get('scenes'))
+    # preserve every frame. Precise scene cuts also need this path when their
+    # pictures use presets: per-clip CFR rounding can repeat a final frame.
+    precise_ranges = any(
+        round(slot[key], 3) != slot[key]
+        for plan in render_plans for slot in plan['render_slots']
+        for key in ('source_from', 'source_to')
+    )
+    from moviestar.frame_grid import is_frame_aligned
+    precise_frame_cuts = precise_ranges and all(
+        is_frame_aligned(plan[key], plan['output_fps'])
+        for plan in render_plans for key in ('result_start_s', 'result_end_s')
+    )
+    global_frame_grid = bool((spec.get('spatial') or {}).get('scenes')) or precise_frame_cuts
     if global_frame_grid:
         from moviestar.spatial_video import _frame_window
         for render_plan in render_plans:
@@ -6123,7 +6134,7 @@ def _scene_video_render_artifacts(
             start = render_plan['result_start_s'] - render_plan.get('transition_preroll', 0)
             render_plan['video_sample_offset'] = max(0.0, first / render_plan['output_fps'] - start)
             scene_id = render_plan['scene'].get('id')
-            if scene_id not in spec['spatial']['scenes']:
+            if scene_id not in (spec.get('spatial') or {}).get('scenes', {}):
                 render_plan['preset_sample_offset'] = render_plan['video_sample_offset']
     # Scene clips render separately then concat, so each scene's
     # overlay plan is windowed to that scene's global result range;
@@ -9587,10 +9598,10 @@ def _paced_segment_render_plan(
                 ),
                 "source": resolved_slot.source_id,
                 "source_range": {
-                    "from": format_timecode(resolved_slot.source_from_s),
-                    "to": format_timecode(resolved_slot.source_to_s),
+                    "from": format_timecode(resolved_slot.source_from_s, precision=12),
+                    "to": format_timecode(resolved_slot.source_to_s, precision=12),
                     "duration": format_timecode(
-                        resolved_slot.consumes_source_s
+                        resolved_slot.consumes_source_s, precision=12
                     ),
                 },
                 "effective_speed": resolved_slot.speed,
@@ -10606,9 +10617,9 @@ SCENE_SLOT_DURATION_MISMATCH_HINT = (
 
 def _scene_result_range(start_s: float, duration_s: float) -> dict:
     return {
-        "from": format_timecode(start_s),
-        "to": format_timecode(start_s + duration_s),
-        "duration": format_timecode(duration_s),
+        "from": format_timecode(start_s, precision=12),
+        "to": format_timecode(start_s + duration_s, precision=12),
+        "duration": format_timecode(duration_s, precision=12),
     }
 
 
@@ -13072,6 +13083,8 @@ def scenes_set(
         scenes_out = scene_plan["scenes"]
         duration_s = scene_plan["composition_duration"]
         slots_count = scene_plan["slots_count"]
+        from moviestar.frame_grid import scene_boundary_warnings
+        frame_warnings = scene_boundary_warnings(resolve_project(project, new_spec))
     except _SceneFileSchemaError as exc:
         assert scene_file is not None
         _scene_file_validation_exit(scene_file, exc.errors)
@@ -13129,11 +13142,13 @@ def scenes_set(
         "scenes_count": len(scenes_out),
         "slots_count": slots_count,
         "geometry_preserved": geometry_preserved,
-        "composition_duration": format_timecode(duration_s),
+        "composition_duration": format_timecode(duration_s, precision=12),
         "scenes": scenes_out,
         "motion_lifecycle": motion_lifecycle,
         "camera_changes": camera_changes,
     }
+    if frame_warnings:
+        result["warnings"] = frame_warnings
     if dry_run:
         result["dry_run"] = True
         result["hint"] = (

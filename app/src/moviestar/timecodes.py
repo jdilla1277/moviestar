@@ -12,6 +12,11 @@ If `fps` is supplied, it also includes "frame".
 from __future__ import annotations
 
 
+# Arithmetic/serialization noise, not frame admission tolerance. This is below
+# one ten-millionth of a frame even at 60 fps; authored edits are never snapped.
+TIMING_EPSILON_S = 1e-9
+
+
 # Suffix appended to format-error messages so the error itself teaches
 # the accepted forms. Issue #26: every other error in the codebase
 # teaches; the timecode error was the exception until now.
@@ -64,7 +69,7 @@ def parse_timecode(value: str) -> float:
     return result
 
 
-def format_timecode(seconds: float, fps: float | None = None) -> dict:
+def format_timecode(seconds: float, fps: float | None = None, *, precision: int = 3) -> dict:
     """Format float seconds into a verbose timecode dict.
 
     Returns {"text": "H:MM:SS.mmm", "seconds": float}
@@ -73,20 +78,29 @@ def format_timecode(seconds: float, fps: float | None = None) -> dict:
     Round before splitting hours/minutes so carries agree with the numeric
     field. Frame indexes retain the original input precision.
 
-    Seconds is rounded to milliseconds (3 decimal places) to match the
+    Seconds defaults to milliseconds (3 decimal places) to match the
     text field's precision. This keeps arithmetic like from_s + i * interval
     from leaking float-representation noise ("42.870000000000005") into
-    output JSON and downstream artifacts like cache-dir names.
+    output JSON and downstream artifacts like cache-dir names. Scene callers
+    may request up to twelve decimal places; redundant trailing zeros are
+    omitted beyond the first three.
     """
-    rounded_seconds = round(seconds, 3)
+    # Scene authoring uses twelve decimal places so ordinary frame boundaries
+    # (including NTSC rates) survive persistence. Display callers retain the
+    # historical millisecond contract unless they explicitly request precision.
+    if not 3 <= precision <= 12:
+        raise ValueError("timecode precision must be between 3 and 12")
+    rounded_seconds = round(seconds, precision)
     # Convert the declared precision to integer ticks before splitting. The
     # integer conversion removes multiplication noise (e.g. 1.001 * 1000);
     # it does not round the original input to a different precision.
-    milliseconds = round(rounded_seconds * 1000)
-    hours, remainder = divmod(milliseconds, 3_600_000)
-    minutes, remainder = divmod(remainder, 60_000)
-    secs, millis = divmod(remainder, 1000)
-    text = f"{hours}:{minutes:02d}:{secs:02d}.{millis:03d}"
+    scale = 10 ** precision
+    ticks = round(rounded_seconds * scale)
+    hours, remainder = divmod(ticks, 3600 * scale)
+    minutes, remainder = divmod(remainder, 60 * scale)
+    secs, fraction = divmod(remainder, scale)
+    decimals = f"{fraction:0{precision}d}".rstrip('0').ljust(3, '0')
+    text = f"{hours}:{minutes:02d}:{secs:02d}.{decimals}"
     result: dict = {"text": text, "seconds": rounded_seconds}
     if fps is not None:
         result["frame"] = int(round(seconds * fps))

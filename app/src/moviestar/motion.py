@@ -28,7 +28,9 @@ class PacingResolutionError(SpecValidationError):
 
 
 def _round(value: float) -> float:
-    return round(float(value), 6)
+    # Keep scene/source clocks on their authored frame grid. Microsecond
+    # rounding accumulates across cuts and can exceed native's strict gate.
+    return round(float(value), 12)
 
 
 def _seconds(value, where: str) -> float:
@@ -36,7 +38,10 @@ def _seconds(value, where: str) -> float:
         raise PacingResolutionError(f"{where}: expected a timecode")
     if isinstance(value, (int, float)):
         return _round(value)
-    return parse_timecode_string(value, where)
+    # Pacing's existing string form is millisecond based (including its hold
+    # endpoint rules). Scene source ranges bypass this helper and retain their
+    # full stored precision; numeric pacing inputs also retain their precision.
+    return round(parse_timecode_string(value, where), 3)
 
 
 def _timecode(seconds: float) -> str:

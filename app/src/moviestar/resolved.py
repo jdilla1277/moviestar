@@ -35,6 +35,7 @@ import math
 from dataclasses import dataclass, field, replace
 
 from moviestar.motion import resolve_pacing
+from moviestar.timecodes import TIMING_EPSILON_S
 from moviestar.spec import (
     composition_shape,
     layout_regions,
@@ -129,7 +130,7 @@ class ResolvedSpan:
 
     @property
     def duration_s(self) -> float:
-        return round(self.end_s - self.start_s, 6)
+        return round(self.end_s - self.start_s, 12)
 
     def slot(self, name: str) -> ResolvedSlot | None:
         for slot in self.slots:
@@ -164,7 +165,7 @@ class ResolvedProject:
             raise ResolvedProjectError("Project resolves to an empty timeline.")
         last = len(self.spans) - 1
         for i, span in enumerate(self.spans):
-            if at_s < span.end_s or i == last:
+            if at_s < span.end_s - TIMING_EPSILON_S or i == last:
                 return span
         return self.spans[last]
 
@@ -174,7 +175,8 @@ class ResolvedProject:
         return [
             span
             for span in self.spans
-            if span.end_s > start_s and span.start_s < end_s
+            if span.end_s > start_s + TIMING_EPSILON_S
+            and span.start_s < end_s - TIMING_EPSILON_S
         ]
 
 

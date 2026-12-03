@@ -1191,7 +1191,7 @@ def build_last_video_packet_timestamp_command(
         "-select_streams", "v:0",
         "-read_intervals", f"{timestamp}%{timestamp}",
         "-show_packets",
-        "-show_entries", "packet=pts_time",
+        "-show_entries", "packet=pts,pts_time:stream=time_base",
         "-of", "json",
         video_path,
     ]
@@ -1220,10 +1220,17 @@ def probe_last_video_packet_timestamp(
     if result.returncode != 0:
         raise RuntimeError(_failure_message("ffprobe", result))
     data = json.loads(result.stdout)
+    try:
+        time_base = Fraction(data['streams'][0]['time_base'])
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+        time_base = None
     timestamps: list[float] = []
     for packet in data.get("packets", []):
         try:
-            timestamp = float(packet["pts_time"])
+            # pts_time is printed to microseconds: e.g. 2/30 becomes
+            # .066667. That changes the phase of a frame-aligned source seek.
+            timestamp = (float(int(packet['pts']) * time_base) if time_base is not None
+                         else float(packet['pts_time']))
         except (KeyError, TypeError, ValueError):
             continue
         if timestamp <= at_s + 1e-9:
