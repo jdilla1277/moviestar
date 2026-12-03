@@ -661,16 +661,21 @@ def model_layouts_delete(layout_id: str, expected_state_id: str | None, dry_run:
 
 @model.command("apply")
 @click.argument("document", type=click.Path(path_type=Path))
-def model_apply(document: Path) -> None:
+@click.option("--dry-run", is_flag=True, help="Validate the replacement and report its planned revision without saving.")
+def model_apply(document: Path, dry_run: bool) -> None:
     """Replace the spatial document with a JSON file, recording one undo step.
 
     DOCUMENT contains definitions, scenes, and optional image assets. A scene
     key must be an existing ID in the composition timeline. Incomplete input
     bindings may be saved and diagnosed by `model inspect`.
+    Both modes check structure and supported layout/style properties, including
+    inactive format rules and unused definitions, without starting a browser.
+    Geometry, caption fit and media availability are checked during rendering.
     """
     from moviestar.cli import _error_exit
     from moviestar.spatial_model import SpatialModelError, spatial_state_id
-    from moviestar.spec import SpecValidationError, load_spec, save_spec
+    from moviestar.spatial_layout import SpatialLayoutError, validate_spatial_design
+    from moviestar.spec import SpecValidationError, append_revision, load_spec, save_spec, validate_spec
 
     try:
         spatial = json.loads(document.read_text())
@@ -684,15 +689,18 @@ def model_apply(document: Path) -> None:
         _error_exit("composition model apply", str(exc))
     if spec is None:
         _error_exit("composition model apply", "No spec.json found. Load a project first.")
-    spec["spatial"] = spatial
+    proposed = {**spec, "spatial": spatial}
     try:
+        candidate = append_revision(spec, proposed, "composition model apply")
+        validate_spec(candidate)
+        validate_spatial_design(spatial)
         # A successful apply promises an identity. Check it before the durable
         # write, including opaque metadata the structural schema may retain.
-        state_id = spatial_state_id(spec)
-        saved = save_spec(spec, command="composition model apply")
-    except (SpecValidationError, SpatialModelError) as exc:
+        state_id = spatial_state_id(candidate)
+        saved = candidate if dry_run else save_spec(proposed, command="composition model apply")
+    except (SpecValidationError, SpatialModelError, SpatialLayoutError) as exc:
         _error_exit("composition model apply", str(exc))
-    click.echo(json.dumps({"status": "saved", "writes_spec": True,
+    click.echo(json.dumps({"status": "preview" if dry_run else "saved", "writes_spec": not dry_run,
                            "revision": len(saved["revisions"]),
                            "state_id": state_id,
                            "definitions": sorted(spatial.get("definitions", {})),
