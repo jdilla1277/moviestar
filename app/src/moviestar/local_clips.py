@@ -1,7 +1,7 @@
 """Local concat transport and independent saved-document confirmation."""
 import json
 
-from moviestar.logical_clips import prepare_clips, clip_summary, digest
+from moviestar.logical_clips import prepare_clips, clip_summary, digest, clip_change_plan
 from moviestar.spec import (REVISION_FIELDS, append_revision, validate_spec, save_spec,
                             load_spec, SpecValidationError)
 
@@ -29,18 +29,8 @@ def run(project,spec,operation,dry_run):
     projected=append_revision(spec,candidate,'concat')
     validate_spec(projected)
     current=clip_summary(spec);after=clip_summary(candidate)
-    review_points=set()
-    if operation['type']=='join':
-        previous={c['clip_id']:c for c in current}
-        total=after[-1]['result_range_ms'][1] if after else 0
-        for clip in after:
-            if previous.get(clip['clip_id'])==clip:continue
-            cursor=clip['result_range_ms'][0]
-            review_points.add(cursor)
-            for start,end in clip['source_spans_ms']:
-                cursor+=end-start
-                review_points.add(cursor)
-        review_points={at for at in review_points if 0<at<total}
+    shared_plan=clip_change_plan(spec,candidate)
+    review_points=set(shared_plan['review_at_ms']) if operation['type']=='join' else set()
     result=dict(command='concat',status='validated' if dry_run else 'unchanged',changes=bool(changed),
                 dry_run=dry_run,writes_spec=False,changed_fields=changed,
                 current_undo_remaining=len(spec.get('revisions',[])),

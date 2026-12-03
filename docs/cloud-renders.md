@@ -20,7 +20,7 @@ to hear the restoration; earlier outputs retain their original settings and URLs
 Saving/undoing remains unmetered, while each deliberately new render uses the
 existing allowance. Retried original render keys recover the same job/output.
 
-The Cloud profiles support one owned ready MP4 and trim instructions.
+The Cloud profiles support owned ready MP4s, source trim instructions and, when advertised by the service, stable multi-source clip joins. Multi-source rendering uses the account-based profiles; preview and full quality refer to the same exact saved revision. Each active source is independently pinned and staged; unused undo-restorable inputs remain authorized dependencies without being downloaded.
 Separately enrolled qualified workers also apply saved source-dialogue gain/mute.
 Layouts, captions, added audio tracks and audio fades remain unsupported.
 Read `moviestar cloud edits capabilities`: `environment` identifies the connected
