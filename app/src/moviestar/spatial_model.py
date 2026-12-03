@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
-from math import ceil, isfinite
+from math import isfinite
+from moviestar.frame_grid import frame_ceiling
+from moviestar.timecodes import TIMING_EPSILON_S
 from typing import TYPE_CHECKING
 
 from moviestar.json_identity import canonical_json
@@ -653,7 +655,7 @@ def spatial_frame_sample_time(timeline: ResolvedProject, result_time_s: float) -
     if timeline.shape != "scenes":
         _fail("spatial frame", "requires a scene composition timeline")
     if result_time_s == timeline.duration_s:
-        frame_count = ceil(round(timeline.duration_s * timeline.output_fps, 9))
+        frame_count = frame_ceiling(timeline.duration_s, timeline.output_fps)
         return max(0, frame_count - 1) / timeline.output_fps
     return result_time_s
 
@@ -701,7 +703,7 @@ def compile_spatial_scene_frame(spec: dict, timeline: ResolvedProject, scene_ind
     spans = [span for span in timeline.spans if span.scene_index == scene_index]
     if not spans:
         _fail('scene index', 'has no resolved spans')
-    lookup_time = round(spans[0].scene_start_s + scene_time_s, 6)
+    lookup_time = round(spans[0].scene_start_s + scene_time_s, 12)
     span = next((span for span in spans if span.start_s <= lookup_time < span.end_s),
                 spans[0] if scene_time_s < 0 else spans[-1])
     return _compile_scene_frame(spec, timeline, span, lookup_time, lookup_time,
@@ -710,9 +712,14 @@ def compile_spatial_scene_frame(spec: dict, timeline: ResolvedProject, scene_ind
 
 def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, source_durations,
                          *, transition_handles=False):
-    scene_duration = round(span.scene_end_s - span.scene_start_s, 6)
+    scene_duration = round(span.scene_end_s - span.scene_start_s, 12)
     local = lookup_time - span.scene_start_s
-    scene_time = round(max(0, min(scene_duration, local)), 6)
+    if abs(local) <= TIMING_EPSILON_S:
+        # A global frame sample and its serialized owning scene can differ by
+        # picoseconds. Do not turn the first source frame into a negative-time
+        # transition handle or hide content at the scene's exact beginning.
+        lookup_time, local = span.scene_start_s, 0.0
+    scene_time = round(max(0, min(scene_duration, local)), 12)
     from moviestar.spec import parse_timecode_string
 
     authored_scene = spec["composition"][span.scene_index]
@@ -723,15 +730,15 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
             _fail("spatial frame", "resolved scene has no pacing reference slot")
         source_start = parse_timecode_string(first_slot["source_from"], "slot.source_from")
         source_end = parse_timecode_string(first_slot["source_to"], "slot.source_to")
-        scene_source_duration = round(source_end - source_start, 6)
+        scene_source_duration = round(source_end - source_start, 12)
         scene_source_time = round(
             slot.source_from_s - source_start
-            + (0 if slot.held else (lookup_time - span.start_s) * slot.speed), 6
+            + (0 if slot.held else (lookup_time - span.start_s) * slot.speed), 12
         )
     else:
         # No carrier footage: content and motion share ordinary scene time.
         scene_source_duration = scene_duration
-        scene_source_time = round(local, 6)
+        scene_source_time = round(local, 12)
     expanded = expand_spatial_scene(spec, span.scene_id)
     diagnostics = expanded["diagnostics"]
     durations = source_durations or {}
@@ -759,11 +766,11 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
                                             "source_end_s": source["end"],
                                             "asset_duration_s": durations[asset_id]})
                     else:
-                        duration = round(source["end"] - source["start"], 6)
+                        duration = round(source["end"] - source["start"], 12)
                         visible = 0 <= scene_source_time < duration
                         outside = local < 0 or local >= scene_duration
                         if transition_handles and outside and (local < 0 or duration >= scene_source_duration):
-                            requested = round(source['start'] + scene_source_time, 6)
+                            requested = round(source['start'] + scene_source_time, 12)
                             available = durations.get(asset_id)
                             if requested < 0 or available is None or requested >= available:
                                 diagnostics.append({'code': 'insufficient_spatial_transition_handle',
@@ -772,7 +779,7 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
                             visible = True
                         node["media"] = {
                             "asset_id": asset_id,
-                            "source_time_s": round(source["start"] + scene_source_time, 6) if visible else None,
+                            "source_time_s": round(source["start"] + scene_source_time, 12) if visible else None,
                             "source_range": deepcopy(source),
                             "visible": visible,
                         }
@@ -789,8 +796,8 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
     _place_captions(spec, expanded["children"], caption_time, diagnostics, timeline)
     return {
         **expanded,
-        "result_time_s": round(result_time_s, 6),
-        "sample_time_s": round(lookup_time, 6),
+        "result_time_s": round(result_time_s, 12),
+        "sample_time_s": round(lookup_time, 12),
         "scene_time_s": scene_time,
         "scene_duration_s": scene_duration,
         "scene_source_time_s": scene_source_time,

@@ -71,6 +71,20 @@ scenes before and after it; `--from`/`--to` stay on the full composition's resul
 clock. For example, `--from 1801 --to 1806` reviews that section without preparing
 the preceding thirty minutes. Restart the viewer to select another range.
 
+`scenes set` (including `--dry-run`) warns with
+`native_scene_boundary_off_grid` when a scene ends between output frames.
+The warning identifies the scene, its **result-time** boundary, output fps and
+a precise suggested boundary. It does not change timing or prohibit rendered
+review. Adjust scene durations explicitly if native review is required.
+
+Scene ranges retain up to twelve fractional digits. At 30 fps, one frame can
+be authored as numeric seconds `0.03333333333333333` in a scene JSON file, or
+`--to 0:00:00.033333333333` with repeated flags. You do not need to restrict
+cuts to multiples of 0.1 seconds. Scene reports return precise source and result
+ranges that can be copied back into authoring; ordinary timecode displays
+elsewhere still default to milliseconds. Frame alignment alone does not imply
+that a project meets all the other native-profile limits below.
+
 Each selected span can have **zero to three visible MP4s**, with at most
 **six video players across the selected window**. Two three-picture scenes can
 play continuously through a hard cut, for a speaker and two listeners in each.

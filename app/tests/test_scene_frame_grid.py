@@ -1,0 +1,262 @@
+"""Authored frame cuts survive persistence without relaxing native admission."""
+from copy import deepcopy
+import json
+import subprocess
+
+from click.testing import CliRunner
+import pytest
+
+from moviestar.cli import cli
+from moviestar.local_preview import read_snapshot
+from moviestar.native_preview import compile_snapshot, NativePreviewUnsupported
+from moviestar.project import save_project
+from moviestar.resolved import resolve_project
+from moviestar.spec import load_spec, parse_timecode_string, save_spec
+from moviestar.spec import set_scene_composition
+from moviestar.frame_grid import scene_boundary_warnings
+from moviestar.timecodes import format_timecode
+from moviestar.spatial_layout import browser_available
+from tests.test_native_cuts import cut_project
+from tests.test_live_browser_preview import live_project
+
+
+def invoke(*args):
+    result = CliRunner().invoke(cli, list(args))
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def author_file(root, spec, ranges):
+    scenes = []
+    for scene, (start, end) in zip(spec['composition'], ranges):
+        slot = scene['slots'][0]
+        scenes.append({'id': scene['id'], 'name': scene['name'], 'layout': 'single',
+            'audio_from': slot['source'], 'slots': [{
+                'id': slot['id'], 'slot': slot['slot'], 'source': slot['source'],
+                'from': start, 'to': end}]})
+    path = root / 'scenes.json'
+    path.write_text(json.dumps({'canvas': '640x360', 'scenes': scenes}))
+    return str(path)
+
+
+@pytest.mark.parametrize('fps', [24, 30, 60, 30000 / 1001, 60000 / 1001])
+def test_frame_cuts_round_trip_dry_run_native_audio_and_undo(cut_project, monkeypatch, fps):
+    spec, project, root = cut_project
+    monkeypatch.chdir(root)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    for source in project['sources']:
+        source['fps'] = fps
+    save_project(project, cwd=root)
+    ranges = [(3 / fps, 4 / fps), (9 / fps, 11 / fps), (17 / fps, 21 / fps)]
+    for scene, (start, end) in zip(spec['composition'], ranges):
+        spec['spatial']['scenes'][scene['id']]['layout']['children'][0]['bindings']['clip']['source'] = {
+            'start': start, 'end': end}
+    save_spec(spec, cwd=root, record=False)
+    before = (root / 'moviestar/spec.json').read_bytes()
+    path = author_file(root, spec, ranges)
+    dry = invoke('scenes', 'set', path, '--dry-run')
+    assert (root / 'moviestar/spec.json').read_bytes() == before
+    actual = invoke('scenes', 'set', path)
+    assert actual.get('warnings', []) == dry.get('warnings', [])
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in actual.get('warnings', []))
+    assert actual['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(1 / fps, abs=1e-11, rel=0)
+    assert actual['scenes'][0]['slots'][0]['source_range']['to']['seconds'] == pytest.approx(4 / fps, abs=1e-11, rel=0)
+    saved = load_spec(root)
+    for scene, (start, end) in zip(saved['composition'], ranges):
+        slot = scene['slots'][0]
+        assert parse_timecode_string(slot['source_from'], 'from') == pytest.approx(start, abs=1e-11, rel=0)
+        assert parse_timecode_string(slot['source_to'], 'to') == pytest.approx(end, abs=1e-11, rel=0)
+    timeline = resolve_project(project, saved)
+    assert [s.end_s * fps for s in timeline.spans] == pytest.approx([1, 3, 7], abs=1e-7)
+    packet, assets = compile_snapshot(read_snapshot(root, 0, 7 / fps))
+    assert [len(s['packet']['samples']) for s in packet['segments']] == [1, 2, 4]
+    assert [s['packet']['source_start'] for s in packet['segments']] == pytest.approx(
+        [r[0] for r in ranges], abs=1e-11, rel=0)
+    audio = assets[packet['audio_plane']['job']]
+    assert [p['source_start'] for p in audio['source_pieces']] == pytest.approx(
+        [r[0] for r in ranges], abs=1e-11, rel=0)
+    assert [p['duration'] * fps for p in audio['source_pieces']] == pytest.approx([1, 2, 4], abs=1e-7)
+    middle, _ = compile_snapshot(read_snapshot(root, 1 / fps, 3 / fps))
+    assert 'segments' not in middle
+    assert middle['initial']['scene_id'] == 'middle'
+    assert len(middle['samples']) == 2
+    with pytest.raises(ValueError, match='within'):
+        read_snapshot(root, 0, 7 / fps + 1e-6)
+    saved_composition = deepcopy(saved['composition'])
+    # Re-authoring from the persisted strings must not drift.
+    path = author_file(root, saved, [(s['slots'][0]['source_from'], s['slots'][0]['source_to'])
+                                    for s in saved['composition']])
+    invoke('scenes', 'set', path)
+    assert load_spec(root)['composition'] == saved_composition
+    invoke('undo')
+    assert load_spec(root)['composition'] == spec['composition']
+    invoke('scenes', 'set', path)
+    assert load_spec(root)['composition'] == saved_composition
+
+
+@pytest.mark.parametrize('fps', [24, 30, 60, 30000 / 1001, 60000 / 1001])
+def test_thousand_adjacent_frame_cuts_do_not_accumulate_native_rejection(cut_project, fps):
+    spec, project, root = cut_project
+    for source in project['sources']:
+        source['fps'] = fps
+    updated = set_scene_composition(spec, scenes=[{
+        'id': f'frame_{i}', 'name': f'frame_{i}', 'layout': 'single', 'audio_from': 'camera',
+        'slots': [('main', 'camera', 0, 1 / fps, None)],
+    } for i in range(1000)], source_durations={'camera': 8, 'other': 8},
+        canvas=spec['composition_canvas'])
+    updated['spatial']['scenes'] = {
+        f'frame_{i}': {'layout': {'children': [{
+            'id': 'video', 'type': 'video', 'content': {'asset_id': 'camera',
+                'source': {'start': 0, 'end': 1 / fps}}, 'layout': {}}]}}
+        for i in range(1000)}
+    save_spec(updated, cwd=root)
+    timeline = resolve_project(project, load_spec(root))
+    assert [s.end_s * fps for s in timeline.spans] == pytest.approx(list(range(1, 1001)), abs=1e-6, rel=0)
+    assert scene_boundary_warnings(timeline) == []
+    from moviestar.spatial_video import _frame_window
+    windows = [_frame_window({
+        'result_start_s': span.start_s, 'result_end_s': span.end_s,
+        'duration': span.duration_s, 'output_fps': fps,
+        'scene_window': {'scene': span.scene_name, 'result_range': {
+            'from': {'seconds': span.start_s}, 'to': {'seconds': span.end_s}}},
+    }) for span in timeline.spans]
+    assert windows == [(i, 1) for i in range(1000)]
+    from moviestar.spatial_model import compile_spatial_scene_frame
+    for i in [0, 24, 50, 62, 999]:
+        frame = compile_spatial_scene_frame(updated, timeline, i,
+            i / fps - timeline.spans[i].scene_start_s, source_durations={'camera': 8})
+        media = frame['children'][0]['media']
+        assert not frame['diagnostics']
+        assert media['visible']
+        assert media['source_time_s'] == pytest.approx(0, abs=1e-11, rel=0)
+
+
+@pytest.mark.parametrize('seconds', [1 / 30, 1001 / 30000, 59.999999999999, 3599.999999999999])
+def test_precise_timecodes_carry_and_reparse_without_changing_display_default(seconds):
+    precise = format_timecode(seconds, precision=12)
+    assert parse_timecode_string(precise['text'], 'precise') == pytest.approx(seconds, abs=1e-11, rel=0)
+    assert precise['seconds'] == pytest.approx(seconds, abs=1e-11, rel=0)
+    assert format_timecode(seconds)['seconds'] == round(seconds, 3)
+
+
+def test_output_frame_addressing_keeps_real_off_grid_boundaries_off_grid():
+    from moviestar.frame_grid import frame_ceiling, frame_floor, is_frame_aligned
+    # Ten times the existing admission tolerance must not be rounded to a frame.
+    for frame in [0, 1, 1000]:
+        at = (frame + 1e-5) / 30
+        assert not is_frame_aligned(at, 30)
+        assert frame_floor(at, 30) == frame
+        assert frame_ceiling(at, 30) == frame + 1
+
+
+def test_repeated_flags_preserve_an_ordinary_frame_boundary(cut_project, monkeypatch):
+    _, _, root = cut_project
+    monkeypatch.chdir(root)
+    result = invoke('scenes', 'set', '--canvas', '640x360', '--scene', 'frame=single',
+        '--slot', 'frame:main=camera', '--from', '0', '--to', '0:00:00.033333333333',
+        '--audio-from', 'frame=camera')
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in result.get('warnings', []))
+    assert load_spec(root)['composition'][0]['slots'][0]['source_to'] == '0:00:00.033333333333'
+
+
+def test_packet_probe_keeps_stream_tick_precision(tmp_path, monkeypatch):
+    from moviestar.ffmpeg import probe_last_video_packet_timestamp
+    from types import SimpleNamespace
+    path = tmp_path / 'source.mp4'
+    path.touch()
+    monkeypatch.setattr('moviestar.ffmpeg.check_ffmpeg_available', lambda: None)
+    monkeypatch.setattr('moviestar.ffmpeg.subprocess.run', lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=json.dumps({'streams': [{'time_base': '1/15360'}],
+            'packets': [{'pts': 1024, 'pts_time': '.066667'}]})))
+    assert probe_last_video_packet_timestamp(str(path), .1) == pytest.approx(2 / 30, abs=1e-12, rel=0)
+
+
+def test_short_scene_suggests_a_positive_frame_not_an_empty_scene(cut_project):
+    spec, project, _ = cut_project
+    spec['composition'][0]['slots'][0]['source_to'] = '0:00:01.010'
+    warning = scene_boundary_warnings(resolve_project(project, spec))[0]
+    assert warning['seconds'] == .01
+    assert warning['suggested']['frame'] == 1
+    assert warning['suggested']['seconds'] == pytest.approx(1 / 30, abs=1e-11, rel=0)
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_off_grid_scene_warns_early_without_snapping(cut_project, monkeypatch, dry_run):
+    spec, project, root = cut_project
+    monkeypatch.chdir(root)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    path = author_file(root, spec, [(1, 1.05), (2, 2.05), (4, 4.1)])
+    result = invoke('scenes', 'set', path, *(['--dry-run'] if dry_run else []))
+    warnings = [w for w in result['warnings'] if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(warnings) == 1  # .05 is off grid; accumulated .1 and .2 are on grid.
+    warning = warnings[0]
+    assert warning['scene_id'] == 'scene' and warning['boundary'] == 'end'
+    assert warning['fps'] == 30 and warning['seconds'] == pytest.approx(.05)
+    suggested = warning['suggested']
+    assert abs(suggested['seconds'] * 30 - suggested['frame']) < 1e-6
+    assert parse_timecode_string(suggested['text'], 'suggested') == pytest.approx(suggested['seconds'], abs=1e-11, rel=0)
+    if not dry_run:
+        timeline = resolve_project(project, load_spec(root))
+        assert timeline.spans[0].end_s == pytest.approx(.05, abs=1e-12)
+        with pytest.raises(NativePreviewUnsupported, match='frame-aligned scene'):
+            compile_snapshot(read_snapshot(root, 0, .2))
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+@pytest.mark.parametrize('spatial', [False, True])
+def test_decoded_render_and_native_pcm_keep_adjacent_source_frames(tmp_path, monkeypatch, spatial):
+    """Independent pixel/tone oracles catch a rounded source seek or cut."""
+    import numpy as np
+    from moviestar.native_audio import prepare_audio
+
+    def run(*args):
+        return subprocess.run(list(args), capture_output=True, check=True).stdout
+
+    source = tmp_path / 'clock.mp4'
+    run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+        "nullsrc=s=96x64:r=30:d=1,geq=r='255*eq(mod(N,3),0)':"
+        "g='255*eq(mod(N,3),1)':b='255*eq(mod(N,3),2)'", '-f', 'lavfi', '-i',
+        'aevalsrc=0.3*sin(2*PI*(500+200*floor(t*30))*t):s=48000:d=1',
+        '-c:v', 'libx264', '-crf', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(source))
+    monkeypatch.chdir(tmp_path)
+    invoke('load', str(source), '--as', 'clock', '--no-transcribe', '--no-frames')
+    args = ['scenes', 'set', '--canvas', '96x64']
+    for i, (start, end) in enumerate([(3, 4), (9, 11), (17, 21)]):
+        args += ['--scene', f's{i}=single', '--slot', f's{i}:main=clock',
+                 '--from', str(start / 30), '--to', str(end / 30), '--audio-from', f's{i}=clock']
+    invoke(*args)
+    # Exercise the spatial export path, with each visible clip bound to the
+    # exact same source range as its owning scene.
+    spec = load_spec(tmp_path)
+    for i, scene in enumerate(spec['composition']):
+        scene['id'] = f's{i}'
+        scene['slots'][0]['id'] = f'slot{i}'
+    spec['spatial'] = {'definitions': {}, 'scenes': {
+        scene['id']: {'layout': {'children': [{
+            'id': 'video', 'type': 'video', 'content': {'asset_id': 'clock',
+                'source': {'start': parse_timecode_string(scene['slots'][0]['source_from'], 'start'),
+                           'end': parse_timecode_string(scene['slots'][0]['source_to'], 'end')}},
+            'layout': {'width': '100%', 'height': '100%'}}]}}
+        for scene in spec['composition']}}
+    if spatial:
+        save_spec(spec, cwd=tmp_path, command='spatial test fixture')
+    output = tmp_path / 'result.mp4'
+    invoke('export', '--out', str(output))
+    pixels = np.frombuffer(run('ffmpeg', '-v', 'error', '-i', str(output), '-an',
+        '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'), dtype=np.uint8).reshape(-1, 3)
+    source_frames = [3, 9, 10, 17, 18, 19, 20]
+    assert len(pixels) == 7
+    assert np.argmax(pixels, axis=1).tolist() == [i % 3 for i in source_frames]
+    packet, jobs = compile_snapshot(read_snapshot(tmp_path, 0, 7 / 30))
+    native = prepare_audio(jobs[packet['audio_plane']['job']], tmp_path / 'native-audio')
+    for path in [native, output]:
+        pcm = np.frombuffer(run('ffmpeg', '-v', 'error', '-i', str(path), '-vn', '-ac', '1',
+            '-ar', '48000', '-f', 'f32le', '-'), dtype=np.float32)
+        assert len(pcm) >= 11200  # AAC may pad its last encoded packet.
+        for index, source_frame in enumerate(source_frames):
+            center = (index + .5) / 30
+            window = pcm[round((center - .006) * 48000):round((center + .006) * 48000)]
+            assert np.sqrt(np.mean(window ** 2)) > .1
+            spectrum = np.abs(np.fft.rfft(window * np.hanning(len(window))))
+            frequencies = np.fft.rfftfreq(len(window), 1 / 48000)
+            assert frequencies[np.argmax(spectrum)] == pytest.approx(500 + 200 * source_frame, abs=90)

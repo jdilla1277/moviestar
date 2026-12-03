@@ -571,8 +571,8 @@
         "id": { "type": "string", "minLength": 1 },
         "slot": { "type": "string", "minLength": 1 },
         "source": { "type": "string", "minLength": 1 },
-        "source_from": { "$ref": "#/$defs/timecode" },
-        "source_to": { "$ref": "#/$defs/timecode" },
+        "source_from": { "$ref": "#/$defs/scene_timecode" },
+        "source_to": { "$ref": "#/$defs/scene_timecode" },
         "framing": { "$ref": "#/$defs/framing" }
       }
     },
@@ -844,6 +844,11 @@
         "to": { "$ref": "#/$defs/timecode" },
         "space": { "const": "result-local" }
       }
+    },
+    "scene_timecode": {
+      "description": "Scene source ranges preserve frame boundaries with 3 to 12 fractional digits; existing millisecond strings remain valid.",
+      "type": "string",
+      "pattern": "^\\d+:\\d{2}:\\d{2}\\.\\d{3,12}$"
     },
     "timecode": {
       "description": "On-disk timecodes are plain strings in H:MM:SS.mmm form. The resolver expands them to {text, seconds} only when emitting envelopes.",

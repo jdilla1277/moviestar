@@ -10,6 +10,8 @@ from math import nextafter
 from pathlib import Path
 
 from moviestar.native_audio import MAX_AUDIBLE_TRACKS
+from moviestar.frame_grid import is_frame_aligned
+from moviestar.timecodes import TIMING_EPSILON_S
 from moviestar.resolved import resolve_project
 from moviestar.spatial_layout import prepare_layout_frame
 from moviestar.spatial_model import compile_spatial_frame
@@ -53,9 +55,9 @@ def compile_snapshot(snapshot):
     fps = timeline.output_fps
     if not 0 < end-start <= 10 or not 24 <= fps <= 60:
         fail('use an at-most-ten-second window at 24–60 fps')
-    if not 0 <= start < end <= timeline.duration_s:
+    if not (0 <= start < end and end <= timeline.duration_s + TIMING_EPSILON_S):
         fail('the review window must stay inside the result timeline')
-    if any(abs(value*fps-round(value*fps)) > 1e-6 for value in [start, end]):
+    if any(not is_frame_aligned(value, fps) for value in [start, end]):
         fail('native review requires frame-aligned review boundaries')
     spans = timeline.spans_overlapping(start, end)
     if not 1 <= len(spans) <= PROFILE['max_segments']:
@@ -133,7 +135,7 @@ def compile_snapshot(snapshot):
     packets, assets = [], {}
     for span in spans:
         left, right = max(start, span.start_s), min(end, span.end_s)
-        if any(abs(value*fps-round(value*fps)) > 1e-6 for value in (left, right)):
+        if any(not is_frame_aligned(value, fps) for value in (left, right)):
             fail('native cuts require frame-aligned scene boundaries')
         child, registered = _compile_span(snapshot, timeline, left, right, span, prepared_audio=prepared_audio, validate_source_route=validate_source_route)
         packets.append({'offset': left-start, 'packet': child})
