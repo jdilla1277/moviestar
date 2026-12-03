@@ -41,7 +41,12 @@ def test_uniform_speed_packet_maps_source_and_result_clocks(live_project, speed)
     assert piece['duration'] == 1.5
     # Caption boundary and whole-component motion stay on result time.
     assert packet['samples'][15]['nodes'][2]['content'] == 'Second\nline'
-    assert packet['samples'][45-1]['nodes'][0]['motion']['translate_x'] == '39.33334px'
+    # The authored motion is 80 px in four result seconds. Check every output
+    # sample against that curve, rather than preserving the old microsecond
+    # clock's rounded final CSS string (39.33334 instead of 39.333333...).
+    for index, sample in enumerate(packet['samples']):
+        x = float(sample['nodes'][0]['motion']['translate_x'].removesuffix('px'))
+        assert x == pytest.approx(80 * (.5 + index / 30) / 4, abs=1e-9, rel=0)
     assert (root/'moviestar/spec.json').read_bytes() == before
 
 
