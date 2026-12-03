@@ -12,6 +12,7 @@ license = "Apache-2.0"
 license-files = [
     "LICENSE",
     "src/moviestar/fonts/OFL-LICENSE.txt",
+    "src/moviestar/fonts/DMSerifDisplay-OFL.txt",
 ]
 authors = [{name = "James Dillard"}]
 keywords = ["video", "ffmpeg", "ai", "agents", "cli", "transcript", "whisper", "editing"]
@@ -39,6 +40,12 @@ Repository = "https://github.com/jdilla1277/moviestar"
 Issues = "https://github.com/jdilla1277/moviestar/issues"
 
 [project.optional-dependencies]
+spatial = [
+    # 16.1.0 is the tested Python 3.10-compatible floor for frame selection.
+    # faster-whisper 1.2.1 passes av.open(metadata_errors=...), removed in av 19.
+    "av>=16.1.0,<19",
+    "numpy>=1.24.4,<3",  # direct dependency of local spatial composition; license policy reviewed
+]
 transcribe = [
     "av<19",  # faster-whisper 1.2.1 passes av.open(metadata_errors=...), removed in av 19
     "faster-whisper>=1.0",
@@ -56,7 +63,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "moviestar.schema" = ["*.json"]
-"moviestar" = ["fonts/*.ttf", "fonts/OFL-LICENSE.txt"]
+"moviestar" = ["fonts/*.ttf", "fonts/OFL-LICENSE.txt", "fonts/DMSerifDisplay-OFL.txt", "*.mjs", "preview_viewer.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

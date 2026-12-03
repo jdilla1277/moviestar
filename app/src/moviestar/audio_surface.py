@@ -12,7 +12,10 @@ import difflib
 import math
 import os
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from moviestar.resolved import ResolvedProject
 
 from moviestar.timecodes import format_timecode, parse_timecode
 
@@ -47,7 +50,7 @@ _TRACK_KEY_ORDER = (
     "fade_out",
     "ducking",
 )
-_TRACK_KEYS = set(_TRACK_KEY_ORDER)
+_TRACK_KEYS = set(_TRACK_KEY_ORDER) | {"scene"}
 _DUCKING_KEYS = {"under", "preset"}
 
 
@@ -211,6 +214,7 @@ def _probe_track(
     probe_audio: Callable[[str], dict],
     error_path: str,
     errors: list[dict[str, str]],
+    timeline: ResolvedProject | None = None,
 ) -> dict | None:
     try:
         media = probe_audio(path)
@@ -232,6 +236,7 @@ def _track(
     base_dir: Path,
     probe_audio: Callable[[str], dict],
     errors: list[dict[str, str]],
+    timeline: ResolvedProject | None = None,
 ) -> dict | None:
     path = f"audio_mix.tracks[{index}]"
     if not isinstance(raw, dict):
@@ -353,22 +358,42 @@ def _track(
             )
         )
         return None
-    if at >= result_duration - 0.0005:
-        errors.append(
-            _item(
-                f"{path}.at",
-                f"must be before result end {result_duration:.3f}s",
-            )
-        )
+    scene = raw.get("scene")
+    scene_fields = {}
+    placement_at = at
+    placement_end = result_duration
+    inactive = None
+    if "scene" in raw:
+        if not isinstance(scene, str) or not scene:
+            errors.append(_item(f"{path}.scene", "must be a stable scene ID"))
+            return None
+        if timeline is None:
+            errors.append(_item(f"{path}.scene", "attached audio requires the resolved scene timeline"))
+            return None
+        spans = [span for span in timeline.spans if span.scene_id == scene]
+        if not spans:
+            placement_at = placement_end = 0.0
+            inactive = "scene_removed"
+        else:
+            start = min(span.scene_start_s for span in spans)
+            placement_end = max(span.scene_end_s for span in spans)
+            placement_at = min(start + at, placement_end)
+            if start + at >= placement_end:
+                inactive = "outside_scene"
+        scene_fields["scene"] = scene
+        if inactive:
+            scene_fields["inactive_reason"] = inactive
+    elif at >= result_duration - 0.0005:
+        errors.append(_item(f"{path}.at", f"must be before result end {result_duration:.3f}s"))
         return None
 
     selected_duration = effective_source_to - source_from
-    available_result = result_duration - at
+    available_result = max(0.0, placement_end - placement_at)
     effective_duration = (
         available_result if loop else min(selected_duration, available_result)
     )
     for name, fade in (("fade_in", fade_in), ("fade_out", fade_out)):
-        if fade is not None and fade > effective_duration + 0.001:
+        if scene is None and fade is not None and fade > effective_duration + 0.001:
             errors.append(
                 _item(
                     f"{path}.{name}",
@@ -376,7 +401,10 @@ def _track(
                 )
             )
 
+    if scene:
+        scene_fields["clipped_at_scene_end"] = selected_duration > available_result + 0.001
     return {
+        **scene_fields,
         "_document_index": index,
         "id": track_id,
         "kind": kind,
@@ -404,12 +432,13 @@ def _track(
             "duration": format_timecode(selected_duration),
         },
         "placed_range": {
-            "from": format_timecode(at),
-            "to": format_timecode(at + effective_duration),
+            "from": format_timecode(placement_at),
+            "to": format_timecode(placement_at + effective_duration),
             "duration": format_timecode(effective_duration),
         },
         "clipped_at_result_end": (
             not bool(loop) and selected_duration > available_result + 0.001
+            and (not scene or placement_end == result_duration)
         ),
         "loop_count": (
             round(effective_duration / selected_duration, 3) if loop else 1.0
@@ -498,6 +527,7 @@ def normalize_audio_document(
     result_duration: float,
     base_dir: Path,
     probe_audio: Callable[[str], dict],
+    timeline: ResolvedProject | None = None,
 ) -> dict:
     errors: list[dict[str, str]] = []
     if not isinstance(document, dict):
@@ -517,6 +547,9 @@ def normalize_audio_document(
     if not isinstance(raw_tracks, list):
         errors.append(_item("audio_mix.tracks", "must be an array"))
         raw_tracks = []
+    if (timeline is not None and any(isinstance(track, dict) and "scene" in track for track in raw_tracks)
+            and abs(timeline.duration_s - result_duration) > 0.0005):
+        errors.append(_item("audio_mix", "scene timeline must match result_duration"))
     tracks: list[dict] = []
     for index, raw_track in enumerate(raw_tracks):
         normalized = _track(
@@ -525,7 +558,7 @@ def normalize_audio_document(
             result_duration=result_duration,
             base_dir=base_dir,
             probe_audio=probe_audio,
-            errors=errors,
+            errors=errors, timeline=timeline,
         )
         if normalized is not None:
             tracks.append(normalized)
@@ -550,13 +583,18 @@ def resolve_audio_mix(
     result_duration: float,
     base_dir: Path,
     probe_audio: Callable[[str], dict],
+    timeline: ResolvedProject | None = None,
 ) -> dict:
-    """Resolve persisted audio intent into the complete read envelope shape."""
+    """Resolve authored intent without mutating local timestamps/source ranges.
+
+    Scene-owned tracks require the canonical timeline. Their placed ranges are
+    clipped to the scene, including zero-length inactive ranges after removal.
+    """
     return normalize_audio_document(
         {"version": AUDIO_DOCUMENT_VERSION, "audio_mix": copy.deepcopy(audio_mix)},
         result_duration=result_duration,
         base_dir=base_dir,
-        probe_audio=probe_audio,
+        probe_audio=probe_audio, timeline=timeline,
     )
 
 
@@ -566,6 +604,8 @@ def editable_audio_document(audio_mix: dict) -> dict:
         editable = {
             key: copy.deepcopy(track.get(key)) for key in _TRACK_KEY_ORDER
         }
+        if "scene" in track:
+            editable["scene"] = copy.deepcopy(track["scene"])
         if editable.get("ducking") is not None:
             editable["ducking"].pop("resolved", None)
         tracks.append(editable)

@@ -53,6 +53,13 @@
       "minItems": 1,
       "items": { "$ref": "#/$defs/source" }
     },
+    "spatial": {
+      "description": "Reusable component definitions and scene-owned visual trees. Keys in scenes refer to IDs in the composition timeline. Model frame/layout/preview, watch, and export use these trees; named scenes can use explicit duration without footage slots.",
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/spatial_document" }
+      ]
+    },
     "composition": {
       "description": "How edited sources stitch into the final result. Null when no concat has been called. Flat concat stores an ordered list of composition segments — each carrying its source id plus a SOURCE-TIME range frozen at concat time. Global layout concat stores one layout scene with slot assignments.",
       "oneOf": [
@@ -129,6 +136,7 @@
               "enum": [
                 "sources",
                 "composition",
+                "spatial",
                 "composition_audio_from",
                 "composition_canvas",
                 "composition_authored_as",
@@ -146,6 +154,257 @@
     }
   },
   "$defs": {
+    "spatial_document": {
+      "type": "object",
+      "properties": {
+        "assets": {
+          "description": "Project-local image references for spatial elements. Video asset IDs refer to top-level sources.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object", "required": ["type", "path"],
+            "properties": {
+              "type": { "const": "image" },
+              "path": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "layouts": {
+          "description": "Project-owned layout prototypes. Content inputs target expanded leaves; component references remain linked.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/spatial_saved_layout"
+          }
+        },
+        "definitions": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/spatial_definition" }
+        },
+        "scenes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object", "required": ["layout"],
+            "properties": {
+              "layout": { "$ref": "#/$defs/spatial_layout" },
+              "inputs": { "$ref": "#/$defs/spatial_saved_layout/properties/inputs" },
+              "bindings": { "type": "object", "additionalProperties": { "$ref": "#/$defs/spatial_binding" } }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "spatial_saved_layout": {
+      "description": "A linked design prototype with content inputs targeting expanded elements. Only explicit text defaults may be retained.",
+      "type": "object", "required": ["name", "layout", "inputs"], "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "layout": { "$ref": "#/$defs/spatial_layout" },
+        "inputs": {
+          "type": "array", "items": {
+            "type": "object", "required": ["name", "type", "target"], "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "type": { "enum": ["video", "image", "text", "caption"] },
+              "required": { "type": "boolean" },
+              "target": { "$ref": "#/$defs/spatial_region_path" },
+              "default": {
+                "anyOf": [
+                  { "type": "string" },
+                  { "type": "object", "required": ["text"], "additionalProperties": false,
+                    "properties": { "text": { "type": "string" } } },
+                  { "type": "object", "required": ["empty"], "additionalProperties": false,
+                    "properties": { "empty": { "const": true } } }
+                ]
+              }
+            },
+            "allOf": [{
+              "if": { "properties": { "type": { "enum": ["video", "image", "caption"] } } },
+              "then": { "not": { "required": ["default"] } }
+            }]
+          }
+        }
+      }
+    },
+    "spatial_definition": {
+      "type": "object", "required": ["name", "children"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/spatial_input" } },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/spatial_node" } }
+      }
+    },
+    "spatial_input": {
+      "type": "object", "required": ["name", "type"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type": { "enum": ["video", "image", "text", "number", "color", "boolean", "caption"] },
+        "required": { "type": "boolean" },
+        "default": {}
+      }
+    },
+    "spatial_layout": {
+      "description": "Scene-owned arrangement. CSS-like display, position, sizing, and grid properties can be authored here; measurement follows in the renderer milestone.",
+      "type": "object", "required": ["children"],
+      "properties": {
+        "children": { "type": "array", "items": { "$ref": "#/$defs/spatial_node" } },
+        "format_rules": { "type": "array", "items": { "$ref": "#/$defs/spatial_format_rule" } },
+        "reserved_regions": { "type": "array", "items": { "$ref": "#/$defs/spatial_reserved_region" } }
+      }
+    },
+    "spatial_reserved_region": {
+      "description": "Reserve the measured box of a scene-relative occurrence. Its subtree and ancestors are exempt; allow explicitly exempts other subtrees. Unrelated overlap is a render error.",
+      "type": "object", "required": ["id", "target"], "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "target": { "$ref": "#/$defs/spatial_region_path" },
+        "allow": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/spatial_region_path" } }
+      }
+    },
+    "spatial_region_path": {
+      "description": "Stable child/instance IDs from the scene root, omitting the scene ID.",
+      "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }
+    },
+    "spatial_format_rule": {
+      "description": "Visual layout/style changes for a canvas. Higher integer priority wins per property; conflicting ties are diagnostics. Local occurrence customizations win last.",
+      "type": "object", "required": ["id", "when"], "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "priority": { "type": "integer", "default": 0 },
+        "when": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "orientation": { "enum": ["portrait", "landscape", "square"] },
+            "min_width": { "type": "number", "minimum": 0 },
+            "max_width": { "type": "number", "minimum": 0 },
+            "min_height": { "type": "number", "minimum": 0 },
+            "max_height": { "type": "number", "minimum": 0 },
+            "min_aspect_ratio": { "type": "number", "exclusiveMinimum": 0 },
+            "max_aspect_ratio": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "layout": { "type": "object" },
+        "style": { "type": "object" }
+      }
+    },
+    "spatial_easing": {
+      "description": "Easing from this key to the next key. Omission defaults to linear; the last key has no outgoing interval. Named curves use CSS cubic-Bezier semantics.",
+      "type": "string", "default": "linear",
+      "enum": ["linear", "ease-in", "ease-out", "ease-in-out"]
+    },
+    "spatial_motion": {
+      "description": "Independent keyframe tracks on scene-relative result seconds, with optional outgoing-key easing (linear by default). Endpoint values hold. Explicit scene.retime_motion model edits scale key times into the current scene duration without changing values or easing. Translation uses CSS pixels or percent of the target base box; scale uses its top-left origin, with positive scale_x/scale_y factors multiplying it independently; rotation uses clockwise unwrapped degrees and independent pixel/percent pivot tracks (center by default); opacity multiplies base opacity.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "translate_x": { "$ref": "#/$defs/spatial_translation_track" },
+        "translate_y": { "$ref": "#/$defs/spatial_translation_track" },
+        "rotate": {
+          "description": "Unwrapped numeric degrees, positive clockwise; interpolate literal angles to allow full spins. Rotation uses its own pivot; scale keeps its top-left origin.",
+          "type": "array", "minItems": 1,
+          "items": { "type": "object", "required": ["at", "value"], "additionalProperties": false,
+            "properties": { "at": { "type": "number", "minimum": 0 }, "easing": { "$ref": "#/$defs/spatial_easing" }, "value": { "type": "number" } } }
+        },
+        "rotate_origin_x": { "$ref": "#/$defs/spatial_translation_track", "description": "Rotation pivot x in local pixels or percent of the untransformed box width; omitted is 50%." },
+        "rotate_origin_y": { "$ref": "#/$defs/spatial_translation_track", "description": "Rotation pivot y in local pixels or percent of the untransformed box height; omitted is 50%." },
+        "scale_x": { "$ref": "#/$defs/spatial_motion/properties/scale", "description": "Positive horizontal factor multiplied by uniform scale; omitted is 1." },
+        "scale_y": { "$ref": "#/$defs/spatial_motion/properties/scale", "description": "Positive vertical factor multiplied by uniform scale; omitted is 1." },
+        "scale": {
+          "type": "array", "minItems": 1,
+          "items": { "type": "object", "required": ["at", "value"], "additionalProperties": false,
+            "properties": { "at": { "type": "number", "minimum": 0 }, "easing": { "$ref": "#/$defs/spatial_easing" }, "value": { "type": "number", "exclusiveMinimum": 0 } } }
+        },
+        "opacity": {
+          "type": "array", "minItems": 1,
+          "items": { "type": "object", "required": ["at", "value"], "additionalProperties": false,
+            "properties": { "at": { "type": "number", "minimum": 0 }, "easing": { "$ref": "#/$defs/spatial_easing" }, "value": { "type": "number", "minimum": 0, "maximum": 1 } } }
+        }
+      }
+    },
+    "spatial_translation_track": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["at", "value"], "additionalProperties": false,
+        "properties": {
+          "at": { "type": "number", "minimum": 0 },
+          "easing": { "$ref": "#/$defs/spatial_easing" },
+          "value": { "oneOf": [{ "type": "number" }, { "type": "string", "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(px|%)$" }] }
+        }
+      }
+    },
+    "spatial_node": {
+      "oneOf": [
+        { "$ref": "#/$defs/spatial_element" },
+        { "$ref": "#/$defs/spatial_instance" }
+      ]
+    },
+    "spatial_element": {
+      "type": "object", "required": ["id", "type"],
+      "dependentSchemas": { "media_motion": { "properties": { "type": { "enum": ["video", "image"] } } } },
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "reference_ids": {
+          "description": "Prior child IDs used by inherited customizations after a layout copy; current occurrence paths use the fresh ID.",
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "type": { "enum": ["video", "image", "text", "number", "color", "boolean", "caption", "shape"] },
+        "content": { "$ref": "#/$defs/spatial_binding" },
+        "format_rules": { "type": "array", "items": { "$ref": "#/$defs/spatial_format_rule" } },
+        "motion": { "$ref": "#/$defs/spatial_motion" },
+        "media_motion": { "$ref": "#/$defs/spatial_motion", "description": "Move/scale/rotate media pixels inside the fixed video/image content viewport, on scene-result time." },
+        "layout": { "type": "object" },
+        "style": { "type": "object" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/spatial_node" } }
+      }
+    },
+    "spatial_instance": {
+      "type": "object", "required": ["instance_id", "definition_id"],
+      "properties": {
+        "instance_id": { "type": "string", "minLength": 1 },
+        "reference_ids": {
+          "description": "Prior child IDs used by inherited customizations after a layout copy; current occurrence paths use the fresh ID.",
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "definition_id": { "type": "string", "minLength": 1 },
+        "format_rules": { "type": "array", "items": { "$ref": "#/$defs/spatial_format_rule" } },
+        "motion": { "$ref": "#/$defs/spatial_motion" },
+        "bindings": { "type": "object", "additionalProperties": { "$ref": "#/$defs/spatial_binding" } },
+        "layout": { "type": "object" },
+        "style": { "type": "object" },
+        "customizations": {
+          "description": "Local property and structural edits addressed by stable child ID paths. Replayed over the current shared definition.",
+          "type": "array", "items": { "$ref": "#/$defs/spatial_customization" }
+        }
+      }
+    },
+    "spatial_customization": {
+      "type": "object", "required": ["op", "path"],
+      "properties": {
+        "op": { "enum": ["property_set", "child_add", "child_remove", "child_move"] },
+        "path": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "property": { "type": "string" },
+        "value": {},
+        "node": { "$ref": "#/$defs/spatial_node" },
+        "after_id": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "spatial_binding": {
+      "description": "A typed literal, asset reference with optional video source range, forwarded enclosing input, explicit empty value, or element input reference.",
+      "type": "object",
+      "properties": {
+        "input": { "type": "string" },
+        "forward": { "type": "string" },
+        "asset_id": { "type": "string" },
+        "track": { "type": "string", "minLength": 1 },
+        "source": { "type": "object" },
+        "text": { "type": "string" },
+        "number": { "type": "number" },
+        "color": { "type": "string" },
+        "boolean": { "type": "boolean" },
+        "empty": { "const": true }
+      }
+    },
     "source": {
       "type": "object",
       "required": ["id", "path", "operations"],
@@ -202,16 +461,30 @@
         "name": { "type": "string", "minLength": 1 },
         "layout": { "$ref": "#/$defs/layout" },
         "audio_from": { "type": "string", "minLength": 1 },
+        "duration": {
+          "type": "number",
+          "minimum": 0.001,
+          "description": "Explicit seconds for a named spatial scene with empty slots. Scenes with slots retain their existing source-range timing."
+        },
         "transition_in": {
           "description": "Visual transition at the boundary before this incoming scene. Omitted for the first scene and for the default hard cut.",
           "$ref": "#/$defs/transition"
         },
         "slots": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "items": { "$ref": "#/$defs/layout_slot" }
         }
-      }
+      },
+      "allOf": [{
+        "if": { "properties": { "slots": { "maxItems": 0 } }, "required": ["slots"] },
+        "then": {
+          "required": ["id", "name", "duration"],
+          "properties": { "layout": { "properties": { "preset": { "const": "single" } } } },
+          "not": { "required": ["audio_from"] }
+        },
+        "else": { "not": { "required": ["duration"] } }
+      }]
     },
     "transition": {
       "type": "object",
@@ -350,6 +623,7 @@
         "id": { "type": "string", "minLength": 1 },
         "track": { "type": "string", "minLength": 1 },
         "kind": { "enum": ["caption", "manual"] },
+        "scene": { "type": "string", "minLength": 1, "description": "Stable owning scene ID; caption cue/token times are scene-local result time." },
         "from": { "$ref": "#/$defs/timecode" },
         "to": { "$ref": "#/$defs/timecode" },
         "timing": {
@@ -392,7 +666,8 @@
             "not": {
               "anyOf": [
                 { "required": ["from"] },
-                { "required": ["to"] }
+                { "required": ["to"] },
+                { "required": ["scene"] }
               ]
             }
           },
@@ -435,6 +710,7 @@
         "kind": { "enum": ["music", "other", "voiceover"] },
         "path": { "type": "string", "minLength": 1 },
         "at": { "$ref": "#/$defs/timecode" },
+        "scene": { "type": "string", "minLength": 1, "description": "Stable owning scene ID; at is scene-local result time. Removed scenes retain inactive intent." },
         "source_from": { "$ref": "#/$defs/timecode" },
         "source_to": {
           "oneOf": [

@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from moviestar.caption_audit import (
     plan_caption_proofs,
     render_caption_proofs,
 )
+from moviestar.composition_mock import composition
 from moviestar.activity import (
     ACTIVITY_ANALYSIS_WIDTH,
     ACTIVITY_PIXEL_DELTA,
@@ -1049,6 +1051,8 @@ OUTPUT COMMANDS
 
 \b
   export       Render edit spec to moviestar-clips/ by default.
+  preview      Keep a local video player open while editing spatial scenes.
+               Follows saved changes and undo; no upload or account.
   clip         Extract one independent clip to its own MP4
                (source-time, edit spec untouched).
   batch        Extract many independent clips from a JSON recipe
@@ -1240,6 +1244,60 @@ shares_command.add_command(cancel_replacement)
 cli.add_command(unshare_command)
 cli.add_command(delete_command)
 cli.add_command(review_command)
+cli.add_command(composition)
+
+
+@cli.command()
+@project_workspace_option
+@click.option("--from", "from_tc", required=True, help="Preview start in composition result time.")
+@click.option("--to", "to_tc", required=True, help="Preview end; at most ten seconds after --from.")
+@click.option("--port", type=click.IntRange(0, 65535), default=8765, show_default=True,
+              help="Local viewer port; 0 chooses a temporary port.")
+@click.option("--open/--no-open", "open_browser", default=True, help="Open the viewer in your local browser.")
+@click.option("--mode", type=click.Choice(["rendered", "native"]), default="rendered", show_default=True,
+              help="Rendered MP4 review or fast native playback: up to three videos per scene and six across hard cuts.")
+def preview(from_tc, to_tc, port, open_browser, mode):
+    """Keep one local playback page open while an agent edits scenes.
+
+    Runs in the foreground until Ctrl-C. Watches saved edits, including undo,
+    and prepares versioned previews with audio. Rendered mode generates an MP4;
+    native mode plays supported source media directly with the canonical layout.
+    Native scenes may contain up to three same-rate MP4 videos, with six video
+    players across a cut window. Three-picture cuts use bounded H.264 frame
+    queues synchronized to the canonical soundtrack. Source-only
+    review uses the selected visible video's embedded audio. Static presets and spatial
+    components, preset captions and spoken-word highlighting are supported.
+    Caption changes and undo update the viewer without encoding a preview
+    movie. Live caption recipes stay live. Spatial caption elements currently
+    support plain text; use preset overlays for spoken-word highlighting.
+    Up to two independently placed audio tracks and source/track gain, mute and fades are
+    supported through a bounded, lossless audio-only mix beneath native video.
+    Audio continues through camera cuts. Uniform 1–1.5× spatial speed-ups support
+    one footage slot and one visible video within one paced span. Routed
+    source-audio spans are limited to ten result seconds in that profile.
+    Looping, ducking and rotated
+    preset text still require rendered mode.
+    Unsupported native projects fail explicitly; retry with --mode rendered.
+    No account, upload, or cloud render is required. The URL works on this
+    machine only. Edit with the existing CLI in another terminal.
+    """
+    from moviestar.local_preview import serve
+    from moviestar.native_preview import NativePreviewUnsupported
+    try:
+        start, end = parse_timecode(from_tc), parse_timecode(to_tc)
+        if not 0 <= start < end or end - start > 10:
+            raise ValueError("Preview requires 0 <= --from < --to, with a maximum ten-second range.")
+        if not is_loaded():
+            _no_project_error_exit("preview")
+        root = get_project_dir().parent.resolve()
+        serve(root, start, end, port=port, open_browser=open_browser, mode=mode,
+              ready=lambda result: click.echo(json.dumps(result)))
+    except NativePreviewUnsupported as exc:
+        _echo_render_result({"command": "preview", "error": str(exc),
+                             "code": "unsupported_native_preview", "fallback_mode": "rendered"})
+        sys.exit(1)
+    except (ValueError, OSError, RuntimeError, SpecValidationError) as exc:
+        _error_exit("preview", str(exc))
 
 
 # ---------- Browsing ----------
@@ -1525,7 +1583,7 @@ def _result_clock_overlays(spec: dict) -> list[dict]:
         if not (
             (
                 overlay.get("kind") == "caption"
-                and overlay.get("track") in recipe_tracks
+                and (overlay.get("track") in recipe_tracks or "scene" in overlay)
             )
             or (
                 overlay.get("kind") == "manual"
@@ -1594,6 +1652,46 @@ def _stale_result_clock_overlay_warning(
     )
 
 
+def _validate_audio_timeline_mutation(command: str, project: dict, old_spec: dict, new_spec: dict) -> None:
+    """Reject a prospective timeline change before it can strand saved audio.
+
+    Read the same complete mix as export, including fades and ducking. Fixed
+    tracks are never silently moved or deleted. No probing for visual-only or
+    unchanged-duration edits with unchanged audio intent.
+    """
+    mix = new_spec.get("audio_mix") or {}
+    source = mix.get("source_audio") or {}
+    if not mix.get("tracks") and not source.get("fade_in") and not source.get("fade_out"):
+        return
+    try:
+        new_timeline = resolve_project(project, new_spec)
+        duration = new_timeline.duration_s
+        old_duration = resolve_project(project, old_spec).duration_s
+    except (ResolvedProjectError, SpecValidationError) as exc:
+        _error_exit(command, str(exc))
+    if duration >= old_duration and mix == old_spec.get("audio_mix"):
+        return
+    try:
+        resolve_audio_mix(mix, result_duration=duration, timeline=new_timeline,
+                          base_dir=get_project_dir().parent, probe_audio=_audio_probe_file)
+    except AudioSurfaceValidationError as exc:
+        tracks = mix.get("tracks", [])
+        affected = set()
+        for error in exc.errors:
+            match = re.match(r"audio_mix\.tracks\[(\d+)\]", error["path"])
+            if match:
+                affected.add(tracks[int(match.group(1))]["id"])
+        _error_exit_with_hint(
+            command, "Edit would leave invalid audio: " + "; ".join(
+                f"{error['path']}: {error['error']}" for error in exc.errors),
+            "Project unchanged. Use 'moviestar audio dump --out audio.json', "
+            "retime or remove affected tracks (or adjust fades), then "
+            "'moviestar audio set audio.json' before retrying this edit.",
+            errors=exc.errors, affected_track_ids=sorted(affected),
+            proposed_result_duration=format_timecode(duration), writes_spec=False,
+        )
+
+
 def _attach_overlay_timeline_mutation(
     result: dict,
     *,
@@ -1605,7 +1703,7 @@ def _attach_overlay_timeline_mutation(
 ) -> None:
     """Report overlay effects of a write that may move the result clock."""
     overlays = new_spec.get("overlays") or []
-    if not overlays:
+    if not overlays and not (new_spec.get("audio_mix") or {}).get("tracks"):
         return
     try:
         old_timeline = resolve_project(project, old_spec)
@@ -1615,6 +1713,27 @@ def _attach_overlay_timeline_mutation(
         new_timeline = resolve_project(project, new_spec)
     except (ResolvedProjectError, SpecValidationError):
         return
+    audio = new_spec.get("audio_mix") or {}
+    owned = [track for track in audio.get("tracks", []) if "scene" in track]
+    if owned:
+        try:
+            resolved = resolve_audio_mix(audio, result_duration=new_timeline.duration_s,
+                timeline=new_timeline, base_dir=get_project_dir().parent, probe_audio=_audio_probe_file)
+            result["audio_scene_attachments"] = [
+                {"id": track["id"], "scene": track["scene"], "placed_range": track["placed_range"],
+                 "inactive_reason": track.get("inactive_reason"),
+                 "clipped_at_scene_end": track["clipped_at_scene_end"]}
+                for track in resolved["tracks"] if "scene" in track]
+        except AudioSurfaceValidationError as exc:
+            _add_warnings(result, [_warning("audio_attachment_resolution_failed",
+                "Could not inspect attached audio; review the audio document.", errors=exc.errors)])
+    def clocks(timeline):
+        return [(span.scene_id, span.scene_start_s, span.scene_end_s) for span in timeline.spans]
+    fixed = [track["id"] for track in audio.get("tracks", []) if "scene" not in track]
+    if old_timeline is not None and fixed and clocks(old_timeline) != clocks(new_timeline):
+        _add_warnings(result, [_warning("result_clock_changed_audio_review_required",
+            "Scene timing changed; fixed-time audio stays at its authored positions. Review sync.",
+            affected_track_ids=fixed, hint="Use 'moviestar audio dump' to review or explicitly attach tracks to scenes.")])
     _attach_overlay_lifecycle(result, resolve_overlays(new_timeline, overlays))
     if old_timeline is None:
         return
@@ -1994,7 +2113,8 @@ def _load_or_init_spec(project: dict) -> dict:
     return _refresh_caption_tracks(project, spec)
 
 
-def _refresh_caption_tracks(project: dict, spec: dict) -> dict:
+def _refresh_caption_tracks(project: dict, spec: dict, *, tracks: set[str] | None = None,
+                            project_dir: Path | None = None) -> dict:
     recipes = spec.get("captions") or []
     if not recipes:
         return spec
@@ -2002,6 +2122,8 @@ def _refresh_caption_tracks(project: dict, spec: dict) -> dict:
     import io
 
     for recipe in recipes:
+        if tracks is not None and recipe['track'] not in tracks:
+            continue
         if recipe.get("frozen"):
             continue
         fingerprint = _caption_cache_fingerprint(project, spec, recipe)
@@ -2014,7 +2136,7 @@ def _refresh_caption_tracks(project: dict, spec: dict) -> dict:
         try:
             with contextlib.redirect_stdout(diagnostic):
                 records, _meta = _derive_caption_records(
-                    project, spec, recipe, "captions refresh", allow_empty=True
+                    project, spec, recipe, "captions refresh", allow_empty=True, project_dir=project_dir
                 )
         except SystemExit:
             try:
@@ -2055,6 +2177,9 @@ def _caption_recipe_tracks(spec: dict) -> set[str]:
 def _caption_staleness(project: dict, spec: dict, recipe: dict) -> bool:
     """A frozen track is stale when the timeline or rules moved since
     it froze — the same fingerprint the derivation cache uses."""
+    cues = [cue for cue in spec.get("overlays", []) if cue.get("track") == recipe["track"]]
+    if cues and all("scene" in cue for cue in cues):
+        return False
     return _caption_cache_fingerprint(project, spec, recipe) != recipe.get(
         "cache_fingerprint"
     )
@@ -4753,6 +4878,12 @@ def inspect(
     compositions may return more. Wider overviews are skim's job.
 
     Without scenes, sample requests land at from_s, from_s+interval, ...,
+    Spatial scenes use the same component tree, motion, and caption clock as
+    model preview. Mixed preset/spatial ranges render fresh thumbnail batches;
+    measured boxes stay in the authored canvas before thumbnail resizing.
+    Active transitions in spatial projects require watch or export.
+
+    Without scenes, thumbnails land at from_s, from_s+interval, ...,
     stopping strictly before to_s. So a 10s range at 0.5s interval
     returns 20 frames (5.0, 5.5, ..., 14.5), not 21 — the upper bound
     is exclusive. Each thumbnail's requested_timecode identifies that sample;
@@ -5248,6 +5379,9 @@ def watch(
     ``file_size_bytes`` are dropped (post-execution measurements).
     Scene compositions use the same ``would_extract`` status and include
     a multi-step ``scene_render_commands`` + ``concat_command`` plan.
+    Spatial scenes additionally report ``spatial_render_plan``. Their dry-run
+    checks model/timing/audio without starting Chrome or decoding media;
+    per-frame asset and glyph-overflow checks run during actual rendering.
     """
     if not is_loaded():
         _no_project_error_exit("watch")
@@ -5284,6 +5418,12 @@ def watch(
         )
 
     composition = spec.get("composition")
+    if source_arg is None and (spec.get('spatial') or {}).get('scenes'):
+        from moviestar.spatial_video import spatial_video_command
+        spatial_video_command(project=project, spec=spec, command='watch', output=output,
+                              from_s=from_s, to_s=to_s, dry_run=dry_run,
+                              loudness_report=loudness_report, video_encoder=video_encoder, review=review)
+        return
     if source_arg is None and _is_layout_composition(composition):
         if _is_scene_layout_composition(composition):
             _watch_scene_layout_composition(
@@ -5326,7 +5466,8 @@ def watch(
     # extraction contract shared with clip.
     if source_arg is None and composition is None:
         resolved_audio_mix = _resolve_project_audio_mix(
-            "watch", spec, duration_seconds, get_project_dir()
+            "watch", spec, duration_seconds, get_project_dir(),
+            project=project,
         )
 
     # Resolve output path. Auto-name suffixes _2, _3, ... on collision
@@ -5510,16 +5651,18 @@ def _scene_inspect_samples(
     samples: list[dict] = []
     for render_plan in render_plans:
         scene_window = render_plan["scene_window"]
-        overlap_from = scene_window["result_range"]["from"]["seconds"]
-        overlap_duration = scene_window["result_range"]["duration"]["seconds"]
-        local_from = scene_window["scene_local_range"]["from"]["seconds"]
+        # Display timecodes round to milliseconds; frame selection must keep
+        # the canonical clock, especially at explicitly timed scene cuts.
+        overlap_from = render_plan.get('result_start_s', scene_window["result_range"]["from"]["seconds"])
+        overlap_duration = render_plan.get('duration', scene_window["result_range"]["duration"]["seconds"])
+        local_from = render_plan.get('scene_local_start_s', scene_window["scene_local_range"]["from"]["seconds"])
         samples_count = math.ceil(round(overlap_duration / interval, 9))
         for index in range(samples_count):
             samples.append(
                 {
-                    "result_time": round(overlap_from + index * interval, 3),
+                    "result_time": round(overlap_from + index * interval, 6),
                     "scene": scene_window["scene"],
-                    "scene_local_time": round(local_from + index * interval, 3),
+                    "scene_local_time": round(local_from + index * interval, 6),
                     "sample_kind": (
                         "window_anchor" if index == 0 else "scene_interval"
                     ),
@@ -5573,6 +5716,7 @@ def _inspect_scene_layout_composition(
         start_s=from_s,
         end_s=to_s,
         command="inspect",
+        prepare_assets=not bool((spec.get('spatial') or {}).get('scenes')),
     )
     frame_samples = _scene_inspect_samples(render_plans, interval)
     expected_frame_count = len(frame_samples)
@@ -5601,6 +5745,12 @@ def _inspect_scene_layout_composition(
         )[1]
         for frame_time in frame_times
     ]
+    if (spec.get('spatial') or {}).get('scenes'):
+        from moviestar.spatial_inspection import inspect_frames
+        inspect_frames(project, spec, plan, render_plans, frame_samples, frame_render_plans,
+            from_s=from_s, to_s=to_s, interval=interval, width=width,
+            paths_only=paths_only, dry_run=dry_run)
+        return
     planned_overlays = _overlay_render_context(
         project,
         spec,
@@ -5791,7 +5941,8 @@ def _watch_scene_layout_composition(
         command="watch",
     )
     resolved_audio_mix = _resolve_project_audio_mix(
-        "watch", spec, plan["composition_duration"], get_project_dir()
+        "watch", spec, plan["composition_duration"], get_project_dir(),
+        project=project,
     )
     if output is None:
         base = f"watch_{round(from_s, 3)}s_{round(to_s, 3)}s"
@@ -5950,6 +6101,7 @@ def _scene_video_render_artifacts(
     audio_join_fade: float | None = None,
     video_encoder: str = "auto",
     review: bool = False,
+    render_transitions: bool = False,
 ) -> dict:
     video_encoder = _resolve_video_encoder(command, video_encoder)
     render_plans, transition_render_plan = _apply_internal_transition_rendering(
@@ -5957,18 +6109,44 @@ def _scene_video_render_artifacts(
         project=project,
         spec=spec,
         render_plans=render_plans,
+        **({'render_transitions': True} if render_transitions else {}),
     )
+    # Both renderers must own the same global samples before concat can
+    # preserve every frame. Preset-only projects keep their existing path.
+    global_frame_grid = bool((spec.get('spatial') or {}).get('scenes'))
+    if global_frame_grid:
+        from moviestar.spatial_video import _frame_window
+        for render_plan in render_plans:
+            first, count = _frame_window(render_plan)
+            # Keep whole sampled frames through encoding and fractional handles.
+            render_plan['frame_encode_duration'] = count / render_plan['output_fps']
+            start = render_plan['result_start_s'] - render_plan.get('transition_preroll', 0)
+            render_plan['video_sample_offset'] = max(0.0, first / render_plan['output_fps'] - start)
+            scene_id = render_plan['scene'].get('id')
+            if scene_id not in spec['spatial']['scenes']:
+                render_plan['preset_sample_offset'] = render_plan['video_sample_offset']
     # Scene clips render separately then concat, so each scene's
     # overlay plan is windowed to that scene's global result range;
     # enable times land relative to the clip's local t=0.
     for render_plan in render_plans:
+        scene_id = render_plan['scene'].get('id')
+        if scene_id in (spec.get('spatial') or {}).get('scenes', {}):
+            render_plan['spatial_render'] = {'scene_id': scene_id}
+            render_plan['overlay_context'] = None
+            render_plan['overlay_plans'] = None
+            continue
         window = render_plan["scene_window"]["result_range"]
+        window_from, window_to = window["from"]["seconds"], window["to"]["seconds"]
+        if global_frame_grid:
+            window_from = (render_plan['result_start_s'] - render_plan.get('transition_preroll', 0)
+                           + render_plan['preset_sample_offset'])
+            window_to = render_plan['result_end_s'] + render_plan.get('transition_postroll', 0)
         scene_planned = _overlay_render_context(
             project,
             spec,
             render_plan["canvas_tuple"],
-            window["from"]["seconds"],
-            window["to"]["seconds"],
+            window_from,
+            window_to,
             command,
         )
         render_plan["overlay_context"] = scene_planned
@@ -5976,7 +6154,7 @@ def _scene_video_render_artifacts(
             scene_planned["plans"] if scene_planned else None
         )
         postroll = float(render_plan.get("transition_postroll", 0.0))
-        if postroll and render_plan["overlay_plans"]:
+        if postroll and render_plan["overlay_plans"] and not global_frame_grid:
             authored_duration = float(render_plan["duration"])
             for overlay_plan in render_plan["overlay_plans"]:
                 if overlay_plan["enable_to"] >= authored_duration - 0.0005:
@@ -5991,6 +6169,9 @@ def _scene_video_render_artifacts(
         work_dir / f"scene_{i + 1:04d}.mp4"
         for i, render_plan in enumerate(render_plans)
     ]
+    for index, render_plan in enumerate(render_plans):
+        if render_plan.get('spatial_render'):
+            render_plan['frame_input'] = {'transport': 'pipe', 'format': 'rgb24', 'queue_frames': 1}
     scene_render_commands = [
         {
             "scene": render_plan["scene_window"]["scene"],
@@ -6000,7 +6181,7 @@ def _scene_video_render_artifacts(
                 render_plan["render_slots"],
                 str(scene_clip_paths[i]),
                 render_plan["canvas_tuple"],
-                render_plan["video_duration"],
+                render_plan.get('frame_encode_duration', render_plan['video_duration']),
                 preview=preview,
                 video_encoder=video_encoder,
                 audio_from_input=render_plan["audio_from_input"],
@@ -6010,6 +6191,8 @@ def _scene_video_render_artifacts(
                 highlight_ass=_highlight_ass_arg(
                     render_plan["overlay_context"]
                 ),
+                **({'frame_stream': True} if render_plan.get('spatial_render') else {}),
+                **({'sample_offset': render_plan['preset_sample_offset']} if 'preset_sample_offset' in render_plan else {}),
             ),
             "duration": format_timecode(render_plan["duration"]),
             "video_duration": format_timecode(render_plan["video_duration"]),
@@ -6037,6 +6220,7 @@ def _scene_video_render_artifacts(
         command,
         noun="scene",
     )
+    separate_video_audio = bool(transition_render_plan) or global_frame_grid
     concat_command = build_render_segments_command(
         concat_segments,
         abs_output,
@@ -6049,11 +6233,12 @@ def _scene_video_render_artifacts(
         audio_join_fade=audio_join_fade,
         output_fps=render_plans[0]["output_fps"],
         video_segment_durations=(
-            [render_plan["video_duration"] for render_plan in render_plans]
-            if transition_render_plan
+            [max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0)) for render_plan in render_plans]
+            if separate_video_audio
             else None
         ),
-        video_transitions=transition_render_plan or None,
+        video_transitions=transition_render_plan if separate_video_audio else None,
+        **({'video_sample_offsets': [p['video_sample_offset'] for p in render_plans]} if global_frame_grid else {}),
     )
     setup_commands = _dry_run_setup_commands_for_outputs(
         [*scene_clip_paths, abs_output]
@@ -6078,6 +6263,10 @@ def _scene_video_render_artifacts(
         "setup_commands": setup_commands,
         "audio_dropped_note": audio_dropped_note,
         "transition_render_plan": transition_render_plan,
+        "separate_video_audio": separate_video_audio,
+        "global_frame_grid": global_frame_grid,
+        "spatial_spec": spec,
+        "spatial_project": project,
     }
 
 
@@ -6087,12 +6276,13 @@ def _apply_internal_transition_rendering(
     project: dict,
     spec: dict,
     render_plans: list[dict],
+    render_transitions: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Add visual handles around scene cuts while preserving result time."""
     plans = copy.deepcopy(render_plans)
     for plan in plans:
         plan["video_duration"] = float(plan["duration"])
-    if command != "export":
+    if command != 'export' and not render_transitions:
         return plans, []
 
     composition = spec.get("composition") or []
@@ -6269,28 +6459,49 @@ def _render_scene_video_artifacts(
     if work_dir.exists():
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    for path, render_plan in zip(
-        artifacts["scene_clip_paths"],
-        artifacts["render_plans"],
-    ):
-        _write_highlight_ass(render_plan.get("overlay_context"))
-        render_layout_video(
-            render_plan["render_slots"],
-            str(path),
-            render_plan["canvas_tuple"],
-            render_plan.get("video_duration", render_plan["duration"]),
-            preview=preview,
-            video_encoder=video_encoder,
-            audio_from_input=render_plan["audio_from_input"],
-            audio_speed=render_plan.get("audio_speed", 1.0),
-            output_fps=render_plan.get("output_fps"),
-            progress_cb=lambda _line: None,
-            overlay_plans=render_plan.get("overlay_plans"),
-            highlight_ass=_highlight_ass_arg(
-                render_plan.get("overlay_context")
-            ),
-        )
-        _assert_scene_clip_duration(str(path), render_plan)
+    with ExitStack() as stack:
+        browser_session = None
+        media_session = None
+        for path, render_plan in zip(
+            artifacts["scene_clip_paths"],
+            artifacts["render_plans"],
+        ):
+            frame_source = None
+            _write_highlight_ass(render_plan.get("overlay_context"))
+            if render_plan.get('spatial_render'):
+                from moviestar.spatial_video import render_spatial_sequence
+                from moviestar.spatial_session import BrowserSession
+                from moviestar.spatial_media import MediaSession
+                if browser_session is None:
+                    browser_session = stack.enter_context(BrowserSession())
+                if media_session is None:
+                    media_session = stack.enter_context(MediaSession())
+                frame_source = render_spatial_sequence(artifacts['spatial_spec'], artifacts['spatial_project'],
+                                        render_plan, project_root=get_project_dir().parent, browser_session=browser_session,
+                                        media_session=media_session,
+                                        stream=True,
+                                        progress_cb=None if quiet else lambda message: click.echo(message, err=True))
+            render_layout_video(
+                render_plan["render_slots"],
+                str(path),
+                render_plan["canvas_tuple"],
+                render_plan.get('frame_encode_duration', render_plan.get('video_duration', render_plan['duration'])),
+                preview=preview,
+                video_encoder=video_encoder,
+                audio_from_input=render_plan["audio_from_input"],
+                audio_speed=render_plan.get("audio_speed", 1.0),
+                output_fps=render_plan.get("output_fps"),
+                **({'frame_source': frame_source} if frame_source is not None else {}),
+                **({'sample_offset': render_plan['preset_sample_offset']} if 'preset_sample_offset' in render_plan else {}),
+                progress_cb=lambda _line: None,
+                overlay_plans=render_plan.get("overlay_plans"),
+                highlight_ass=_highlight_ass_arg(
+                    render_plan.get("overlay_context")
+                ),
+            )
+            checked_plan = ({**render_plan, 'video_duration': render_plan['frame_encode_duration']}
+                            if 'frame_encode_duration' in render_plan else render_plan)
+            _assert_scene_clip_duration(str(path), checked_plan)
     ffmpeg_cmd = render_segments(
         artifacts["concat_segments"],
         abs_output,
@@ -6304,20 +6515,26 @@ def _render_scene_video_artifacts(
         output_fps=artifacts["output_fps"],
         video_segment_durations=(
             [
-                render_plan["video_duration"]
+                max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0))
                 for render_plan in artifacts["render_plans"]
             ]
-            if artifacts["transition_render_plan"]
+            if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan']))
             else None
         ),
-        video_transitions=artifacts["transition_render_plan"] or None,
+        video_transitions=(artifacts['transition_render_plan']
+            if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan'])) else None),
+        **({'video_sample_offsets': [p['video_sample_offset'] for p in artifacts['render_plans']]}
+           if artifacts.get('global_frame_grid') else {}),
         progress_cb=_render_progress_cb(quiet),
     )
-    _assert_rendered_video_duration(
-        abs_output,
-        sum(end - start for _path, start, end in artifacts["concat_segments"]),
-        "scene composition",
-    )
+    expected_duration = sum(end - start for _path, start, end in artifacts['concat_segments'])
+    if artifacts.get('global_frame_grid', any(plan.get('spatial_render') for plan in artifacts['render_plans'])):
+        fps = artifacts['output_fps']
+        first, last = artifacts['render_plans'][0], artifacts['render_plans'][-1]
+        start = first.get('result_start_s', first['scene_window']['result_range']['from']['seconds'])
+        end = last.get('result_end_s', last['scene_window']['result_range']['to']['seconds'])
+        expected_duration = (math.ceil(round(end * fps, 9)) - math.ceil(round(start * fps, 9))) / fps
+    _assert_rendered_video_duration(abs_output, expected_duration, 'scene composition')
     return ffmpeg_cmd
 
 
@@ -7231,7 +7448,7 @@ def screenshot(
     for verifying a rendered export.
 
     The response carries an explicit ``mode: "file" | "project" |
-    "layout_composition" | "scene_composition"`` field so agents can
+    "layout_composition" | "scene_composition" | "spatial_composition"`` field so agents can
     branch on a single key rather than sniffing for the presence of
     ``result_timecode``.
 
@@ -7241,6 +7458,10 @@ def screenshot(
     Requested timecodes and overlay timing stay at the requested instant;
     ffmpeg_command reports the seek used to produce the actual image.
     Unavailable frames fail with a structured recovery hint.
+    Spatial scenes, including text/image-only scenes, use the same frame as
+    composition model preview. Their JSON includes spatial_frame and
+    spatial_preview with measured boxes and media bindings. Active transitions
+    in spatial projects require watch or export.
 
     Outputs JPEG by default. When --out is omitted, the file is
     written to screenshot_<seconds>s.jpg in the current directory.
@@ -7613,6 +7834,11 @@ def _screenshot_scene_layout_composition(
         at_s=at_seconds,
         command="screenshot",
     )
+    if 'spatial_frame' in render_plan:
+        from moviestar.spatial_inspection import screenshot
+        screenshot(render_plan, plan, output=output, at_s=at_seconds,
+                   paths_only=paths_only, platform=platform, dry_run=dry_run)
+        return
     planned_overlays = _overlay_render_context(
         project,
         spec,
@@ -8628,9 +8854,10 @@ def trim(
 
     try:
         new_spec = append_trim(spec, source_id, from_s, to_s, source_duration)
-        candidate = append_revision(spec,new_spec,"trim")
+        _validate_audio_timeline_mutation("trim", project, spec, new_spec)
+        candidate = append_revision(spec, new_spec, "trim")
         validate_spec(candidate)
-        if not dry_run and new_spec!=spec:
+        if not dry_run and new_spec != spec:
             save_spec(new_spec, command="trim")
     except SpecValidationError as exc:
         _error_exit("trim", str(exc))
@@ -8766,6 +8993,7 @@ def cut(
 
     try:
         new_spec = append_cut(spec, source_id, from_s, to_s, source_duration)
+        _validate_audio_timeline_mutation("cut", project, spec, new_spec)
         save_spec(new_spec, command="cut")
     except SpecValidationError as exc:
         _error_exit("cut", str(exc))
@@ -9041,7 +9269,7 @@ def _format_layout_slots(scene: dict, canvas: dict) -> tuple[list[dict], float]:
         if slot.get("id"):
             record["slot_id"] = slot["id"]
         out.append(record)
-    return out, round(durations[0] if durations else 0.0, 3)
+    return out, round(durations[0] if durations else scene.get('duration', 0.0), 6)
 
 
 def _format_layout_scene(
@@ -9235,7 +9463,7 @@ def _stored_slot_shape(layout: dict, slot_name: str) -> dict | None:
     return shape if isinstance(shape, dict) else None
 
 
-def _render_slot_shape(shape_block: dict, region: dict) -> dict:
+def _render_slot_shape(shape_block: dict, region: dict, *, masks_dir=None) -> dict:
     """Materialize a stored shape for the renderer: generate (or reuse)
     the cached masks sized to the resolved region."""
     kind = shape_block["kind"]
@@ -9246,7 +9474,7 @@ def _render_slot_shape(shape_block: dict, region: dict) -> dict:
         return render_shape
     border = shape_block.get("border")
     masks = _shape_mask_files(
-        kind, region, shape_block.get("radius"), border
+        kind, region, shape_block.get("radius"), border, directory=masks_dir
     )
     render_shape: dict = {"kind": kind, "content_mask": masks["content"]}
     if border is not None:
@@ -9269,6 +9497,8 @@ def _paced_segment_render_plan(
     output_fps: float,
     layout_motion_time_s: float,
     global_audio: tuple[str, str, float, tuple] | None = None,
+    probe_media: bool = True,
+    materialize_shapes: bool = True,
 ) -> dict:
     """Turn one resolved pacing segment into an ffmpeg-ready layout clip."""
     from moviestar.spec import slice_audio_from_anchor
@@ -9297,7 +9527,8 @@ def _paced_segment_render_plan(
         )
         video_seek_from = resolved_slot.source_from_s
         if (
-            not resolved_slot.held
+            probe_media
+            and not resolved_slot.held
             and video_seek_from > 0
             and os.path.exists(source["path"])
         ):
@@ -9335,7 +9566,8 @@ def _paced_segment_render_plan(
             scene["layout"], resolved_slot.slot_name
         )
         if shape_block is not None:
-            render_slot["shape"] = _render_slot_shape(shape_block, region)
+            render_slot["shape"] = (_render_slot_shape(shape_block, region) if materialize_shapes
+                                    else copy.deepcopy(shape_block))
         render_slots.append(render_slot)
         report_region, geometry_metadata = _slot_envelope_record(
             layout=scene["layout"],
@@ -9454,6 +9686,8 @@ def _paced_segment_render_plan(
             )
         elif audio_from is None:
             audio_note = (
+                "Slot-free scene has no source audio."
+                if not segment.slots else
                 "Scene has multiple audio-capable slots but no audio_from; "
                 "this segment will be video-only."
             )
@@ -9493,6 +9727,10 @@ def _paced_segment_render_plan(
         "slots": slots_out,
         "render_slots": render_slots,
         "duration": segment.duration_s,
+        # Internal sampling uses exact times, not millisecond report fields.
+        "result_start_s": segment.start_s,
+        "result_end_s": segment.end_s,
+        "scene_local_start_s": segment.result_local_from_s,
         "composition_duration": None,
         "result_range": scene_window["result_range"],
         "audio_from": audio_from,
@@ -9518,6 +9756,7 @@ def _scene_render_plans_for_range(
     start_s: float,
     end_s: float,
     command: str,
+    prepare_assets: bool = True,
 ) -> tuple[dict, list[dict]]:
     plan = _scene_composition_plan(
         spec=spec,
@@ -9570,6 +9809,8 @@ def _scene_render_plans_for_range(
                 plan["canvas"],
             ),
             global_audio=global_audio,
+            probe_media=prepare_assets,
+            materialize_shapes=prepare_assets,
         )
         camera_states: dict[str, dict] = {}
         animated_slots: list[str] = []
@@ -9705,12 +9946,56 @@ def _scene_render_plan_at(
     if lookup_at_s >= composition_duration:
         lookup_at_s = max(0.0, round(composition_duration - 0.001, 3))
 
+    if command in {'screenshot', 'inspect'} and (spec.get('spatial') or {}).get('scenes'):
+        from moviestar.spatial_model import spatial_frame_sample_time
+        from moviestar.spatial_transition import active_transitions
+        from moviestar.spatial_inspection import spatial_frame_plan
+        try:
+            canonical = resolve_project(project, spec)
+            lookup_at_s = spatial_frame_sample_time(canonical, at_s)
+            if (canonical.span_at(lookup_at_s).scene_id in spec['spatial']['scenes']
+                    or active_transitions(spec, canonical, lookup_at_s)):
+                return plan, spatial_frame_plan(project, spec, canonical, at_s)
+        except (ValueError, OSError, RuntimeError) as exc:
+            _error_exit_with_hint(command, str(exc),
+                'Use watch or export for overlapping internal transitions; use composition model layout for draft geometry.')
+
+    return plan, _preset_scene_render_plan_at(project=project, spec=spec,
+        composition=composition, at_s=lookup_at_s, command=command, plan=plan,
+        prepare_assets=not (command == 'inspect' and bool((spec.get('spatial') or {}).get('scenes'))))
+
+
+def _preset_scene_render_plan_at(*, project, spec, composition, at_s, command,
+                                 plan=None, scene_index=None, canvas=None, prepare_assets=True):
+    """Existing preset still plan, optionally sampling a named scene's handles.
+
+    The explicit scene selection never switches owners at a cut. Transition
+    inspection can disable packet probing until the real render boundary.
+    """
+    plan = plan or _scene_composition_plan(spec=spec, composition=composition, command=command)
+    if canvas is not None:
+        plan = {**plan, 'canvas': canvas}
     timeline = plan["pacing_timeline"]
-    segment = timeline.segment_at(lookup_at_s)
-    resolved_scene = timeline.scenes[segment.scene_index]
+    requested_at_s = at_s
+    if scene_index is None:
+        segment = timeline.segment_at(at_s)
+        resolved_scene = timeline.scenes[segment.scene_index]
+        lookup_at_s = at_s
+    else:
+        resolved_scene = next(scene for scene in timeline.scenes if scene.index == scene_index)
+        lookup_at_s = max(resolved_scene.start_s, min(at_s, resolved_scene.end_s-.000001))
+        segment = timeline.segment_at(lookup_at_s)
+    if not resolved_scene.scene['slots']:
+        _error_exit_with_hint(
+            command,
+            'Slot-free spatial scenes use the composition model frame commands.',
+            'Use moviestar composition model preview --at <H:MM:SS.mmm> --out frame.png '
+            'for assets, or composition model layout for labeled boxes.',
+        )
     frame_segment = segment.clipped(
         lookup_at_s, min(segment.end_s, lookup_at_s + 0.001)
     )
+    motion_time = timeline.layout_motion_time_at(resolved_scene.index, requested_at_s, plan['canvas'])
     render_plan = _paced_segment_render_plan(
         project=project,
         spec=spec,
@@ -9719,15 +10004,28 @@ def _scene_render_plan_at(
         canvas=plan["canvas"],
         command=command,
         output_fps=resolve_project(project, spec).output_fps,
-        layout_motion_time_s=timeline.layout_motion_time_at(
-            resolved_scene.index,
-            frame_segment.start_s,
-            plan["canvas"],
-        ),
+        layout_motion_time_s=max(0, motion_time),
         global_audio=_scene_global_audio_route(
             project, spec, composition, command
         ),
+        probe_media=prepare_assets,
+        materialize_shapes=prepare_assets,
     )
+    if scene_index is not None:
+        from moviestar.spec import _bounce_coordinate
+        for slot, report in zip(render_plan['render_slots'], render_plan['slots']):
+            if slot.get('motion'):
+                motion = slot['motion']
+                motion['result_time_offset'] = motion_time
+                slot['region'] = {**slot['region'], **{axis: _bounce_coordinate(
+                    motion['origin'][axis], motion['bounds'][axis], motion['velocity'][axis], motion_time)
+                    for axis in ('x', 'y')}}
+            if not slot['held']:
+                slot['source_from'] = round(slot['source_from'] + (requested_at_s-lookup_at_s)*slot['speed'], 6)
+                slot['source_to'] = round(slot['source_from'] + .001*slot['speed'], 6)
+                slot['video_seek_from'] = slot['source_from']
+                report['source_range'] = {'from': format_timecode(slot['source_from']),
+                    'to': format_timecode(slot['source_to']), 'duration': format_timecode(.001*slot['speed'])}
     try:
         camera_plan = resolve_camera(
             composition,
@@ -9742,7 +10040,7 @@ def _scene_render_plan_at(
         )
     except CameraResolutionError as exc:
         _error_exit(command, f"Could not resolve scene camera: {exc}")
-    local_at = lookup_at_s - resolved_scene.start_s
+    local_at = requested_at_s - resolved_scene.start_s
     camera_states: dict[str, dict] = {}
     for render_slot in render_plan["render_slots"]:
         state = camera_plan.state_at(
@@ -9758,7 +10056,7 @@ def _scene_render_plan_at(
             render_slot["camera_crop"] = state.resolved_crop_pixels
     render_plan["camera_states"] = camera_states
     render_plan["camera_render_status"] = "active"
-    return plan, render_plan
+    return render_plan
 
 
 
@@ -10049,7 +10347,7 @@ class _SceneFileSchemaError(ValueError):
 
 
 _SCENE_FILE_KEYS = {"canvas", "scenes"}
-_SCENE_ENTRY_KEYS = {"id", "name", "layout", "slots", "audio_from"}
+_SCENE_ENTRY_KEYS = {"id", "name", "layout", "slots", "audio_from", "duration"}
 _SCENE_SLOT_KEYS = {
     "id", "slot", "source", "from", "to", "framing", "geometry",
 }
@@ -10186,7 +10484,7 @@ def _load_scene_file_inputs(
         )
 
         raw_slots = raw_scene.get("slots")
-        if not isinstance(raw_slots, list) or not raw_slots:
+        if not isinstance(raw_slots, list) or (not raw_slots and 'duration' not in raw_scene):
             errors.append(
                 _scene_file_error(f"{scene_path}.slots", "must be a non-empty array")
             )
@@ -10257,6 +10555,8 @@ def _load_scene_file_inputs(
                 "slot_ids": slot_ids,
                 "audio_from": audio_from,
             }
+            if 'duration' in raw_scene:
+                scene_input['duration'] = raw_scene['duration']
             if has_slot_geometry:
                 scene_input["slot_geometry"] = slot_geometry
                 scene_input["slot_geometry_paths"] = slot_geometry_paths
@@ -11677,7 +11977,7 @@ def _parse_shape_border(value: str) -> dict | None:
 
 
 def _shape_mask_files(
-    kind: str, region: dict, radius: float | None, border: dict | None
+    kind: str, region: dict, radius: float | None, border: dict | None, *, directory=None
 ) -> dict:
     """Generate the real masks for a resolved shape into the workspace.
 
@@ -11685,7 +11985,7 @@ def _shape_mask_files(
     composites UNDER the content, never as an annulus over it (a ring
     over the content leaves a coverage seam at the shared edge).
     """
-    masks_dir = os.path.realpath(os.path.join(MOVIESTAR_DIR, "masks"))
+    masks_dir = os.path.realpath(directory or os.path.join(MOVIESTAR_DIR, "masks"))
     width = int(region["width"])
     height = int(region["height"])
     radius_px = (
@@ -12639,6 +12939,11 @@ def scenes_set(
     exclusive. --dry-run resolves the same full scene plan without
     writing spec.json.
 
+    In a JSON file, use "layout": "single", "slots": [], and a numeric
+    "duration" in seconds to create a slot-free spatial scene. This also
+    creates a blank visual layout; populate it with composition model apply.
+    Duration must be at least 0.001 seconds and cannot accompany footage slots.
+
     On a picture-in-picture slot object, optional ``geometry`` carries the
     canonical inset override, for example ``"geometry": {"size": 0.22,
     "anchor": "top-left"}``. Omit it to retain stored geometry when
@@ -12807,6 +13112,7 @@ def scenes_set(
     if scene_file is not None and file_schema_errors:
         _scene_file_validation_exit(scene_file, file_schema_errors)
 
+    _validate_audio_timeline_mutation("scenes set", project, spec, new_spec)
     if not dry_run:
         try:
             save_spec(new_spec, command="scenes set")
@@ -17899,6 +18205,7 @@ def scenes_motion_set(motion_file: str, dry_run: bool) -> None:
             "and animated camera plan."
         ),
     }
+    _validate_audio_timeline_mutation(command, project, spec, new_spec)
     if not dry_run:
         save_spec(new_spec, command="scenes motion set")
     _add_warnings(result, warnings)
@@ -18115,6 +18422,7 @@ def _resolve_project_audio_mix(
     spec: dict,
     result_duration: float,
     project_dir: Path,
+    *, project: dict | None = None,
 ) -> dict:
     try:
         return resolve_audio_mix(
@@ -18122,6 +18430,8 @@ def _resolve_project_audio_mix(
             result_duration=result_duration,
             base_dir=project_dir.parent,
             probe_audio=_audio_probe_file,
+            timeline=(resolve_project(project if project is not None else load_project(project_dir.parent), spec)
+                      if any("scene" in track for track in spec["audio_mix"]["tracks"]) else None),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -18129,7 +18439,9 @@ def _resolve_project_audio_mix(
 
 def _audio_summary(audio_mix: dict) -> dict:
     result = audio_mix_summary(audio_mix)
-    result["timeline_space"] = "finished-video result time"
+    result["timeline_space"] = ("scene-local attachments resolved onto finished-video result time"
+                                if any("scene" in track for track in audio_mix.get("tracks", []))
+                                else "finished-video result time")
     result["schema_resolver_note"] = AUDIO_SCHEMA_RESOLVER_NOTE
     result["renders_audio_mix"] = True
     result["renderer_status"] = "complete"
@@ -18539,7 +18851,9 @@ def audio(ctx: click.Context) -> None:
     \b
     Result time is the finished video's clock: 0:00 is the beginning
     after trims, scenes, speed changes, and holds. External audio stays
-    on this clock; it does not retime with an underlying video source.
+    on this clock by default. 'audio add --scene ID' makes --at scene-local:
+    that track follows the scene and stops at its end. This does not
+    time-stretch speech with the underlying video source.
 
     \b
     Common command-first path:
@@ -18633,7 +18947,8 @@ def audio_source(
     command = "audio source"
     _project, spec, result_duration, project_dir = _audio_surface_context(command)
     audio_mix = _resolve_project_audio_mix(
-        command, spec, result_duration, project_dir
+        command, spec, result_duration, project_dir,
+        project=_project,
     )
     changed = any(value is not None for value in (gain_db, muted, fade_in, fade_out))
     if not changed:
@@ -18669,6 +18984,7 @@ def audio_source(
             result_duration=result_duration,
             base_dir=project_dir.parent,
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -18700,7 +19016,8 @@ def audio_source(
 @click.argument("audio_file", type=click.Path())
 @click.option("--as", "track_id", required=True, help="Stable track ID.")
 @click.option("--kind", type=click.Choice(sorted(AUDIO_KINDS)), required=True)
-@click.option("--at", "at_tc", default="0", help="Finished-video start time.")
+@click.option("--scene", default=None, help="Stable scene ID; --at becomes scene-local result time.")
+@click.option("--at", "at_tc", default="0", help="Finished-video start time, or scene-local with --scene.")
 @click.option("--from", "source_from", default="0", help="Start in the audio file.")
 @click.option("--to", "source_to", default=None, help="End in the audio file.")
 @click.option(
@@ -18733,6 +19050,7 @@ def audio_source(
 def audio_add(
     audio_file: str,
     track_id: str,
+    scene: str | None,
     kind: str,
     at_tc: str,
     source_from: str,
@@ -18747,7 +19065,8 @@ def audio_add(
 ) -> None:
     """Add one local audio file as an independent result-time track.
 
-    --at uses the finished video's clock. --from/--to select material
+    --at uses the finished video's clock; with --scene it uses that
+    scene's local result clock and follows its stable ID across edits. --from/--to select material
     inside AUDIO_FILE. A non-looping track ends naturally; --loop repeats
     the selected range to the video end. --duck-under is directional:
     adding it to music means "turn music down while this speech layer is
@@ -18759,6 +19078,8 @@ def audio_add(
     """
     command = "audio add"
     _project, spec, result_duration, project_dir = _audio_surface_context(command)
+    if scene is not None and not any(item.get("id") == scene for item in spec.get("composition") or []):
+        _error_exit_with_hint(command, f"Unknown scene ID {scene!r}.", "Use 'moviestar scenes list' to choose a stable scene ID.")
     document = editable_audio_document(spec["audio_mix"])
     ducking = None
     if duck_under or ducking_preset:
@@ -18768,6 +19089,7 @@ def audio_add(
         }
     document["audio_mix"]["tracks"].append(
         {
+            **({"scene": scene} if scene is not None else {}),
             "id": track_id,
             "kind": kind,
             "path": os.path.realpath(audio_file),
@@ -18788,6 +19110,7 @@ def audio_add(
             result_duration=result_duration,
             base_dir=Path.cwd(),
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
@@ -18896,6 +19219,7 @@ def audio_set(audio_file: str, dry_run: bool) -> None:
             result_duration=result_duration,
             base_dir=Path(abs_file).parent,
             probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
         )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors, source_file=abs_file)
@@ -20004,6 +20328,18 @@ def _overlay_result(
     }
 
 
+def _caption_timing_metadata(cues: list[dict], *, derived: bool) -> dict:
+    """Caption inspection distinguishes text derivation from scene ownership."""
+    attached = sum("scene" in cue for cue in cues)
+    fixed = len(cues) - attached
+    return {
+        "follows_timeline_edits": derived or (attached > 0 and fixed == 0),
+        **({"timing_model": "mixed" if fixed else "scene-local",
+            "scene_attached_cues_count": attached, "fixed_cues_count": fixed}
+           if attached else {}),
+    }
+
+
 def _status_overlays_block(
     overlays: list[dict],
     recipe_tracks: set[str] | None = None,
@@ -20086,11 +20422,11 @@ def _status_overlays_block(
             derived = track in (recipe_tracks or set())
             summary_extra = {
                 "caption_model": "derived" if derived else "materialized",
-                "follows_timeline_edits": derived,
+                **_caption_timing_metadata(track_overlays, derived=derived),
             }
             # #412: staleness is queryable from status, not just the
             # motion-set warning. Derived tracks are never stale.
-            if derived:
+            if summary_extra["follows_timeline_edits"]:
                 summary_extra["stale"] = False
             elif frozen_stale is not None and track in frozen_stale:
                 summary_extra["stale"] = frozen_stale[track]
@@ -20103,7 +20439,8 @@ def _status_overlays_block(
                 "coverage": coverage,
                 "timing_spaces": sorted(
                     {
-                        (overlay.get("timing") or {}).get("space", "result")
+                        ("scene" if "scene" in overlay else
+                         (overlay.get("timing") or {}).get("space", "result"))
                         for overlay in track_overlays
                     }
                 ),
@@ -20880,12 +21217,12 @@ def _caption_placement_preview(
 @project_workspace_option
 @click.option("--track", default="captions", help="Caption track to dump.")
 def captions_dump(track: str) -> None:
-    """Show a caption track's derived cues with provenance.
+    """Show current caption placement and authored provenance.
 
     \b
     Each cue names:
-      - its result-time range on the current timeline;
-      - the scene that owns it;
+      - its current result-time range, or why it is inactive;
+      - its scene owner and authored local range when attached;
       - the source words it was derived from;
       - which placement rule fired.
 
@@ -20930,6 +21267,22 @@ def captions_dump(track: str) -> None:
         if derived
         else None
     )
+    attached_count = sum("scene" in cue for cue in cues)
+    fixed_count = len(cues) - attached_count
+    resolved_by_id = {}
+    clipped_by_id = {}
+    owner_names = {}
+    if attached_count:
+        try:
+            timeline = resolve_project(project, spec)
+            state = resolve_overlays(timeline, cues)
+        except (ResolvedProjectError, SpecValidationError) as exc:
+            _error_exit(command, str(exc))
+        resolved_by_id = {cue["id"]: cue for cue in state.records}
+        clipped_by_id = {cue["id"]: cue for cue in state.clipped}
+        owner_names = {span.scene_id: span.scene_name for span in timeline.spans}
+        if not fixed_count:
+            stale_block = {"stale": False}
     cue_views = []
     for cue in cues:
         from_s = parse_timecode(cue["from"]) if isinstance(
@@ -20938,30 +21291,66 @@ def captions_dump(track: str) -> None:
         to_s = parse_timecode(cue["to"]) if isinstance(
             cue["to"], str
         ) else float(cue["to"])
-        cue_views.append(
-            {
-                "id": cue["id"],
-                "text": cue["text"],
-                "result_range": {
-                    "from": format_timecode(from_s),
-                    "to": format_timecode(to_s),
-                },
-                "scene": _caption_scene_at(
-                    project, spec, (from_s + to_s) / 2
+        view = {
+            "id": cue["id"],
+            "text": cue["text"],
+            "result_range": {
+                "from": format_timecode(from_s),
+                "to": format_timecode(to_s),
+            },
+            "scene": (owner_names.get(cue["scene"]) if "scene" in cue else
+                      _caption_scene_at(project, spec, (from_s + to_s) / 2)),
+            "source": cue.get("source"),
+            "tokens_count": len(cue.get("tokens", [])),
+            "placement": {
+                "position": (cue.get("position") or {}).get(
+                    "preset", "custom"
                 ),
-                "source": cue.get("source"),
-                "tokens_count": len(cue.get("tokens", [])),
-                "placement": {
-                    "position": (cue.get("position") or {}).get(
-                        "preset", "custom"
-                    ),
-                    "rule": (
-                        placement((from_s + to_s) / 2)[1]
-                        if placement is not None
-                        else "frozen"
-                    ),
-                },
-            }
+                "rule": (
+                    placement((from_s + to_s) / 2)[1]
+                    if placement is not None
+                    else "frozen"
+                ),
+            },
+        }
+        if "scene" in cue:
+            resolved = resolved_by_id.get(cue["id"])
+            clipped = clipped_by_id.get(cue["id"])
+            view.update(
+                scene_id=cue["scene"],
+                local_range={"from": format_timecode(from_s), "to": format_timecode(to_s)},
+                follows_timeline_edits=True,
+                visibility=("clipped" if clipped else "visible") if resolved else "inactive",
+                result_range=({"from": format_timecode(parse_timecode(resolved["from"])),
+                               "to": format_timecode(parse_timecode(resolved["to"]))} if resolved else None),
+            )
+            if resolved is None:
+                view["inactive_reason"] = "outside_scene" if clipped else "scene_removed"
+            view["placement"]["rule"] = "scene-attached"
+        elif attached_count:
+            view["follows_timeline_edits"] = False
+        cue_views.append(view)
+    if derived:
+        hint = (
+            "Cues re-derive from the current timeline on every render. "
+            "Fix text with 'moviestar captions rules add', boundaries with "
+            "'moviestar captions break' or 'join', and unwanted spans with "
+            "'moviestar captions suppress'."
+        )
+    elif attached_count:
+        hint = (
+            "Scene-attached cues follow their owner and clip at its end; "
+            "removed or outside-scene cues are inactive. Text and local "
+            "timestamps stay authored. Edit via 'moviestar overlays dump' "
+            "-> 'moviestar overlays set'."
+        )
+        if fixed_count:
+            hint += " This mixed track also contains fixed-time cues that require manual review after edits."
+    else:
+        hint = (
+            "This track is frozen: cues are plain overlays that do not follow "
+            "timeline edits. Edit via 'moviestar overlays dump' -> 'moviestar "
+            "overlays set', or re-run 'moviestar captions generate' for a derived track."
         )
     click.echo(
         json.dumps(
@@ -20972,7 +21361,7 @@ def captions_dump(track: str) -> None:
                 "caption_model": (
                     "derived" if derived else "materialized"
                 ),
-                "follows_timeline_edits": derived,
+                **_caption_timing_metadata(cues, derived=derived),
                 **stale_block,
                 "cues_count": len(cue_views),
                 "cues": cue_views,
@@ -20992,17 +21381,7 @@ def captions_dump(track: str) -> None:
                     if recipe is not None
                     else {}
                 ),
-                "hint": (
-                    "Cues re-derive from the current timeline on every "
-                    "render. Fix text with 'moviestar captions rules add', "
-                    "boundaries with 'moviestar captions break' or 'join', "
-                    "and unwanted spans with 'moviestar captions suppress'."
-                    if derived
-                    else "This track is frozen: cues are plain overlays "
-                    "that do not follow timeline edits. Edit via 'moviestar "
-                    "overlays dump' -> 'moviestar overlays set', or re-run "
-                    "'moviestar captions generate' for a derived track."
-                ),
+                "hint": hint,
             },
             indent=2,
         )
@@ -22757,7 +23136,7 @@ def _caption_audio_windows(
 
 
 def _transcript_items_for_source(
-    project: dict, source_id: str, command: str
+    project: dict, source_id: str, command: str, *, project_dir: Path | None = None
 ) -> dict:
     """Load one source's transcript as caption-mapper items:
     ``{"words": [...], "segments": [...]}`` with float seconds."""
@@ -22779,7 +23158,7 @@ def _transcript_items_for_source(
             "transcribe it, or check transcription_skipped_reason in "
             "'moviestar status'.",
         )
-    transcript_path = (get_project_dir() / info["path"]).resolve()
+    transcript_path = ((project_dir or get_project_dir()) / info["path"]).resolve()
     try:
         data = json.loads(transcript_path.read_text())
     except (json.JSONDecodeError, OSError) as exc:
@@ -22949,7 +23328,7 @@ def _caption_records_from_cues(
 
 def _derive_caption_records(
     project: dict, spec: dict, recipe: dict, command: str,
-    *, allow_empty: bool = False,
+    *, allow_empty: bool = False, project_dir: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Derive one track's cue records from its recipe against the
     current compiled timeline.
@@ -22990,7 +23369,7 @@ def _derive_caption_records(
 
     needed_sources = sorted({window["source"] for window in windows})
     transcripts = {
-        sid: _transcript_items_for_source(project, sid, command)
+        sid: _transcript_items_for_source(project, sid, command, project_dir=project_dir)
         for sid in needed_sources
     }
 
@@ -23474,6 +23853,7 @@ def captions_generate(
 @captions.command("import")
 @project_workspace_option
 @click.argument("caption_file")
+@click.option("--scene", default=None, help="Stable scene ID; cue times become scene-local result time.")
 @click.option("--track", default="captions", help="Overlay track to create.")
 @click.option(
     "--position",
@@ -23485,6 +23865,7 @@ def captions_generate(
 @click.option("--css", default=None, help="CSS-like declaration subset.")
 def captions_import(
     caption_file: str,
+    scene: str | None,
     track: str,
     position: str,
     style: str,
@@ -23492,16 +23873,17 @@ def captions_import(
 ) -> None:
     """Import SRT/VTT cues as a frozen caption track.
 
-    Cue timing is interpreted as composition result-time. Line breaks
+    Cue timing is composition result-time, or scene-local result-time with
+    --scene. Attached cues follow that stable scene ID and clip at its end. Line breaks
     inside cues are preserved. Replaces any existing overlays on
     --track; edit afterwards with 'moviestar overlays dump' ->
     'moviestar overlays set'.
 
-    Imported tracks are frozen, not derived: an SRT/VTT file carries
-    fixed timestamps with no transcript to re-derive from, so the
-    track does not follow timeline edits and pacing changes warn when
-    it goes stale — the same contract as 'captions materialize'. For
-    captions that follow the timeline automatically, use 'moviestar
+    Imported tracks are frozen text, not re-derived from a transcript.
+    Without --scene, their fixed result timestamps can become stale
+    after timeline edits. With --scene, their local timestamps follow
+    scene placement and clip at its end; their words are not rewritten.
+    For captions derived from a source transcript, use 'moviestar
     captions generate'.
     """
     suffix = Path(caption_file).suffix.lower()
@@ -23511,6 +23893,8 @@ def captions_import(
             "Caption import accepts .srt or .vtt files.",
         )
     _project, spec = _overlay_project_spec("captions import")
+    if scene is not None and not any(item.get("id") == scene for item in spec.get("composition") or []):
+        _error_exit_with_hint("captions import", f"Unknown scene ID {scene!r}.", "Use 'moviestar scenes list' to choose a stable scene ID.")
     abs_file = os.path.realpath(caption_file)
     try:
         content = Path(abs_file).read_text(encoding="utf-8", errors="replace")
@@ -23552,6 +23936,9 @@ def captions_import(
         highlight_color=None,
         command="captions import",
     )
+    if scene is not None:
+        for record in records:
+            record["scene"] = scene
     # Importing produces fixed-timestamp cues with no transcript to
     # re-derive from: the track is frozen from here. A frozen recipe
     # stub keeps staleness queryable (#412) exactly like materialize.
@@ -23592,6 +23979,10 @@ def captions_import(
     result["replaced_overlays"] = replaced
     if notes:
         result["notes"] = notes
+    if scene is not None:
+        result["caption_import"].update(scene=scene, time_space="scene-local result time")
+        _attach_overlay_lifecycle(result, resolve_overlays(resolve_project(_project, new_spec), new_spec["overlays"]))
+
     click.echo(json.dumps(result, indent=2))
 
 
@@ -23740,7 +24131,7 @@ def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
     if source is not None and (not isinstance(source, str) or not source):
         raise ValueError("Overlay 'source' must be a non-empty string when set.")
 
-    return _overlay_record(
+    record = _overlay_record(
         overlay_id=overlay_id,
         track=track,
         kind=kind,
@@ -23754,6 +24145,12 @@ def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
         tokens=_normalized_overlay_tokens(raw.get("tokens")),
         source=source,
     )
+
+    if "scene" in raw:
+        if kind != "caption" or not isinstance(raw["scene"], str) or not raw["scene"]:
+            raise ValueError("Only captions may attach to a stable scene ID.")
+        record["scene"] = raw["scene"]
+    return record
 
 
 def _preview_timing_overlay(
@@ -24804,6 +25201,7 @@ def concat(
                 "without --source to verify and render the composed layout."
             )
         )
+        _validate_audio_timeline_mutation("concat", project, spec, new_spec)
         if not dry_run:
             save_spec(new_spec, command="concat")
         _attach_overlay_timeline_mutation(
@@ -24996,6 +25394,7 @@ def concat(
             "until you re-concat."
         )
     )
+    _validate_audio_timeline_mutation("concat", project, spec, new_spec)
     if not dry_run:
         save_spec(new_spec, command="concat")
     _attach_overlay_timeline_mutation(
@@ -25472,6 +25871,7 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
     # validation fires the same way. Below is the side-effect
     # boundary; dry-run stops short.
     new_timeline = resolve_source(new_spec, source_id, source_duration)
+    _validate_audio_timeline_mutation("spec", project, current_spec, new_spec)
     if dry_run:
         result = {
             "dry_run": True,
@@ -25941,7 +26341,8 @@ def status() -> None:
         result["audio_mix"] = unresolved
     else:
         resolved_audio = _resolve_project_audio_mix(
-            "status", spec, audio_result_duration, get_project_dir()
+            "status", spec, audio_result_duration, get_project_dir(),
+            project=project,
         )
         result["audio_mix"] = _audio_summary(resolved_audio)
 
@@ -26729,7 +27130,8 @@ def _export_scene_layout_composition(
         command="export",
     )
     resolved_audio_mix = _resolve_project_audio_mix(
-        "export", spec, plan["composition_duration"], get_project_dir()
+        "export", spec, plan["composition_duration"], get_project_dir(),
+        project=project,
     )
     default_output = output is None
     if default_output:
@@ -27233,6 +27635,12 @@ def export_cmd(
     ``file_size_bytes`` are dropped (post-execution measurements that
     don't exist in dry-run).
 
+    Spatial scenes use the same measured visual tree as composition model
+    preview and report spatial_render_plan. Dry-run validates model, timing,
+    and audio without starting Chrome or decoding media; runtime per-frame
+    asset and glyph-overflow checks can still reject a render. Existing output
+    is preserved if spatial rendering or audio processing fails.
+
     Multicam audio routing: set `concat --audio-from <source>` on the
     composition; `export` honors it automatically. There is no
     export-side audio-routing flag — audio routing is a property of
@@ -27276,6 +27684,14 @@ def export_cmd(
         _error_exit("export", str(exc))
 
     composition = spec.get("composition")
+
+    if source_arg is None and (spec.get("spatial") or {}).get("scenes"):
+        from moviestar.spatial_video import spatial_video_command
+        spatial_video_command(project=project, spec=spec, command='export', output=output,
+                              dry_run=dry_run, preview=preview, fast=fast, quiet=quiet,
+                              loudness_target=loudness_target, audio_join_fade=audio_join_fade,
+                              loudness_report=loudness_report, video_encoder=video_encoder, review=review)
+        return
 
     # M13b step 5 dispatch:
     #   --source set        → per-source path (existing M13a behavior).
@@ -27336,7 +27752,8 @@ def export_cmd(
     segments = timeline.source_segments
     duration = timeline.effective_duration
     resolved_audio_mix = _resolve_project_audio_mix(
-        "export", spec, duration, get_project_dir()
+        "export", spec, duration, get_project_dir(),
+        project=project,
     )
     source_canvas = None
     if source.get("width") is not None and source.get("height") is not None:
