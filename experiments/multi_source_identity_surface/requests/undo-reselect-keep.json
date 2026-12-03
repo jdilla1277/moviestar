@@ -1,0 +1,7 @@
+{
+  "contract_version": "cloud-editing-v1",
+  "expected_base_revision": "00000000-0000-4000-8000-000000000125",
+  "operation": {
+    "type": "undo"
+  }
+}

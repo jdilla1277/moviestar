@@ -1,0 +1,30 @@
+{
+  "contract_version": "cloud-editing-v1",
+  "expected_base_revision": "00000000-0000-4000-8000-000000000101",
+  "operation": {
+    "type": "join",
+    "clips": [
+      {
+        "clip_id": "clip_b",
+        "selection": {
+          "source_id": "b",
+          "time_space": "source_result",
+          "from_ms": 30000,
+          "to_ms": 40000
+        }
+      },
+      {
+        "clip_id": "clip_c",
+        "selection": {
+          "source_id": "c",
+          "time_space": "source_result",
+          "from_ms": 34000,
+          "to_ms": 44000
+        }
+      }
+    ],
+    "dialogue": {
+      "decision": "preserve"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "contract_version": "cloud-editing-v1",
+  "expected_base_revision": "00000000-0000-4000-8000-000000000089",
+  "operation": {
+    "type": "join",
+    "clips": [
+      {
+        "clip_id": "clip_a_open",
+        "selection": {
+          "source_id": "a",
+          "time_space": "source_result",
+          "from_ms": 0,
+          "to_ms": 10000
+        }
+      },
+      {
+        "clip_id": "clip_b",
+        "selection": {
+          "source_id": "b",
+          "time_space": "source_result",
+          "from_ms": 30000,
+          "to_ms": 34000
+        }
+      },
+      {
+        "clip_id": "clip_c",
+        "selection": {
+          "source_id": "c",
+          "time_space": "source_result",
+          "from_ms": 34000,
+          "to_ms": 37000
+        }
+      },
+      {
+        "clip_id": "clip_a_close",
+        "selection": {
+          "source_id": "a",
+          "time_space": "source_result",
+          "from_ms": 30000,
+          "to_ms": 33000
+        }
+      }
+    ],
+    "dialogue": {
+      "decision": "reanchor",
+      "anchor_clip_id": "clip_a_open",
+      "source_edit_state_id": "fixture-a-cut-1"
+    }
+  }
+}
