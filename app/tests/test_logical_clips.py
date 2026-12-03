@@ -216,3 +216,16 @@ def test_reselection_does_not_discard_different_per_span_framing():
     s['composition'][0]['slots'][0]['framing']={'mode':'fit'}
     with pytest.raises(ValueError,match='per-span framing'):
         prepare_clips(s,p,dict(type='join',clips=[selection('opening','a',1000,9000)]))
+
+
+def test_saved_reorder_suggests_exact_output_checks_at_changed_joins(tmp_path,monkeypatch):
+    from moviestar.local_clips import run
+    p,s=baseline();s=prepare_clips(s,p,assemble());monkeypatch.chdir(tmp_path);save_spec(s,record=False)
+    result=run(p,s,dict(type='join',clips=[{'clip_id':c} for c in ['broll','opening','detail','closing']]),False)
+    action=next(a for a in result['next_actions'] if a.get('action')=='inspect_changed_joins')
+    assert action['at_ms']==[4000,9000,14000]
+    assert action['document_sha256']==result['save']['document_sha256']
+    assert action['automatic'] is False
+    assert all(a.get('document_sha256')==result['save']['document_sha256'] for a in result['next_actions'])
+    assert 'screenshot --file EXACT_OUTPUT' in action['command_template']
+    assert result['verification']['rendered_media']=='not_checked'

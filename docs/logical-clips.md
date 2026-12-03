@@ -72,6 +72,10 @@ moviestar status
 Expect B → A → C → A; `opening` moves to result4–14s with both original spans
 and the same ID. Check the picture/audio at joins4s,14s and17s, plus the cut seam9s.
 Undo restores the previous complete command state, including any coupled fields.
+After a verified save, suggested checks name affected joins/internal cut seams
+and bind them to the saved document fingerprint. Reuse a matching output via
+`moviestar review show --report REVIEW_JSON` before requesting another export.
+These are metadata suggestions, not an automatic render or smart-watch system.
 Open `baseline.mp4` and `reordered.mp4` to judge picture/sound; structural checks
 alone do not establish quality or lip sync. Export creates separate files and
 never replaces a prior output unless you explicitly choose its path.

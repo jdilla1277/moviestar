@@ -25,6 +25,18 @@ def run(project,spec,operation,dry_run):
     projected=append_revision(spec,candidate,'concat')
     validate_spec(projected)
     current=clip_summary(spec);after=clip_summary(candidate)
+    review_points=set()
+    if operation['type']=='join':
+        previous={c['clip_id']:c for c in current}
+        total=after[-1]['result_range_ms'][1] if after else 0
+        for clip in after:
+            if previous.get(clip['clip_id'])==clip:continue
+            cursor=clip['result_range_ms'][0]
+            review_points.add(cursor)
+            for start,end in clip['source_spans_ms']:
+                cursor+=end-start
+                review_points.add(cursor)
+        review_points={at for at in review_points if 0<at<total}
     result=dict(command='concat',status='validated' if dry_run else 'unchanged',changes=bool(changed),
                 dry_run=dry_run,writes_spec=False,changed_fields=changed,
                 current_undo_remaining=len(spec.get('revisions',[])),
@@ -48,6 +60,11 @@ def run(project,spec,operation,dry_run):
     else:
         result['next_actions']=[dict(command='moviestar status',creates_media=False,reason='Reopen the saved clip IDs, order and ranges.')]
         if result['verification']['saved_instructions']=='passed':
-            result['next_actions'].append(dict(command='moviestar export --preview',requires='current spec matches this saved document',reason='Optional render; inspect each changed join and listen to the output. No render was requested here.'))
+            result['next_actions'].append(dict(action='reuse_matching_output',command_template='moviestar review show --report REVIEW_JSON',requires='existing report/output matches this saved document',automatic=False,reason='Reuse a matching output before rendering again. Historical/stale reports are not evidence of this state.'))
+            result['next_actions'].append(dict(command='moviestar export --preview --review-report',requires='no matching output and current spec matches this saved document',automatic=False,reason='Optional render; no media was requested here.'))
+            if review_points:
+                result['next_actions'].append(dict(action='inspect_changed_joins',document_sha256=result['save']['document_sha256'],at_ms=sorted(review_points),clock='composition_result',command_template='moviestar screenshot --file EXACT_OUTPUT --at SECONDS',requires='verified exact output of this saved document',automatic=False,reason='Check changed joins/cut seams in picture and playback/audio; screenshots alone do not verify sound or lip sync.'))
+        for action in result['next_actions']:
+            action['document_sha256']=result['save']['document_sha256']
         result['hint']='Save and verification are separate. If verification is pending/failed, inspect spec.json before making another change; do not automatically repeat or undo the write.'
     return result
