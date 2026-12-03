@@ -88,6 +88,8 @@ jobs:
           }, indent=2))
           PY
       - name: Measure existing edits and reversals at histories 0/20/50
+        env:
+          MOVIESTAR_PLAYBACK_TRACE: ${{ matrix.scenario == 'stills' && matrix.canvas == '1080x1920' && '1' || '0' }}
         run: |
           if [ '${{ matrix.scenario }}' = interview ]; then
             for scene in intro reply; do

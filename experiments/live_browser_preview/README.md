@@ -627,6 +627,31 @@ passed, including all hard-cut playback checks. Misses fell from 142/480 to
 the complete per-edit target or close #154.** All samples remain in the report;
 no profiler timing is used for acceptance.
 
+### Diagnosing playback drops
+
+The edit/still benchmark retains up to 2,000 CDP `Media` events in
+`browser-report.json`, with an explicit omitted-event count. Playback failures
+identify the edited/restored pass, error, stall count and per-video quality
+counters; the zero-drop and existing timing gates remain unchanged.
+
+For a compositor/scheduler trace, set `MOVIESTAR_PLAYBACK_TRACE=1`, for example:
+
+```sh
+MOVIESTAR_PLAYBACK_TRACE=1 python experiments/live_browser_preview/still_benchmark.py \
+  --canvas 1080x1920 --mode mixed --history 20 --out /tmp/still-playback-evidence
+```
+
+Each playback writes `edited-playback-trace.json.gz` or
+`restored-playback-trace.json.gz`, including when playback times out. The trace
+uses a 32 MiB circular browser buffer and includes media, audio, compositor and
+scheduler events. Collection has a ten-second deadline and a 64 MiB decoded-JSON
+limit; the CDP stream is closed even on a read failure. Trace collection failures
+also fail the benchmark; they do
+not hide the original playback failure. Abrupt process termination can still
+leave evidence incomplete. CI enables tracing for the portrait HD stills job.
+Tracing adds work: compare runs using identical instrumentation, and retain
+untraced failures when checking whether observation affects reproduction.
+
 ### Diagnosing an edit timeout
 
 New runs retain every command outcome independently of browser readiness.
