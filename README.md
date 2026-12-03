@@ -99,6 +99,10 @@ see the [v0.8.6 release notes](docs/releases/v0.8.6.md). The
 [v0.8.1 release notes](docs/releases/v0.8.1.md) cover review tools and the
 transcription installation migration.
 
+The [upcoming v0.9.0 changelog (draft)](docs/releases/v0.9.0.md) introduces
+spatial scenes: editable video designs with reusable components, motion and
+portrait/landscape layout rules.
+
 For a video already accepted into the recipient's account, `moviestar shared
 videos` finds it and `moviestar shared download VIDEO_ID --out received.mp4`
 saves the finished MP4 using the approved installation. These commands require
