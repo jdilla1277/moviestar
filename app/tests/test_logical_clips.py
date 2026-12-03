@@ -251,6 +251,11 @@ def test_removed_scene_attachments_never_move_to_new_appearance(replacement):
     from tests.test_scene_attached_dialogue import mix
     from tests.test_spatial_captions import _cue
     p,s=baseline();s=prepare_clips(s,p,assemble())
+    # Existing projects use these counter IDs. Keep the original review
+    # reproduction valid even though fresh projects now allocate UUIDs.
+    for index,scene in enumerate(s['composition'],1):
+        scene['id']=f'scene_{index:04d}'
+        scene['slots'][0]['id']=f'slot_{index:04d}'
     owner=s['composition'][0]['id']
     s['audio_mix']=mix();s['audio_mix']['tracks'][0]['scene']=owner
     s['overlays']=[dict(_cue('owner-caption','0:00:00.250','0:00:01.250','Opening'),scene=owner)]
@@ -353,7 +358,11 @@ def test_cli_removal_copy_reports_inactive_attachments_and_undo_restores_them(tm
     from moviestar.project import MOVIESTAR_DIR
     from tests.test_scene_attached_dialogue import mix
     from tests.test_spatial_captions import _cue
-    p,s=baseline();s=prepare_clips(s,p,assemble());owner=s['composition'][0]['id']
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    for index,scene in enumerate(s['composition'],1):
+        scene['id']=f'scene_{index:04d}'
+        scene['slots'][0]['id']=f'slot_{index:04d}'
+    owner=s['composition'][0]['id']
     s['audio_mix']=mix();s['audio_mix']['tracks'][0].update(scene=owner,path=test_video)
     s['overlays']=[dict(_cue('owner-caption','0:00:00.250','0:00:01.250','Opening'),scene=owner)]
     monkeypatch.chdir(tmp_path);folder=tmp_path/MOVIESTAR_DIR;folder.mkdir()
