@@ -93,6 +93,20 @@ never replaces a prior output unless you explicitly choose its path.
   identify their existing segments. Each old segment gets a separate ID; no
   historical grouping is guessed. Adoption is one undoable command.
 
+Scene/slot ownership is not recycled when clips disappear. New appearances get
+fresh identities, including when the same command removes a different clip.
+Scene-attached audio/captions stay bound to their owner; removing that owner
+makes them inactive/detached, and undo restores it. One-to-one reselection keeps
+its appearance owner. For multi-span reselection, owners follow unambiguous
+source-span overlap; new or ambiguous spans get fresh identities instead of
+inheriting attachments by position.
+
+Before either dry-run success or save, the same complete audio timeline guard
+as legacy concat checks the candidate. An edit that leaves source fades or fixed
+tracks outside the new result fails without changing the spec or undo history.
+Adjust the mix explicitly using `audio dump` / `audio set` before retrying; saved
+read-back verifies persistence and does not replace this intent validation.
+
 Reads and unchanged requests do not write. Save success and read-back verification
 are separate: if the latter is pending/failed, inspect the same saved document,
 not another save or an automatic rollback. The response supplies a document

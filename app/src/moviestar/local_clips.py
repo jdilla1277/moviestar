@@ -21,6 +21,10 @@ def verify_saved(expected):
 
 def run(project,spec,operation,dry_run):
     candidate=prepare_clips(spec,project,operation)
+    # Same complete audio/timeline guard as legacy concat, before any success
+    # envelope or write. Serialized read-back cannot validate edit intent.
+    from moviestar.cli import _validate_audio_timeline_mutation, _attach_overlay_timeline_mutation
+    _validate_audio_timeline_mutation('concat',project,spec,candidate)
     changed=[key for key in REVISION_FIELDS if spec.get(key)!=candidate.get(key)]
     projected=append_revision(spec,candidate,'concat')
     validate_spec(projected)
@@ -46,6 +50,8 @@ def run(project,spec,operation,dry_run):
                 audio_routing=dict(mode='continuous' if spec.get('composition_audio_from') else 'per_clip',
                                    source_id=spec.get('composition_audio_from'),mix_controls_changed=False),
                 warnings=['Clip order can change picture/dialogue alignment. Inspect joins in the exact exported output.'] if spec.get('composition_audio_from') else [])
+    _attach_overlay_timeline_mutation(result,project=project,old_spec=spec,new_spec=candidate,
+        code='concat_result_clock_changed_overlays_stale',change_label='concat')
     if not dry_run:
         expected=save_spec(candidate,command='concat') if changed else load_spec()
         result.update(status='committed' if changed else 'unchanged',writes_spec=bool(changed),

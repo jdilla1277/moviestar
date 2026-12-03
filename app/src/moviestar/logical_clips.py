@@ -8,7 +8,7 @@ import re
 from uuid import uuid4
 
 from moviestar.spec import (SpecValidationError, set_composition, normalize_composition_storage,
-                            ensure_scene_motion_identities, parse_timecode_string, validate_spec)
+                            parse_timecode_string)
 
 
 def digest(value):
@@ -82,6 +82,61 @@ def clip_summary(spec):
 def _new_id():return 'clip_'+uuid4().hex
 
 
+def _reserved_identities(document):
+    """Keep removed, undo-restorable and still-referenced owners unavailable."""
+    reserved=set()
+    def visit(value):
+        if isinstance(value,dict):
+            for key,item in value.items():
+                if key in {'id','scene','scene_id','slot','slot_id'} and isinstance(item,str):
+                    reserved.add(item)
+                visit(item)
+        elif isinstance(value,list):
+            for item in value:visit(item)
+    visit(document)
+    return reserved
+
+
+def _carry_reselection_owners(previous, selected):
+    """Reuse owners within this appearance, never from another/removed clip.
+
+    Keep unambiguous overlapping source spans. A one-to-one replacement retains
+    its appearance owner; ambiguous multi-span changes get fresh identities.
+    """
+    available=list(previous)
+    for record in selected:
+        span=_flat(record)
+        if len(previous)==len(selected)==1:
+            matches=available
+        else:
+            start=parse_timecode_string(span['source_from'],'source_from')
+            end=parse_timecode_string(span['source_to'],'source_to')
+            matches=[old for old in available if _flat(old)['source']==span['source']
+                     and parse_timecode_string(_flat(old)['source_from'],'source_from')<end
+                     and parse_timecode_string(_flat(old)['source_to'],'source_to')>start]
+        if len(matches)!=1:continue
+        owner=matches[0];available.remove(owner)
+        if owner.get('id'):record['id']=owner['id']
+        old_slots={slot['slot']:slot for slot in owner.get('slots',[])}
+        for slot in record.get('slots',[]):
+            identity=old_slots.get(slot['slot'],{}).get('id')
+            if identity:slot['id']=identity
+
+
+def _assign_new_owners(candidate, previous):
+    used=_reserved_identities(previous)|_reserved_identities(candidate)
+    def fresh(kind):
+        while True:
+            value=kind+'_'+uuid4().hex
+            if value not in used:
+                used.add(value)
+                return value
+    for scene in candidate['composition']:
+        if not scene.get('id'):scene['id']=fresh('scene')
+        for slot in scene.get('slots',[]):
+            if not slot.get('id'):slot['id']=fresh('slot')
+
+
 def prepare_clips(spec,project,operation):
     """Prepare one concat/adoption draft using the existing source-time engine.
 
@@ -116,7 +171,7 @@ def prepare_clips(spec,project,operation):
         reserved.update(r['clip_id'] for r in (revision['changed'].get('composition') or []) if r.get('clip_id'))
     durations={s['id']:float(s['duration']['seconds']) for s in project['sources']}
     dimensions={s['id']:(s['width'],s['height']) for s in project['sources'] if s.get('width') and s.get('height')}
-    records=[];used=set()
+    records=[];used=set();reselected={}
     for entry in operation['clips']:
         if not isinstance(entry,dict) or not entry or set(entry)-{'clip_id','selection','duplicate_of'}:
             raise SpecValidationError('Each clip accepts clip_id, selection or duplicate_of only')
@@ -156,6 +211,8 @@ def prepare_clips(spec,project,operation):
             for r in members:r.update(clip_id=cid,source_edit_state_id=pin)
             if cid in by_id and [dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in members]==[dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in by_id[cid]]:
                 members=copy.deepcopy(by_id[cid])
+            elif cid in by_id:
+                reselected[cid]=by_id[cid]
         records.extend(members)
     # Convert only new flat spans, preserving existing scene/slot identities.
     canonical=[]
@@ -169,7 +226,10 @@ def prepare_clips(spec,project,operation):
     if candidate.get('composition_canvas') is None and canonical:
         sample=copy.deepcopy(spec);sample['composition']=[_flat(canonical[0])]
         candidate['composition_canvas']=normalize_composition_storage(sample,dimensions)['composition_canvas']
-    candidate,_=ensure_scene_motion_identities(candidate)
+    by_clip={}
+    for record in canonical:by_clip.setdefault(record['clip_id'],[]).append(record)
+    for cid,previous in reselected.items():_carry_reselection_owners(previous,by_clip[cid])
+    _assign_new_owners(candidate,spec)
     if spec.get('composition_audio_from'):
         from moviestar.resolved import resolve_project, ResolvedProjectError
         if spec['composition_audio_from'] not in {_flat(r)['source'] for r in canonical}:

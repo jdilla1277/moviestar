@@ -238,3 +238,138 @@ def test_clip_file_does_not_rewrite_existing_spatial_visuals():
     with pytest.raises(ValueError,match='spatial'):
         prepare_clips(s,project(),{'type':'adopt_clip_ids'})
     assert s==before
+
+
+@pytest.mark.parametrize('replacement', [
+    {'clip_id':'newcopy','duplicate_of':'broll'},
+    selection('newcopy','b',0,4000),
+])
+def test_removed_scene_attachments_never_move_to_new_appearance(replacement):
+    from pathlib import Path
+    from moviestar.audio_surface import resolve_audio_mix
+    from moviestar.resolved import resolve_project, resolve_overlays
+    from tests.test_scene_attached_dialogue import mix
+    from tests.test_spatial_captions import _cue
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    owner=s['composition'][0]['id']
+    s['audio_mix']=mix();s['audio_mix']['tracks'][0]['scene']=owner
+    s['overlays']=[dict(_cue('owner-caption','0:00:00.250','0:00:01.250','Opening'),scene=owner)]
+    before=copy.deepcopy(s)
+    operation=dict(type='join',clips=[{'clip_id':cid} for cid in ['broll','detail','closing']]+[replacement])
+    candidate=prepare_clips(s,p,operation)
+    old_ids={v for scene in s['composition'] for v in [scene['id'],*[slot['id'] for slot in scene['slots']]]}
+    copy_scene=candidate['composition'][-1]
+    assert {copy_scene['id'],*[slot['id'] for slot in copy_scene['slots']]}.isdisjoint(old_ids)
+    timeline=resolve_project(p,candidate)
+    audio=resolve_audio_mix(candidate['audio_mix'],result_duration=timeline.duration_s,timeline=timeline,
+        base_dir=Path('/'),probe_audio=lambda _:dict(duration_seconds=2))
+    assert audio['tracks'][0]['inactive_reason']=='scene_removed'
+    assert audio['tracks'][0]['placed_range']['duration']['seconds']==0
+    overlays=resolve_overlays(timeline,candidate['overlays'])
+    assert not overlays.records and overlays.detached[0]['scene']==owner
+    assert candidate['audio_mix']==s['audio_mix'] and candidate['overlays']==s['overlays']
+    restored,_=pop_revision(append_revision(s,candidate,'concat'))
+    assert restored==before
+    restored_timeline=resolve_project(p,restored)
+    assert resolve_overlays(restored_timeline,restored['overlays']).records
+    restored_audio=resolve_audio_mix(restored['audio_mix'],result_duration=20,timeline=restored_timeline,
+        base_dir=Path('/'),probe_audio=lambda _:dict(duration_seconds=2))
+    assert restored_audio['tracks'][0]['placed_range']['from']['seconds']==.25
+
+
+@pytest.mark.parametrize('mix_case', ['fade_in','fade_out','fixed_track'])
+def test_cli_clip_shortening_validates_complete_saved_audio_before_dry_run_or_save(
+        tmp_path,monkeypatch,test_video,mix_case):
+    from moviestar.cli import cli
+    from moviestar.project import MOVIESTAR_DIR
+    from tests.test_spec import _audio_track
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    if mix_case=='fixed_track':
+        track=_audio_track('voice');track.update(path=test_video,at='0:00:18.000',source_to='0:00:02.000')
+        s['audio_mix']['tracks']=[track]
+    else:s['audio_mix']['source_audio'][mix_case]=10
+    from moviestar.audio_surface import resolve_audio_mix
+    from moviestar.resolved import resolve_project
+    from moviestar.cli import _audio_probe_file
+    timeline=resolve_project(p,s)
+    assert timeline.duration_s==20
+    resolve_audio_mix(s['audio_mix'],result_duration=20,timeline=timeline,
+                      base_dir=tmp_path,probe_audio=_audio_probe_file)
+    monkeypatch.chdir(tmp_path);folder=tmp_path/MOVIESTAR_DIR;folder.mkdir()
+    (folder/'project.json').write_text(json.dumps(p));save_spec(s,record=False)
+    request=tmp_path/'shorten.json';request.write_text(json.dumps(dict(type='join',clips=[{'clip_id':'detail'}])))
+    before=(folder/'spec.json').read_bytes();runner=CliRunner()
+    for flags in [[],['--dry-run']]:
+        result=runner.invoke(cli,['concat','--file',str(request),*flags])
+        assert result.exit_code!=0,result.output
+        error=json.loads(result.output)
+        assert error['writes_spec'] is False
+        assert 'invalid audio' in error['error']
+        assert error['errors'][0]['path'].startswith('audio_mix.')
+        assert (folder/'spec.json').read_bytes()==before
+        assert len(load_spec()['revisions'])==0
+        legacy=runner.invoke(cli,['concat','--segment','c','--from','0','--to','3',*flags])
+        assert legacy.exit_code!=0,legacy.output
+        assert json.loads(legacy.output)['errors']==error['errors']
+        assert (folder/'spec.json').read_bytes()==before
+
+
+def test_reselection_preserves_owned_spans_without_reassigning_removed_parts():
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    first,second,broll=s['composition'][:3]
+    changed=prepare_clips(s,p,dict(type='join',clips=[selection('opening','a',5000,10000),
+                                                     selection('broll','b',10000,14000)]))
+    kept,replaced=changed['composition']
+    assert kept['id']==second['id'] and kept['slots'][0]['id']==second['slots'][0]['id']
+    assert kept['id']!=first['id']
+    # Explicit one-to-one reselection keeps this appearance's ownership even
+    # when the requested passage changes; another clip cannot inherit it.
+    assert replaced['id']==broll['id'] and replaced['slots'][0]['id']==broll['slots'][0]['id']
+
+
+def test_fresh_owners_reserve_still_referenced_and_historical_ids(monkeypatch):
+    from types import SimpleNamespace
+    from moviestar import logical_clips
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    retired_scene='scene_'+'a'*32;retired_slot='slot_'+'c'*32
+    # References can outlive the owning scene. Retired journal IDs and these
+    # detached references must never be resurrected by an allocator collision.
+    from tests.test_spatial_captions import _cue
+    s['overlays']=[dict(_cue('retired','0:00:00.000','0:00:01.000','Retired'),scene=retired_scene)]
+    historical=copy.deepcopy(s['composition'])
+    historical[0]['id']=retired_scene
+    historical[0]['slots'][0]['id']=retired_slot
+    s['revisions']=[{'command':'prior','changed':{'composition':historical}}]
+    validate_spec(s)
+    values=iter(['a'*32,'b'*32,'c'*32,'d'*32])
+    monkeypatch.setattr(logical_clips,'uuid4',lambda:SimpleNamespace(hex=next(values)))
+    changed=prepare_clips(s,p,dict(type='join',clips=[{'clip_id':'copy','duplicate_of':'broll'}]))
+    assert changed['composition'][0]['id']=='scene_'+'b'*32
+    assert changed['composition'][0]['slots'][0]['id']=='slot_'+'d'*32
+
+
+def test_cli_removal_copy_reports_inactive_attachments_and_undo_restores_them(tmp_path,monkeypatch,test_video):
+    from moviestar.cli import cli
+    from moviestar.project import MOVIESTAR_DIR
+    from tests.test_scene_attached_dialogue import mix
+    from tests.test_spatial_captions import _cue
+    p,s=baseline();s=prepare_clips(s,p,assemble());owner=s['composition'][0]['id']
+    s['audio_mix']=mix();s['audio_mix']['tracks'][0].update(scene=owner,path=test_video)
+    s['overlays']=[dict(_cue('owner-caption','0:00:00.250','0:00:01.250','Opening'),scene=owner)]
+    monkeypatch.chdir(tmp_path);folder=tmp_path/MOVIESTAR_DIR;folder.mkdir()
+    (folder/'project.json').write_text(json.dumps(p));save_spec(s,record=False)
+    prior=load_spec()
+    request=tmp_path/'copy.json'
+    request.write_text(json.dumps(dict(type='join',clips=[{'clip_id':c} for c in ['broll','detail','closing']]+
+        [{'clip_id':'newcopy','duplicate_of':'broll'}])))
+    runner=CliRunner()
+    for flags in [['--dry-run'],[]]:
+        result=runner.invoke(cli,['concat','--file',str(request),*flags])
+        assert result.exit_code==0,result.output
+        data=json.loads(result.output)
+        assert data['audio_scene_attachments'][0]['inactive_reason']=='scene_removed'
+        assert data['overlays_detached'][0]['scene']==owner
+        if flags:assert load_spec()==prior
+    undo=runner.invoke(cli,['undo']);assert undo.exit_code==0,undo.output
+    assert json.loads(undo.output)['verification']['saved_instructions']=='passed'
+    assert load_spec()==prior
