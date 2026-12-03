@@ -445,7 +445,10 @@
       "type": "object",
       "description": "One entry in a populated composition. `source` references a source id; `source_from`/`source_to` are SOURCE-TIME ranges snapshotted at concat time, not result-time, so future per-source edits don't shift the composition.",
       "required": ["source", "source_from", "source_to"],
+      "dependentRequired": {"clip_id": ["source_edit_state_id"], "source_edit_state_id": ["clip_id"]},
       "properties": {
+        "clip_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "description": "One logical appearance; contiguous spans of one selection share this ID. Optional for older projects." },
+        "source_edit_state_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "Exact source edit snapshot fingerprint at selection, retained by clip references." },
         "source": { "type": "string", "minLength": 1 },
         "source_from": { "$ref": "#/$defs/timecode" },
         "source_to": { "$ref": "#/$defs/timecode" },
@@ -456,7 +459,10 @@
       "type": "object",
       "description": "One layout scene. A single unnamed scene represents the legacy global-layout shape; named scenes support scene-by-scene layout changes.",
       "required": ["layout", "slots"],
+      "dependentRequired": {"clip_id": ["source_edit_state_id"], "source_edit_state_id": ["clip_id"]},
       "properties": {
+        "clip_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "description": "One logical appearance; contiguous spans of one selection share this ID. Optional for older projects." },
+        "source_edit_state_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "Exact source edit snapshot fingerprint at selection, retained by clip references." },
         "id": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
         "layout": { "$ref": "#/$defs/layout" },

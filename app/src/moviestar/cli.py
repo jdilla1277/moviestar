@@ -9083,6 +9083,7 @@ def _format_composition_segments(composition: list[dict]) -> tuple[list[dict], f
                 framing=seg.get("framing"),
             )
         )
+        out[-1].update({key: seg[key] for key in ("clip_id", "source_edit_state_id") if key in seg})
         cursor += src_to - src_from
     return out, round(cursor, 3)
 
@@ -9113,6 +9114,7 @@ def _segments_view(composition: list[dict]) -> list[dict]:
         }
         if slot.get("framing") is not None:
             seg["framing"] = slot["framing"]
+        seg.update({key: scene[key] for key in ("clip_id", "source_edit_state_id") if key in scene})
         out.append(seg)
     return out
 
@@ -24901,6 +24903,9 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
 
 @cli.command()
 @project_workspace_option
+@click.option("--file", "clip_file", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Join/reorder logical clips from a local operation JSON file. Read IDs with status; selections use source_result milliseconds. No Cloud wrapper.")
+@click.option("--adopt-clip-ids", is_flag=True, help="Assign IDs to existing legacy spans in one undoable command; does not infer grouping or alter footage.")
 @click.option(
     "--segment",
     "segment_args",
@@ -24991,6 +24996,8 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     ),
 )
 def concat(
+    clip_file: str | None,
+    adopt_clip_ids: bool,
     segment_args: tuple[str, ...],
     from_tcs: tuple[str, ...],
     to_tcs: tuple[str, ...],
@@ -25015,6 +25022,19 @@ def concat(
         --segment holden --from 0:00 --to 0:30 \\
         --segment jdilla --from 0:00 --to 0:15 \\
         --segment holden --from 0:30 --to 1:00
+
+    Logical clips: `--file operation.json` joins/reorders saved appearances.
+    The file contains {"type":"join","clips":[...]} (no Cloud wrapper).
+    A new selection has optional clip_id plus selection with source_id,
+    time_space:source_result, from_ms and to_ms. Multiple retained spans
+    share that appearance's ID. Read IDs using `status`; reorder with
+    {"clip_id":"..."}, duplicate with {"duplicate_of":"..."} (new ID).
+    --adopt-clip-ids explicitly assigns each legacy span its own ID.
+    Both modes support --dry-run and whole-command undo. Save responses
+    independently reread spec.json; verification may pass, fail or remain
+    pending separately from save success. No media is rendered by concat.
+    Authored layouts/motion and changes to continuous dialogue routing need
+    their existing/later editing surfaces; they are rejected here, not dropped.
 
     Each call REPLACES any existing composition. The prior composition
     is pushed onto an undo stack — `moviestar undo` (no --source)
@@ -25082,6 +25102,19 @@ def concat(
     """
     if not is_loaded():
         _no_project_error_exit("concat")
+
+    if clip_file is not None or adopt_clip_ids:
+        if (clip_file is not None and adopt_clip_ids) or any((segment_args, from_tcs, to_tcs, audio_from, layout_arg, slot_args, canvas_arg, framing_args)):
+            _error_exit("concat", "Use --file or --adopt-clip-ids alone, optionally with --dry-run. Do not mix legacy authoring flags.")
+        try:
+            from moviestar.local_clips import run
+            operation = {"type": "adopt_clip_ids"} if adopt_clip_ids else json.loads(Path(clip_file).read_text())
+            project = load_project()
+            result = run(project, _load_or_init_spec(project), operation, dry_run)
+        except (ValueError, OSError) as exc:
+            _error_exit("concat", str(exc))
+        click.echo(json.dumps(result, indent=2))
+        return
 
     layout_requested = layout_arg is not None or bool(slot_args)
     if layout_requested:
@@ -25573,6 +25606,11 @@ def undo(
             "undone": undone,
             "revisions_remaining": len(new_spec.get("revisions") or []),
         }
+        if not dry_run and (any(r.get("clip_id") for r in (spec.get("composition") or [])) or any(r.get("clip_id") for r in (new_spec.get("composition") or []))):
+            from moviestar.local_clips import verify_saved
+            from moviestar.logical_clips import digest, clip_summary
+            result.update(save={"status":"committed", "document_sha256":digest(new_spec)},
+                          verification=verify_saved(new_spec), clips=clip_summary(new_spec))
         if source_op is not None:
             sid, operation = source_op
             source = _get_project_source(project, sid)
@@ -26264,6 +26302,13 @@ def status() -> None:
                 for rule in caption_rules_state
             ],
         }
+    if (spec.get("composition")
+        and not (spec.get("motion") or {}).get("scenes")
+        and not (spec.get("spatial") or {}).get("scenes")
+        and (spec.get("composition_authored_as") == "concat" or not _is_layout_composition(spec["composition"]))):
+        from moviestar.logical_clips import clip_summary
+        result["clips"] = clip_summary(spec)
+
     # M14 step 1.4: surface composition_audio_from when set so the agent
     # can see the audio routing decision at a glance without re-reading
     # the last concat envelope.

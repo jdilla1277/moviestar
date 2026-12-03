@@ -60,6 +60,7 @@ for the matching hosted MCP tools and support links.
 **Edit (multi-source):**
 - `moviestar trim` — append a trim to a source's edit spec (result-time semantics; stacks compose).
 - `moviestar cut` — remove a range from the middle of a source's result.
+- [Logical clip workflow](../docs/logical-clips.md): use `concat --file` to select, reorder, duplicate, save/reopen and undo individual appearances.
 - `moviestar concat` — stitch ranges from one or more sources into a single composition. `--audio-from <source>` routes which source's audio plays across the cut; `--canvas`, `--layout`, `--slot`, and `--framing` build canvas-aware visual compositions.
 - `moviestar layouts` — inspect preset layout regions and sample images before choosing a layout.
 - `moviestar scenes set` / `moviestar scenes list` — author and read ordered scene-layout compositions where each scene can use its own preset layout, slots, source ranges, framing, and audio route. For large compositions, pass editable JSON with `moviestar scenes set scenes.json --dry-run`, review the resolved plan, then re-run without `--dry-run`.
