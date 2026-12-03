@@ -266,6 +266,10 @@ def test_late_caption_overflow_cannot_replace_prior_movie(video_project, tmp_pat
     result = CliRunner().invoke(cli, ['export', '--out', str(prior), '--quiet', '--video-encoder', 'x264'])
     assert result.exit_code == 1
     assert 'caption_overflow' in json.loads(result.stdout)['error']
+    diagnostic, = json.loads(result.stdout)['diagnostics']
+    assert diagnostic['code'] == 'caption_overflow'
+    assert diagnostic['overflow_details']['edges']['bottom']['exceeds_tolerance']
+    assert diagnostic['message'] in json.loads(result.stdout)['error']
     assert prior.read_bytes() == b'previous movie'
 
     assert len(browser_sessions) == 1

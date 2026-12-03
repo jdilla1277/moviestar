@@ -855,7 +855,7 @@ def model_layout(at_time: str, canvas: str | None, out: Path | None) -> None:
             SpatialModelError, SpatialLayoutError) as exc:
         _error_exit("composition model layout", str(exc))
     click.echo(json.dumps({"status": "measured", "renders_assets": False,
-                           "frame": frame, "layout": layout}, indent=2))
+                           "frame": frame, "layout": layout, "diagnostics": layout["diagnostics"]}, indent=2))
 
 
 def _model_frame_context(at_time: str, canvas: str | None) -> tuple[dict, dict, dict]:
@@ -906,6 +906,6 @@ def model_preview(at_time: str, canvas: str | None, out: Path, layout_out: Path 
         preview = render_spatial_frame(spec, frame, dimensions, output_path=out,
                                        layout_output_path=layout_out, project_root=get_project_dir().parent)
     except (OSError, ValueError, KeyError, SpecValidationError, ResolvedProjectError) as exc:
-        _error_exit("composition model preview", str(exc))
+        _error_exit("composition model preview", str(exc), diagnostics=getattr(exc, 'diagnostics', None))
     click.echo(json.dumps({"status": "rendered", "renders_assets": True,
                            "frame": frame, "preview": preview}, indent=2))

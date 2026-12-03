@@ -326,7 +326,10 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
         for diagnostic in measured['diagnostics']:
             if diagnostic.get('severity') == 'error':
                 region = f"; reserved region {diagnostic['region_id']!r}" if 'region_id' in diagnostic else ''
-                raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}{region}")
+                detail = diagnostic.get('message', diagnostic.get('reason', ''))
+                suffix = f": {detail}" if detail else ''
+                raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}{region}{suffix}",
+                    diagnostics=[diagnostic])
         staged = temporary / 'rendered.png'
         paint_cache = getattr(browser_session, '_paint_cache', None)
         try:

@@ -105,8 +105,10 @@ async function validateCaptionSamples(){
       // Resize observers can miss temporary validation poses. Check every
       // media box synchronously before the candidate revision is published.
       syncMediaFrames();
-      for(const {node,element} of captions)if(scene.inspectCaption(element).overflow)
-        throw Error('caption_overflow '+node.path.join('/')+': caption text exceeds its content box; enlarge the region or reduce font size');
+      for(const {node,element} of captions){
+        const inspection=scene.inspectCaption(element);
+        if(inspection.overflow)throw Error('caption_overflow at '+node.path.join('/')+': '+scene.captionDiagnostic(node,inspection).message);
+      }
     }
   }finally{if(!disposed){apply(0);scene.refreshLayout();syncMediaFrames();}}
 }

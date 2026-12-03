@@ -1371,6 +1371,24 @@ returns that diagnostic and its measured lines; rendered preview fails and
 preserves any prior artifact. Enlarge the region or reduce the font size before
 rendering again. Unplaced tracks do not add layers or block a scene.
 
+`composition model layout` exposes the measured `diagnostics` at the response
+top level as well as under `layout`; `frame.diagnostics` describes the earlier,
+unmeasured frame. Caption boxes expose `overflow_details`: content, DOM glyph
+range and stroke-expanded bounds in untransformed canvas pixels; per-edge
+overflow amounts; the unchanged 1 px tolerance; and the stroke's contribution.
+The computed CSS line height is retained; `line_height_px` is `null` for
+`normal`, whose numeric pixel value the browser does not expose there.
+These are DOM range measurements with CSS stroke expansion, not a scan of ink
+pixels. The diagnostic includes suggestions and the same explanation appears
+in native preview and rendered errors. Rendered preview/export errors also
+retain the measured diagnostic in their JSON `diagnostics` array.
+
+An ample outer box alone does not ensure that a font fits its line box. If
+glyphs extend above the content area, increase `line_height`; a stroke expands
+each glyph edge by half `stroke_width`. For example a 3 px stroke can turn a
+fitting edge into 1.5 px overflow. Adjust the authored style or region explicitly;
+measurement never shrinks the font or changes timing automatically.
+
 ## Editing a linked use
 
 Put one edit request in a JSON file and preview its impact before saving:
