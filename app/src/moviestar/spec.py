@@ -865,6 +865,8 @@ def _validate_spec_state(spec: dict) -> None:
     composition = spec.get("composition")
     if composition is not None:
         _validate_composition(composition, seen_ids, canvas=canvas)
+        from moviestar.logical_clips import validate_clip_groups
+        validate_clip_groups(composition)
 
     for field in ("opening_transition", "closing_transition"):
         transition = spec.get(field)
@@ -2494,6 +2496,7 @@ def _flat_segments_to_scenes(segments: list[dict]) -> list[dict]:
         scenes.append(
             {
                 "name": f"segment_{i + 1}",
+                **{k: seg[k] for k in ("clip_id", "source_edit_state_id") if k in seg},
                 "layout": {"preset": "single"},
                 "slots": [slot],
             }

@@ -1,0 +1,218 @@
+"""Real engine state/CLI checks; media qualification is separate."""
+import copy
+import json
+
+import pytest
+from click.testing import CliRunner
+
+from moviestar.spec import (empty_spec, append_cut, append_trim, append_revision,
+                            pop_revision, validate_spec, normalize_composition_storage,
+                            ensure_scene_motion_identities, save_spec, load_spec)
+from moviestar.logical_clips import prepare_clips, clip_summary
+
+
+def project():
+    return {'sources': [dict(id=s, path=f'/tmp/{s}.mp4', duration={'seconds':60},
+                            width=320,height=180,audio_codec='aac') for s in 'abc']}
+
+
+def baseline():
+    p=project()
+    s=empty_spec(p['sources'])
+    s=append_cut(s,'a',20,25,60)
+    s=append_trim(s,'a',15,55,60)
+    return p,s
+
+
+def selection(id,source,start,end):
+    return dict(clip_id=id,selection=dict(source_id=source,time_space='source_result',from_ms=start,to_ms=end))
+
+
+def assemble():
+    return dict(type='join',clips=[selection('opening','a',0,10000),selection('broll','b',0,4000),
+                                   selection('detail','c',0,3000),selection('closing','a',30000,33000)])
+
+
+def test_multispan_group_repeated_source_and_real_journal_reopen(tmp_path):
+    p,before=baseline();candidate=prepare_clips(before,p,assemble())
+    clips=clip_summary(candidate)
+    assert [c['clip_id'] for c in clips]==['opening','broll','detail','closing']
+    assert clips[0]['source_spans_ms']==[[15000,20000],[25000,30000]]
+    assert clips[0]['source_edit_state_id']==clips[-1]['source_edit_state_id']
+    save_spec(before,tmp_path,record=False)
+    saved=save_spec(candidate,tmp_path,command='concat')
+    reopened=load_spec(tmp_path)
+    assert reopened==saved
+    reorder=dict(type='join',clips=[{'clip_id':v} for v in ['broll','opening','detail','closing']])
+    moved=prepare_clips(reopened,p,reorder)
+    assert {c['clip_id']:c['source_spans_ms'] for c in clip_summary(moved)}=={c['clip_id']:c['source_spans_ms'] for c in clips}
+    assert clip_summary(moved)[1]['result_range_ms']==[4000,14000]
+    undone,_=pop_revision(append_revision(reopened,moved,'concat'))
+    assert undone==reopened
+
+
+def test_reference_does_not_reselect_new_source_edits_and_duplicate_gets_fresh_ids():
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    s=append_trim(s,'a',0,10,60)
+    moved=prepare_clips(s,p,dict(type='join',clips=[{'clip_id':'closing'},{'clip_id':'opening'},
+        {'duplicate_of':'opening'}]))
+    clips=clip_summary(moved)
+    assert clips[1]['source_spans_ms']==clips[2]['source_spans_ms']==[[15000,20000],[25000,30000]]
+    assert clips[2]['clip_id'] not in {'opening','closing'}
+    ids=[x['id'] for x in moved['composition']]
+    assert len(ids)==len(set(ids))
+    assert prepare_clips(s,p,dict(type='join',clips=[{'clip_id':c['clip_id']} for c in clip_summary(s)]))==s
+
+
+def test_legacy_read_adopt_and_undo_without_inferred_grouping():
+    from moviestar.spec import set_composition
+    p,s=baseline();s=set_composition(s,[('a',0,10),('b',0,4),('c',0,3),('a',30,33)],{x:60 for x in 'abc'})
+    prior=copy.deepcopy(s)
+    assert [c['clip_id'] for c in clip_summary(s)]==[None]*5
+    assert s==prior
+    adopted=prepare_clips(s,p,{'type':'adopt_clip_ids'})
+    assert len({c['clip_id'] for c in clip_summary(adopted)})==5
+    restored,_=pop_revision(append_revision(s,adopted,'concat'))
+    assert restored==prior
+
+
+@pytest.mark.parametrize('operation',[
+ {'type':'join','clips':[{'clip_id':'absent'}]},
+ {'type':'join','clips':[{'clip_id':'opening'},{'clip_id':'opening'}]},
+ {'type':'join','clips':[selection('new','a',True,1000)]},
+ {'type':'join','clips':[dict(clip_id='new',selection={'source_id':'a','time_space':'source','from_ms':0,'to_ms':1000})]},
+ {'type':'join','clips':[{'clip_id':'copy','duplicate_of':'opening','extra':True}]},
+])
+def test_bad_requests_fail_without_changing_input(operation):
+    p,s=baseline();s=prepare_clips(s,p,assemble());before=copy.deepcopy(s)
+    with pytest.raises(ValueError):prepare_clips(s,p,operation)
+    assert s==before
+
+
+def test_invalid_noncontiguous_or_inconsistent_group_is_rejected():
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    s['composition'][-1]['clip_id']='opening'
+    with pytest.raises(ValueError,match='contiguous'):validate_spec(s)
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    s['composition'][1]['source_edit_state_id']='sha256:'+'0'*64
+    with pytest.raises(ValueError,match='snapshot'):validate_spec(s)
+
+
+def test_cli_dry_run_commit_verification_and_undo(tmp_path,monkeypatch):
+    from moviestar.cli import cli
+    from moviestar.project import MOVIESTAR_DIR
+    p,s=baseline();monkeypatch.chdir(tmp_path)
+    folder=tmp_path/MOVIESTAR_DIR;folder.mkdir()
+    # Metadata-only CLI setup; real media validation lives in the review harness.
+    p.update(version='0.2')
+    (folder/'project.json').write_text(json.dumps(p));save_spec(s,record=False)
+    request=tmp_path/'join.json';request.write_text(json.dumps(assemble()))
+    runner=CliRunner();original=(folder/'spec.json').read_bytes()
+    dry=runner.invoke(cli,['concat','--file',str(request),'--dry-run'])
+    assert dry.exit_code==0,dry.output
+    assert (folder/'spec.json').read_bytes()==original
+    assert json.loads(dry.output)['writes_spec'] is False
+    commit=runner.invoke(cli,['concat','--file',str(request)])
+    assert commit.exit_code==0,commit.output
+    result=json.loads(commit.output)
+    assert result['save']['status']=='committed'
+    assert result['verification']['saved_instructions']=='passed'
+    assert len(load_spec()['revisions'])==1
+    undo=runner.invoke(cli,['undo'])
+    assert undo.exit_code==0,undo.output
+    assert load_spec()['composition'] is None
+    assert json.loads(undo.output)['verification']['saved_instructions']=='passed'
+
+
+@pytest.mark.parametrize('entry',[
+ {'clip_id':None,'duplicate_of':'opening'}, {'clip_id':'','duplicate_of':'opening'},
+ {'clip_id':False,'duplicate_of':'opening'}, {'duplicate_of':[]},
+ selection('new',[],0,1000),
+])
+def test_invalid_json_types_do_not_allocate_or_crash(entry):
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    with pytest.raises(ValueError):prepare_clips(s,p,dict(type='join',clips=[entry]))
+
+
+def test_save_verification_catches_wrong_saved_fields_and_read_failure(monkeypatch):
+    from moviestar import local_clips
+    expected={'composition':None,'revisions':[]}
+    monkeypatch.setattr(local_clips,'load_spec',lambda: {'revisions':[]})
+    assert local_clips.verify_saved(expected)['saved_instructions']=='failed'
+    def missing():raise OSError('read interrupted')
+    monkeypatch.setattr(local_clips,'load_spec',missing)
+    assert local_clips.verify_saved(expected)['saved_instructions']=='pending'
+
+
+def test_continuous_dialogue_reorder_preserves_audio_or_rejects_anchor_change():
+    from moviestar.spec import set_composition
+    p,s=baseline();s=set_composition(s,[('a',0,10),('b',0,4),('a',30,33)],{x:60 for x in 'abc'},audio_from='a')
+    s=prepare_clips(s,p,{'type':'adopt_clip_ids'})
+    ids=[c['clip_id'] for c in clip_summary(s)]
+    allowed=prepare_clips(s,p,dict(type='join',clips=[{'clip_id':ids[i]} for i in [2,0,1,3]]))
+    assert allowed['composition_audio_from']=='a'
+    with pytest.raises(ValueError,match='continuous dialogue'):
+        prepare_clips(s,p,dict(type='join',clips=[{'clip_id':ids[i]} for i in [3,2,0,1]]))
+
+
+def test_reselection_preserves_framing(tmp_path,monkeypatch):
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    for r in s['composition'][:2]:r['slots'][0]['framing']={'mode':'fit'}
+    updated=prepare_clips(s,p,dict(type='join',clips=[selection('opening','a',1000,9000)]))
+    assert all(r['slots'][0]['framing']=={'mode':'fit'} for r in updated['composition'])
+
+
+def test_commit_result_stays_committed_when_readback_is_pending(tmp_path,monkeypatch):
+    from moviestar import local_clips
+    p,s=baseline();monkeypatch.chdir(tmp_path);save_spec(s,record=False)
+    monkeypatch.setattr(local_clips,'verify_saved',lambda expected: {'saved_instructions':'pending','rendered_media':'not_checked'})
+    result=local_clips.run(p,s,assemble(),False)
+    assert result['status']==result['save']['status']=='committed'
+    assert result['verification']['saved_instructions']=='pending'
+    assert len(load_spec()['revisions'])==1
+
+
+def test_explicit_null_identity_metadata_is_invalid():
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    s['composition'][0]['clip_id']=None;s['composition'][0]['source_edit_state_id']=None
+    with pytest.raises(ValueError):validate_spec(s)
+
+
+def test_dry_run_only_suggests_save_and_marks_generated_ids_provisional():
+    from moviestar.local_clips import run
+    p,s=baseline();operation=assemble();operation['clips'][0].pop('clip_id')
+    result=run(p,s,operation,True)
+    assert len(result['provisional_clip_ids'])==1
+    assert result['provisional_clip_ids'][0]==result['clips'][0]['clip_id']
+    assert all('export' not in action.get('command','') and action.get('creates_media') is False for action in result['next_actions'])
+    assert result['next_actions'][0]['action']=='save'
+
+
+def test_unverified_saved_result_does_not_suggest_a_render(tmp_path,monkeypatch):
+    from moviestar import local_clips
+    p,s=baseline();monkeypatch.chdir(tmp_path);save_spec(s,record=False)
+    monkeypatch.setattr(local_clips,'verify_saved',lambda expected: {'saved_instructions':'failed','rendered_media':'not_checked'})
+    result=local_clips.run(p,s,assemble(),False)
+    assert result['status']=='committed'
+    assert all('export' not in action.get('command','') for action in result['next_actions'])
+
+
+def test_continuous_route_cannot_silently_fall_back_to_other_source_with_same_times():
+    from moviestar.spec import set_composition
+    p=project();s=empty_spec(p['sources'])
+    s=set_composition(s,[('a',0,4),('b',0,4)],{x:60 for x in 'abc'},audio_from='a')
+    s=prepare_clips(s,p,{'type':'adopt_clip_ids'})
+    with pytest.raises(ValueError,match='continuous dialogue'):
+        prepare_clips(s,p,dict(type='join',clips=[selection('replacement','b',0,8000)]))
+
+
+def test_invalid_operation_type_has_an_actionable_error():
+    p,s=baseline()
+    with pytest.raises(ValueError):prepare_clips(s,p,dict(type=[],clips=[]))
+
+
+def test_reselection_does_not_discard_different_per_span_framing():
+    p,s=baseline();s=prepare_clips(s,p,assemble())
+    s['composition'][0]['slots'][0]['framing']={'mode':'fit'}
+    with pytest.raises(ValueError,match='per-span framing'):
+        prepare_clips(s,p,dict(type='join',clips=[selection('opening','a',1000,9000)]))

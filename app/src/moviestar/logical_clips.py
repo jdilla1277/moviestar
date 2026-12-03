@@ -1,0 +1,192 @@
+"""Logical appearances over existing concat spans; no second timeline resolver."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from uuid import uuid4
+
+from moviestar.spec import (SpecValidationError, set_composition, normalize_composition_storage,
+                            ensure_scene_motion_identities, parse_timecode_string, validate_spec)
+
+
+def digest(value):
+    return 'sha256:'+hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def _id(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,127}',value):
+        raise SpecValidationError('clip_id: use 1–128 ASCII letters, digits, underscore or hyphen, starting with a letter')
+    return value
+
+
+def _flat(record):
+    if 'slots' not in record:return record
+    slot=record['slots'][0]
+    return dict(source=slot['source'],source_from=slot['source_from'],source_to=slot['source_to'],
+                **({'framing':slot['framing']} if 'framing' in slot else {}))
+
+
+def validate_clip_groups(records):
+    """Optional metadata is backward compatible; reads never assign clip IDs."""
+    seen=set();previous=None;signature=None
+    for record in records:
+        cid=record.get('clip_id');pin=record.get('source_edit_state_id')
+        if 'clip_id' not in record and 'source_edit_state_id' not in record:
+            previous=None
+            continue
+        _id(cid)
+        if not isinstance(pin,str) or not re.fullmatch(r'sha256:[0-9a-f]{64}',pin):
+            raise SpecValidationError('clip source snapshot: expected source_edit_state_id sha256 pin')
+        flat=_flat(record)
+        current=(flat['source'],pin)
+        if cid!=previous:
+            if cid in seen:raise SpecValidationError('clip spans must be contiguous; duplicate appearances need a new clip_id')
+            seen.add(cid);signature=current
+        elif current!=signature:
+            raise SpecValidationError('clip spans must share one source snapshot')
+        previous=cid
+
+
+def _groups(spec):
+    records=spec.get('composition') or []
+    validate_clip_groups(records)
+    groups=[]
+    for record in records:
+        cid=record.get('clip_id')
+        if cid is not None and groups and groups[-1][0].get('clip_id')==cid:
+            groups[-1].append(record)
+        else:groups.append([record])
+    return groups
+
+
+def clip_summary(spec):
+    """Read-only projection; null legacy IDs never collapse into a dictionary."""
+    out=[];cursor=0
+    for index,group in enumerate(_groups(spec)):
+        spans=[]
+        for record in group:
+            flat=_flat(record)
+            spans.append([round(parse_timecode_string(flat['source_from'],'source_from')*1000),
+                          round(parse_timecode_string(flat['source_to'],'source_to')*1000)])
+        duration=sum(b-a for a,b in spans)
+        out.append(dict(clip_id=group[0].get('clip_id'),source_id=_flat(group[0])['source'],
+                        source_edit_state_id=group[0].get('source_edit_state_id'),
+                        source_spans_ms=spans,result_range_ms=[cursor,cursor+duration],duration_ms=duration,
+                        **({'legacy_segment_index':index} if group[0].get('clip_id') is None else {})))
+        cursor+=duration
+    return out
+
+
+def _new_id():return 'clip_'+uuid4().hex
+
+
+def prepare_clips(spec,project,operation):
+    """Prepare one concat/adoption draft using the existing source-time engine.
+
+    New continuous-dialogue decisions, authored motion and layout operations are
+    later journeys. Never silently change/drop them through this narrow surface.
+    """
+    if not isinstance(operation,dict) or not isinstance(operation.get('type'),str) or operation['type'] not in {'join','adopt_clip_ids'}:
+        raise SpecValidationError('Use a join operation or adopt_clip_ids; no Cloud request wrapper in the local file')
+    old=spec.get('composition') or []
+    if any('slots' in r for r in old) and spec.get('composition_authored_as')!='concat':
+        raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')
+    if (spec.get('motion') or {}).get('scenes'):
+        raise SpecValidationError('This clip operation cannot revise authored motion yet; keep the current edit or use scenes commands')
+    groups=_groups(spec);candidate=copy.deepcopy(spec)
+    if operation['type']=='adopt_clip_ids':
+        if set(operation)!={'type'}:raise SpecValidationError('adopt_clip_ids accepts only type')
+        for group in _groups(candidate):
+            if group[0].get('clip_id') is not None:continue
+            cid=_new_id();pin=digest(dict(legacy_source_snapshot=[_flat(r) for r in group]))
+            for r in group:r.update(clip_id=cid,source_edit_state_id=pin)
+        # _groups contains references into candidate, not copies.
+        return candidate
+    if set(operation)!={'type','clips'} or not isinstance(operation['clips'],list) or not operation['clips']:
+        raise SpecValidationError('join requires a nonempty clips array; dialogue decisions are not admitted in this slice')
+    if any(g[0].get('clip_id') is None for g in groups):
+        raise SpecValidationError('Adopt legacy clip IDs first: moviestar concat --adopt-clip-ids (undoable)')
+    by_id={g[0]['clip_id']:g for g in groups}
+    reserved=set(by_id)
+    for revision in spec.get('revisions',[]):
+        reserved.update(r['clip_id'] for r in (revision['changed'].get('composition') or []) if r.get('clip_id'))
+    durations={s['id']:float(s['duration']['seconds']) for s in project['sources']}
+    dimensions={s['id']:(s['width'],s['height']) for s in project['sources'] if s.get('width') and s.get('height')}
+    records=[];used=set()
+    for entry in operation['clips']:
+        if not isinstance(entry,dict) or not entry or set(entry)-{'clip_id','selection','duplicate_of'}:
+            raise SpecValidationError('Each clip accepts clip_id, selection or duplicate_of only')
+        cid=_id(entry['clip_id']) if 'clip_id' in entry else _new_id()
+        if cid in used:raise SpecValidationError('Repeated clip_id: use duplicate_of to make another appearance')
+        used.add(cid)
+        selection=entry.get('selection');duplicate=entry.get('duplicate_of')
+        if 'selection' in entry and 'duplicate_of' in entry:raise SpecValidationError('Choose selection or duplicate_of, not both')
+        if selection is None and duplicate is None:
+            if set(entry)!={'clip_id'} or cid not in by_id:raise SpecValidationError('Unknown clip_id: read status for available appearances')
+            members=copy.deepcopy(by_id[cid])
+        elif duplicate is not None:
+            if not isinstance(duplicate,str) or duplicate not in by_id or cid in reserved:raise SpecValidationError('duplicate_of needs an existing clip and a fresh clip_id')
+            members=copy.deepcopy(by_id[duplicate])
+            for r in members:
+                r['clip_id']=cid;r.pop('id',None)
+                for slot in r.get('slots',[]):slot.pop('id',None)
+        else:
+            if cid in reserved and cid not in by_id:raise SpecValidationError('Do not reuse an earlier clip_id for new footage')
+            keys={'source_id','time_space','from_ms','to_ms'}
+            if not isinstance(selection,dict) or set(selection)!=keys or selection['time_space']!='source_result':
+                raise SpecValidationError('selection requires source_id, time_space:source_result, from_ms and to_ms')
+            start,end=selection['from_ms'],selection['to_ms'];sid=selection['source_id']
+            if type(start) is not int or type(end) is not int or not 0<=start<end:
+                raise SpecValidationError('Selection bounds must be increasing nonnegative integer milliseconds')
+            if not isinstance(sid,str) or sid not in durations:raise SpecValidationError('Unknown selection source_id')
+            from moviestar.spec import resolve_source
+            if end>round(resolve_source(spec,sid,durations[sid]).effective_duration*1000):
+                raise SpecValidationError('Selection exceeds the source edited-result duration')
+            if cid in by_id and any(_flat(r).get('framing')!=_flat(by_id[cid][0]).get('framing') for r in by_id[cid]):
+                raise SpecValidationError('Reselecting a clip with different per-span framing is not supported; keep its snapshot or use scene authoring')
+            framing=_flat(by_id[cid][0]).get('framing') if cid in by_id else None
+            built=set_composition(spec,[(sid,start/1000,end/1000)],durations,canvas=spec.get('composition_canvas'),framings=[framing] if framing else None)
+            members=built['composition']
+            source=next(s for s in spec['sources'] if s['id']==sid)
+            pin=digest(source)
+            for r in members:r.update(clip_id=cid,source_edit_state_id=pin)
+            if cid in by_id and [dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in members]==[dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in by_id[cid]]:
+                members=copy.deepcopy(by_id[cid])
+        records.extend(members)
+    # Convert only new flat spans, preserving existing scene/slot identities.
+    canonical=[]
+    for record in records:
+        if 'slots' in record:canonical.append(record)
+        else:
+            part=copy.deepcopy(candidate);part['composition']=[record]
+            canonical.extend(normalize_composition_storage(part,dimensions)['composition'])
+    for i,r in enumerate(canonical):r['name']=f'segment_{i+1}'
+    candidate['composition']=canonical;candidate['composition_authored_as']='concat'
+    if candidate.get('composition_canvas') is None and canonical:
+        sample=copy.deepcopy(spec);sample['composition']=[_flat(canonical[0])]
+        candidate['composition_canvas']=normalize_composition_storage(sample,dimensions)['composition_canvas']
+    candidate,_=ensure_scene_motion_identities(candidate)
+    if spec.get('composition_audio_from'):
+        from moviestar.resolved import resolve_project, ResolvedProjectError
+        if spec['composition_audio_from'] not in {_flat(r)['source'] for r in canonical}:
+            raise SpecValidationError('Removing this picture source requires an explicit continuous dialogue decision, available in a later slice. Keep the current route/order.')
+        def audio(state):
+            result=[]
+            try:
+                spans=resolve_project(project,state).spans
+            except ResolvedProjectError as error:
+                raise SpecValidationError('Cannot preserve continuous dialogue: '+str(error)) from error
+            for span in spans:
+                for a,b in span.audio.slices:
+                    if result and result[-1][0]==span.audio.source_id and result[-1][2]==a:
+                        result[-1]=(span.audio.source_id,result[-1][1],b)
+                    else:result.append((span.audio.source_id,a,b))
+            return result
+        if audio(spec)!=audio(candidate):
+            raise SpecValidationError('This edit would change continuous dialogue timing/coverage; explicit pinned-dialogue decisions are a later slice. Keep the current route/order.')
+    # Journal replay validation happens after central append_revision/save_spec.
+    from moviestar.spec import _validate_spec_state
+    _validate_spec_state(candidate)
+    return candidate
