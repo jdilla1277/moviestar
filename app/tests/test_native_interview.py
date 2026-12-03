@@ -76,9 +76,16 @@ def test_four_visible_videos_remain_an_explicit_capability_error(interview_proje
 
 
 def test_three_picture_final_image_uses_the_canonical_sample_not_a_rounded_origin(interview_project):
+    import math
     _, _, root = interview_project
     packet, _ = compile_snapshot(read_snapshot(root, 88/30, 3))
-    assert [m['source_last'] for m in packet['media'] if m['kind']=='video'] == [3.966667, 4.966667, 5.966667]
+    clocks = [m['source_last'] for m in packet['media'] if m['kind']=='video']
+    # Last output sample is frame 89; each source begins at 1, 2 or 3 seconds.
+    # Check exact source-frame identity as well as the unrounded clock, so a
+    # value just before the preceding frame cannot pass a coarse comparison.
+    frames = [119, 149, 179]
+    assert clocks == pytest.approx([frame / 30 for frame in frames], abs=1e-12, rel=0)
+    assert [math.floor(clock * 30 + 1e-9) for clock in clocks] == frames
 
 
 def test_three_person_scene_allows_listeners_without_embedded_audio(interview_project):
