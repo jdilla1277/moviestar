@@ -1313,7 +1313,11 @@ For decoded transport, quality records describe submitted source pictures and
 explicit missed presentation deadlines, rather than HTML video-element counters.
 A deliberate 200 ms main-thread stall must fail visibly. Source-image barcode
 checks, first/final image checks and canonical render/export comparisons remain
-required. Canvas submission timing carries one observed animation-frame interval
-of presentation uncertainty, included within the unchanged 50 ms cue limit. The
+required. Canvas submission timing carries the observed animation-frame interval for an
+actual new-picture submission as presentation uncertainty, included within the
+unchanged 50 ms cue limit. Idle callbacks that hold a prepared image while waiting
+for the scheduled PCM/cut submit no new paint and do not enlarge that bound.
+Active late submissions still retain their full interval; decoder drops/stalls
+and the 50 ms cue limit remain unchanged. The
 full six-second stereo PCM comparison rejects even isolated sample corruption.
 Physical flash/beep acceptance is a separate human check.

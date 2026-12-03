@@ -30,7 +30,7 @@ export function createDecodedMedia(asset,{offset,clock,signal,onFailure}){
   total++;shown={mediaTime:frame.timestamp/1e6,presentedFrames:total,expectedDisplayTime:performance.now(),presentationTime:performance.now()};
   const pending=[...callbacks.values()];callbacks.clear();for(const callback of pending)callback(performance.now(),shown);
  }
- function draw(target){
+ function draw(target,interval=0){
   const frame=queue.frameAt(target);
   if(frame.timestamp===lastTimestamp)return;
   const previous=lastTimestamp;
@@ -38,6 +38,10 @@ export function createDecodedMedia(asset,{offset,clock,signal,onFailure}){
    drops+=Math.max(1,Math.round((frame.timestamp-previous)*index.fps/1e6)-1);
    throw Error('Native decoded picture missed its presentation deadline');
   }
+  // Waiting on a scheduled PCM start/cut holds an already prepared canvas.
+  // No new image is submitted then, so idle callback gaps are not paint bounds.
+  // Preserve the full observed interval for every actual picture submission.
+  uncertainty=Math.max(uncertainty,interval);
   canvas.getContext('2d').drawImage(frame,0,0);lastTimestamp=frame.timestamp;notify(frame);
  }
  function fail(error){if(disposed)return;onFailure(error);}
@@ -56,10 +60,10 @@ export function createDecodedMedia(asset,{offset,clock,signal,onFailure}){
  function tick(stamp){
   if(disposed||paused)return;
   const attempt=playGeneration;
-  if(lastTick!==undefined)uncertainty=Math.max(uncertainty,stamp-lastTick);lastTick=stamp;
+  const interval=lastTick===undefined?0:stamp-lastTick;lastTick=stamp;
   try{
    const target=Math.min(last,localTime());
-   at=localTime();draw(target);
+   at=localTime();draw(target,interval);
    if(disposed||paused||attempt!==playGeneration)return;
    if(localTime()>=index.end){paused=true;at=index.end;canvas.dispatchEvent(new Event('ended'));return;}
    refill(target,attempt);frameId=requestAnimationFrame(tick);

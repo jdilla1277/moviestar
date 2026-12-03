@@ -130,11 +130,16 @@ const sought=new Promise(r=>player.addEventListener('seeked',r,{once:true}));pla
 clock=.5-1/60;await player.play();raf(16);
 assert.equal(failure,undefined,'Do not request a frame before the selected seek while PCM is scheduled ahead');
 assert.equal(player.currentTime,.5);assert.equal(submitted.at(-1),500000);
-clock=.5+1/30;raf(33);assert.equal(failure,undefined);assert.equal(submitted.at(-1),533333);
+raf(66);assert.equal(submitted.at(-1),500000);
+assert.equal(player.getVideoPlaybackQuality().display_uncertainty_ms,0,'A held prepared picture submits no new paint during a 50ms idle callback gap');
+clock=.5+1/30;raf(83);assert.equal(failure,undefined);assert.equal(submitted.at(-1),533333);
+assert.equal(player.getVideoPlaybackQuality().display_uncertainty_ms,17,'Retain the observed interval when an actual source image is submitted');
 // A later clock query in one tick must not become the next tick's lower
 // bound: only the selected seek/resume position owns that floor.
-readings.push(clock,clock+.15,clock);raf(50);clock=.5+2/30;raf(66);
-assert.equal(failure,undefined);assert.equal(submitted.at(-1),566667);player.load();
+readings.push(clock,clock+.15,clock);raf(100);clock=.5+2/30;raf(116);
+assert.equal(failure,undefined);assert.equal(submitted.at(-1),566667);
+clock+=.05;raf(166);assert.equal(failure,undefined);
+assert.equal(player.getVideoPlaybackQuality().display_uncertainty_ms,50,'An active 50ms submission interval must still count against the unchanged cue gate');player.load();
 ''')
 
 
