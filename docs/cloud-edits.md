@@ -1,9 +1,10 @@
-# Read, check, save and undo a Cloud trim
+# Read, validate, save and undo Cloud edits
 
-Services can separately advertise [saved-mix inspection and audio dry runs](cloud-saved-audio.md)
-through the same commands. Audio patches remain validation-only; the one-video
-trim/undo save path is described below. The initial timeline journey below
-continues to use null saved revision and trim-only validation.
+The same commands handle source trims, whole-command undo, separately advertised
+[saved-mix inspection and audio controls](cloud-saved-audio.md), and
+[multi-source clip assemblies](#assemble-clips-from-multiple-sources). Check the
+connected service capabilities before choosing an operation. The walkthrough
+below starts with an unsaved baseline and then saves and reopens exact revisions.
 
 These commands require a service that advertises `editing` with
 `contract_version: cloud-editing-v1`. They use your existing approved personal
