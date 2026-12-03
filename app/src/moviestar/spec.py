@@ -2792,7 +2792,6 @@ def pop_last_op(spec: dict, source_id: str) -> tuple[dict, dict]:
             f"No operations to undo for source {source_id!r}."
         )
     popped = ops.pop()
-    for field in popped.get('absent_fields',[]):new_spec.pop(field,None)
     validate_spec(new_spec)
     return new_spec, popped
 
@@ -3542,7 +3541,8 @@ REVISION_FIELDS = (
     "composition",
     "spatial",
     "composition_audio_from",
-    "composition_dialogue",    "composition_canvas",
+    "composition_dialogue",
+    "composition_canvas",
     "composition_authored_as",
     "opening_transition",
     "closing_transition",
