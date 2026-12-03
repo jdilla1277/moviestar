@@ -189,6 +189,16 @@ class ResolvedOverlays:
     clipped: tuple[dict, ...] = ()
 
 
+def scene_duration_s(scene_spans: list[ResolvedSpan]) -> float:
+    """Read a complete scene's duration from its canonical local result clock.
+
+    Include every pacing span of the scene. Subtracting global end/start
+    positions loses precision as preceding scenes accumulate; the local
+    extent already records the duration without that cancellation.
+    """
+    return max(span.scene_local_to_s for span in scene_spans)
+
+
 def resolve_overlays(
     project: ResolvedProject, overlays: list[dict]
 ) -> ResolvedOverlays:
@@ -240,8 +250,7 @@ def resolve_overlays(
             )
             continue
         scene_start = min(span.scene_start_s for span in scene_spans)
-        scene_end = max(span.scene_end_s for span in scene_spans)
-        scene_duration = scene_end - scene_start
+        scene_duration = scene_duration_s(scene_spans)
         visible_from = min(from_s, scene_duration)
         visible_to = min(to_s, scene_duration)
         renders = from_s < scene_duration

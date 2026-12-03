@@ -213,6 +213,12 @@ Attached fades keep their authored lengths and are truncated with the scene,
 not rescaled. Clipped captions retain their literal text; attachment does not
 rewrite words.
 
+Scene-bound labels and captions are compared against the canonical scene-local
+result duration, including any speed changes or holds. A range of 0–1.9 seconds
+fits a 1.9-second scene exactly, regardless of preceding scenes. Its end remains
+exclusive: starting at 1.9 seconds is outside that scene. A range extending even
+1 ms past the end still reports clipping; authored timing is never snapped.
+
 Use `captions dump` to inspect current global `result_range` values alongside
 attached cue `scene_id` and authored `local_range`. Inactive cues have a null
 result range and an `inactive_reason`. Mixed tracks distinguish fixed and
