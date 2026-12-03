@@ -126,7 +126,8 @@ def test_saved_cloud_projection_reanchor_preserve_has_no_io_and_whole_undo(tmp_p
     assert not list(tmp_path.iterdir())
 
 
-def test_render_detached_pinned_cuts_ignore_new_source_edits(tmp_path,monkeypatch):
+@pytest.mark.parametrize('picture_state',['reordered','preserved'])
+def test_render_detached_pinned_cuts_ignore_new_source_edits(tmp_path,monkeypatch,picture_state):
     """Independent tone evidence, not just parity between two engine callers."""
     import json,math,struct,subprocess
     from click.testing import CliRunner
@@ -148,14 +149,21 @@ def test_render_detached_pinned_cuts_ignore_new_source_edits(tmp_path,monkeypatc
     command(['cut','--source','a','--from','0.4','--to','0.8'])
     pin=next(v['source_edit_state_id'] for v in command(['status'])['available_source_edit_states'] if v['source_id']=='a')
     operation=dict(type='join',clips=[dict(clip_id=s,selection=dict(source_id=s,time_space='source_result',from_ms=0,to_ms=400)) for s in 'abc'],dialogue=dict(decision='reanchor',anchor_clip_id='a',source_edit_state_id=pin))
+    operation['clips'].append(dict(clip_id='closing',selection=dict(source_id='a',time_space='source_result',from_ms=800,to_ms=1200)))
     request=tmp_path/'join.json';request.write_text(json.dumps(operation))
     command(['concat','--file',str(request)])
-    request.write_text(json.dumps(refs(['b','c'],dialogue={'decision':'preserve'})));command(['concat','--file',str(request)])
-    # This later edit removes the first .2s from CURRENT A, not the pinned edit.
-    command(['cut','--source','a','--from','0','--to','0.2'])
+    request.write_text(json.dumps(refs(['closing','b','c','a'])));command(['concat','--file',str(request)])
+    if picture_state=='preserved':
+        request.write_text(json.dumps(refs(['b','c'],dialogue={'decision':'preserve'})));command(['concat','--file',str(request)])
+        # This later edit removes the first .2s from CURRENT A, not the pinned edit.
+        command(['cut','--source','a','--from','0','--to','0.2'])
+    assert command(['status'])['audio_from_anchor']['seconds']==0
     for preview in [False,True]:
         output=tmp_path/('preview.mp4' if preview else 'final.mp4')
-        command(['export',*(['--preview'] if preview else []),'--video-encoder','x264','--quiet','--out',str(output)])
+        export=['export',*(['--preview'] if preview else []),'--video-encoder','x264','--quiet','--out',str(output)]
+        for response in [command([*export,'--dry-run']),command(export)]:
+            assert response['audio_from_anchor']['seconds']==0
+            assert response['audio_from_range']['from']['seconds']==0
         raw=run(['ffmpeg','-v','error','-i',str(output),'-map','0:a:0','-ac','1','-ar','8000','-f','f32le','-'])
         pcm=struct.unpack('<'+'f'*(len(raw)//4),raw)
         def amplitude(hz,start,end):

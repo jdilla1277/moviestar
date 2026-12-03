@@ -27342,14 +27342,20 @@ def _export_scene_layout_composition(
             base_result["audio_from"] = audio_from
             base_result["audio_from_source"] = "composition"
             flat_view = _segments_view(composition)
-            anchor_seg = next(
-                (seg for seg in flat_view if seg["source"] == audio_from),
-                None,
-            )
-            if anchor_seg is not None:
+            dialogue = spec.get("composition_dialogue")
+            if dialogue is not None:
                 base_result["audio_from_anchor"] = format_timecode(
-                    parse_timecode(anchor_seg["source_from"])
+                    dialogue["anchor_ms"] / 1000
                 )
+            else:
+                anchor_seg = next(
+                    (seg for seg in flat_view if seg["source"] == audio_from),
+                    None,
+                )
+                if anchor_seg is not None:
+                    base_result["audio_from_anchor"] = format_timecode(
+                        parse_timecode(anchor_seg["source_from"])
+                    )
             audio_from_range = _audio_from_range_envelope(
                 spec=spec,
                 composition=flat_view,
