@@ -124,3 +124,46 @@ def test_saved_cloud_projection_reanchor_preserve_has_no_io_and_whole_undo(tmp_p
     assert prepare_saved_edit(sources,retained['candidate_spec'],{'type':'undo'})['candidate_spec']==spec
     assert prepare_saved_edit(sources,spec,{'type':'undo'})['candidate_spec']==baseline['spec']
     assert not list(tmp_path.iterdir())
+
+
+def test_render_detached_pinned_cuts_ignore_new_source_edits(tmp_path,monkeypatch):
+    """Independent tone evidence, not just parity between two engine callers."""
+    import json,math,struct,subprocess
+    from click.testing import CliRunner
+    from moviestar.cli import cli
+    monkeypatch.chdir(tmp_path);monkeypatch.setenv('MOVIESTAR_QUIET','1')
+    def run(argv):return subprocess.check_output(argv,stderr=subprocess.PIPE)
+    paths=[]
+    for sid,color in [('a','red'),('b','blue'),('c','green')]:
+        file=tmp_path/(sid+'.mp4');paths.append(str(file))
+        if sid=='a':
+            args=['-f','lavfi','-i','color=c=red:size=160x90:rate=30','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=0.4','-f','lavfi','-i','sine=frequency=880:sample_rate=48000:duration=0.4','-f','lavfi','-i','sine=frequency=660:sample_rate=48000:duration=1.2','-filter_complex','[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]','-map','0:v','-map','[a]']
+        else:args=['-f','lavfi','-i',f'color=c={color}:size=160x90:rate=30','-f','lavfi','-i','sine=frequency=1000:sample_rate=48000']
+        run(['ffmpeg','-v','error',*args,'-t','2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(file)])
+    runner=CliRunner()
+    def command(argv):
+        result=runner.invoke(cli,argv);assert result.exit_code==0,result.output
+        return json.loads(result.stdout)
+    command(['load',*sum(([p,'--as',s] for p,s in zip(paths,'abc')),[]),'--no-transcribe','--no-frames'])
+    command(['cut','--source','a','--from','0.4','--to','0.8'])
+    pin=next(v['source_edit_state_id'] for v in command(['status'])['available_source_edit_states'] if v['source_id']=='a')
+    operation=dict(type='join',clips=[dict(clip_id=s,selection=dict(source_id=s,time_space='source_result',from_ms=0,to_ms=400)) for s in 'abc'],dialogue=dict(decision='reanchor',anchor_clip_id='a',source_edit_state_id=pin))
+    request=tmp_path/'join.json';request.write_text(json.dumps(operation))
+    command(['concat','--file',str(request)])
+    request.write_text(json.dumps(refs(['b','c'],dialogue={'decision':'preserve'})));command(['concat','--file',str(request)])
+    # This later edit removes the first .2s from CURRENT A, not the pinned edit.
+    command(['cut','--source','a','--from','0','--to','0.2'])
+    for preview in [False,True]:
+        output=tmp_path/('preview.mp4' if preview else 'final.mp4')
+        command(['export',*(['--preview'] if preview else []),'--video-encoder','x264','--quiet','--out',str(output)])
+        raw=run(['ffmpeg','-v','error','-i',str(output),'-map','0:a:0','-ac','1','-ar','8000','-f','f32le','-'])
+        pcm=struct.unpack('<'+'f'*(len(raw)//4),raw)
+        def amplitude(hz,start,end):
+            values=pcm[round(start*8000):round(end*8000)];n=len(values)
+            return 2*math.hypot(sum(v*math.cos(2*math.pi*hz*i/8000) for i,v in enumerate(values)),sum(v*math.sin(2*math.pi*hz*i/8000) for i,v in enumerate(values)))/n
+        # Correct old pin: 440 until .4s, then 660. The cut-out 880 and
+        # picture tracks'1000Hz must be absent; 440 is not duplicated.
+        assert .08<amplitude(440,.25,.35)<.18
+        assert .08<amplitude(660,.5,.7)<.18
+        assert amplitude(880,.5,.7)<.01 and amplitude(1000,.5,.7)<.01
+        assert command(['status'])['dialogue']['source_edit_state_id']==pin
