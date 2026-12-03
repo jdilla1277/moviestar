@@ -26302,7 +26302,10 @@ def status() -> None:
                 for rule in caption_rules_state
             ],
         }
-    if spec.get("composition") and (spec.get("composition_authored_as") == "concat" or not _is_layout_composition(spec["composition"])):
+    if (spec.get("composition")
+        and not (spec.get("motion") or {}).get("scenes")
+        and not (spec.get("spatial") or {}).get("scenes")
+        and (spec.get("composition_authored_as") == "concat" or not _is_layout_composition(spec["composition"]))):
         from moviestar.logical_clips import clip_summary
         result["clips"] = clip_summary(spec)
 
