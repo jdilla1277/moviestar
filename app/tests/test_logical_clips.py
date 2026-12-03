@@ -151,7 +151,7 @@ def test_continuous_dialogue_reorder_preserves_audio_or_rejects_anchor_change():
     ids=[c['clip_id'] for c in clip_summary(s)]
     allowed=prepare_clips(s,p,dict(type='join',clips=[{'clip_id':ids[i]} for i in [2,0,1,3]]))
     assert allowed['composition_audio_from']=='a'
-    with pytest.raises(ValueError,match='continuous dialogue'):
+    with pytest.raises(ValueError,match='continuous dialogue.*reanchor.*per_clip'):
         prepare_clips(s,p,dict(type='join',clips=[{'clip_id':ids[i]} for i in [3,2,0,1]]))
 
 
@@ -202,7 +202,7 @@ def test_continuous_route_cannot_silently_fall_back_to_other_source_with_same_ti
     p=project();s=empty_spec(p['sources'])
     s=set_composition(s,[('a',0,4),('b',0,4)],{x:60 for x in 'abc'},audio_from='a')
     s=prepare_clips(s,p,{'type':'adopt_clip_ids'})
-    with pytest.raises(ValueError,match='continuous dialogue'):
+    with pytest.raises(ValueError,match='continuous dialogue.*reanchor.*per_clip'):
         prepare_clips(s,p,dict(type='join',clips=[selection('replacement','b',0,8000)]))
 
 

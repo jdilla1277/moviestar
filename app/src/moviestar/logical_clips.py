@@ -244,7 +244,7 @@ def prepare_clips(spec,project,operation):
     if spec.get('composition_audio_from') and not spec.get('composition_dialogue') and operation.get('dialogue') is None:
         from moviestar.resolved import resolve_project, ResolvedProjectError
         if spec['composition_audio_from'] not in {_flat(r)['source'] for r in canonical}:
-            raise SpecValidationError('Removing this picture source requires an explicit continuous dialogue decision, available in a later slice. Keep the current route/order.')
+            raise SpecValidationError('Removing this picture source changes legacy continuous dialogue. Use reanchor with an exact retained source edit and candidate anchor, or per_clip; keep the current route/order to preserve legacy routing.')
         def audio(state):
             result=[]
             try:
@@ -258,7 +258,7 @@ def prepare_clips(spec,project,operation):
                     else:result.append((span.audio.source_id,a,b))
             return result
         if audio(spec)!=audio(candidate):
-            raise SpecValidationError('This edit would change continuous dialogue timing/coverage; explicit pinned-dialogue decisions are a later slice. Keep the current route/order.')
+            raise SpecValidationError('This edit would change legacy continuous dialogue timing/coverage. Use reanchor with an exact retained source edit and candidate anchor, or per_clip; keep the current route/order to preserve legacy routing.')
     # Journal replay validation happens after central append_revision/save_spec.
     from moviestar.spec import _validate_spec_state
     _validate_spec_state(candidate)
