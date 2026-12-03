@@ -252,3 +252,22 @@ def prepare_clips(spec,project,operation):
     from moviestar.spec import _validate_spec_state
     _validate_spec_state(candidate)
     return candidate
+
+
+def clip_change_plan(spec,candidate):
+    """Small shared local/Cloud inspection plan; creates no media or commands."""
+    from moviestar.spec import REVISION_FIELDS
+    before=clip_summary(spec);after=clip_summary(candidate)
+    previous={c['clip_id']:c for c in before}
+    points=set();total=after[-1]['result_range_ms'][1] if after else 0
+    for clip in after:
+        if previous.get(clip['clip_id'])==clip:continue
+        cursor=clip['result_range_ms'][0];points.add(cursor)
+        for a,b in clip['source_spans_ms']:
+            cursor+=b-a;points.add(cursor)
+    return dict(before=before,after=after,review_at_ms=sorted(at for at in points if 0<at<total),
+                clock='composition_result',
+                preserved_fields=[key for key in REVISION_FIELDS if spec.get(key)==candidate.get(key)],
+                audio_routing=dict(mode='continuous' if candidate.get('composition_audio_from') else 'per_clip',
+                                   source_id=candidate.get('composition_audio_from'),mix_controls_changed=spec.get('audio_mix')!=candidate.get('audio_mix')),
+                media='not_checked',generated_identities='provisional_until_saved')

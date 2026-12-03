@@ -45,3 +45,16 @@ def test_join_shortening_rejects_invalid_mix_before_returning_candidate():
     before=copy.deepcopy(s)
     with pytest.raises(EditValidationError):prepare_saved_edit(SOURCES,s,dict(type='join',clips=[{'clip_id':'detail'}]))
     assert s==before
+
+
+def test_join_plan_reports_source_spans_and_changed_joins_without_media():
+    first=prepare_initial_edit(SOURCES,join())
+    assert first['plan']['before']==[]
+    assert first['plan']['after']==first['projected_resolved']['clips']
+    assert first['plan']['review_at_ms']==[10000,14000,17000]
+    spec=first['candidate_spec']
+    reorder=prepare_saved_edit(SOURCES,spec,dict(type='join',clips=[{'clip_id':i} for i in ['broll','opening','detail','closing']]))
+    assert reorder['plan']['before']==first['plan']['after']
+    assert reorder['plan']['review_at_ms']==[4000,14000]
+    assert reorder['plan']['audio_routing']=={'mode':'per_clip','source_id':None,'mix_controls_changed':False}
+    assert 'audio_mix' in reorder['plan']['preserved_fields']

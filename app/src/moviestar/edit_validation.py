@@ -84,7 +84,7 @@ def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> 
     if operation is None:
         return result
     if isinstance(operation,dict) and operation.get('type')=='join':
-        from moviestar.logical_clips import prepare_clips
+        from moviestar.logical_clips import prepare_clips,clip_change_plan
         from moviestar.saved_edit_validation import prepare_saved_edit
         project={'sources':[dict(s,duration={'seconds':s['duration_ms']/1000}) for s in sources]}
         try:
@@ -93,7 +93,7 @@ def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> 
         except SpecValidationError as error:
             raise EditValidationError('invalid_edit',str(error)) from None
         result.update(changes=True,changed_fields=[f for f in REVISION_FIELDS if spec.get(f)!=candidate.get(f)],
-                      current_undo_remaining=0,candidate_spec=candidate,projected_resolved=opened['resolved'],warnings=[])
+                      current_undo_remaining=0,candidate_spec=candidate,projected_resolved=opened['resolved'],warnings=[],plan=clip_change_plan(spec,candidate))
         return result
     if not isinstance(operation, dict) or set(operation) != {"type", "source_id", "time_space", "from_ms", "to_ms"}:
         raise EditValidationError("invalid_edit", "Trim requires type, source_id, time_space, from_ms and to_ms.")
