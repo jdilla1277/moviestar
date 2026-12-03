@@ -1376,6 +1376,8 @@ top level as well as under `layout`; `frame.diagnostics` describes the earlier,
 unmeasured frame. Caption boxes expose `overflow_details`: content, DOM glyph
 range and stroke-expanded bounds in untransformed canvas pixels; per-edge
 overflow amounts; the unchanged 1 px tolerance; and the stroke's contribution.
+The computed CSS line height is retained; `line_height_px` is `null` for
+`normal`, whose numeric pixel value the browser does not expose there.
 These are DOM range measurements with CSS stroke expansion, not a scan of ink
 pixels. The diagnostic includes suggestions and the same explanation appears
 in native preview and rendered errors. Rendered preview/export errors also

@@ -492,7 +492,8 @@ export async function render(input) {
         tolerance_px:1,line_count:lines.length,content_bounds:bounds(left,top,right-left,bottom-top),
         glyph_bounds:glyph?bounds(glyph.left,glyph.top,glyph.right-glyph.left,glyph.bottom-glyph.top):null,
         paint_bounds:glyph?bounds(glyph.left-stroke,glyph.top-stroke,glyph.right-glyph.left+2*stroke,glyph.bottom-glyph.top+2*stroke):null,
-        stroke_expansion_px:stroke,font_size_px:px('font-size'),line_height_px:px('line-height'),edges,
+        stroke_expansion_px:stroke,font_size_px:px('font-size'),line_height_css:css.lineHeight,
+        line_height_px:Number.isFinite(parseFloat(css.lineHeight))?parseFloat(css.lineHeight):null,edges,
         stroke_caused_overflow:Object.values(edges).some(e=>e.exceeds_tolerance&&!e.content_exceeds_tolerance)}};
     });
   }

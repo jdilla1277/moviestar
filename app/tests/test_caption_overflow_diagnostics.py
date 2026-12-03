@@ -91,3 +91,11 @@ def test_line_height_fix_is_measured_without_mutating_authored_style(caption_pro
     roomy=measure_spatial_layout(_frame(spec,project,.5),{'width':640,'height':360})
     assert not roomy['boxes'][1]['overflow']
     assert roomy['diagnostics']==[]
+
+
+def test_normal_line_height_is_not_reported_as_zero_pixels(caption_project):
+    spec,project=caption_project
+    spec['spatial']['definitions']['subtitles']['children'][0]['style']['line_height']='normal'
+    detail=measure_spatial_layout(_frame(spec,project,.5),{'width':640,'height':360})['boxes'][1]['overflow_details']
+    assert detail['line_height_px'] is None
+    assert detail['line_height_css']=='normal'
