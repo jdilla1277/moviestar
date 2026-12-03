@@ -246,6 +246,18 @@ def register_edits(cloud):
         plus duplicate_of. Read projected_resolved.clips for source/result
         ranges and editing_plan for changed joins and preserved settings.
         Generated candidate IDs are provisional. No frames or media are created.
+
+        To keep one dialogue source across picture cuts, add join.dialogue:
+        {"decision":"reanchor","anchor_clip_id":"opening",
+        "source_edit_state_id":"EXACT_PIN_FROM_AVAILABLE_SOURCE_EDIT_STATES"}.
+        show returns baseline.resolved or revision.resolved.available_source_edit_states.
+        That exact source edit starts at result zero. Reorders keep it. Changing
+        the anchor start/source/edit requires keep, reanchor or per_clip;
+        removing it requires preserve, reanchor or per_clip. Preserve detaches
+        the visual association, retaining audio even without that source's
+        picture. Coverage never loops, pads or selects latest. Undo restores
+        the full route and pictures. Read projected_resolved.dialogue and
+        editing_plan.dialogue before saving.
         """
         run(project_id,_read_request(request_file))
 

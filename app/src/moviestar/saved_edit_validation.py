@@ -168,6 +168,7 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
         if kind in {'join','adopt_clip_ids','undo'} and (spec.get('composition') or candidate.get('composition')):
             from moviestar.logical_clips import clip_change_plan
             result['plan']=clip_change_plan(spec,candidate)
+            result['warnings']=result['plan']['warnings']
         return result
     except EditValidationError:
         raise

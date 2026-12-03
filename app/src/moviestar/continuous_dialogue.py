@@ -30,6 +30,8 @@ def validate_dialogue(spec):
     keys={'version','source_id','source_edit_state_id','source_snapshot','anchor_ms','retained_source_spans_ms','anchor_binding','anchor_clip_id','anchor_origin_clip_id'}
     if not isinstance(route,dict) or set(route)!=keys or type(route['version'])is not int or route['version']!=1:
         raise SpecValidationError('composition_dialogue: use the version 1 pinned dialogue record')
+    if spec.get('composition_authored_as')!='concat' or not spec.get('composition') or any(len(s.get('slots',[]))!=1 or s.get('layout',{}).get('preset')!='single' for s in spec['composition']) or (spec.get('spatial') or {}).get('scenes') or (spec.get('motion') or {}).get('scenes'):
+        raise SpecValidationError('composition_dialogue: this version supports single-picture clip compositions; clear the pin before authoring layouts/motion')
     sid=route['source_id'];source=next((s for s in spec['sources'] if s['id']==sid),None)
     snap=route['source_snapshot']
     if (source is None or spec.get('composition_audio_from')!=sid or not isinstance(snap,dict)
@@ -50,6 +52,10 @@ def validate_dialogue(spec):
             raise SpecValidationError('composition_dialogue: invalid retained source snapshot spans')
         end=span[1]
     if not any(a<=route['anchor_ms']<b for a,b in spans):raise SpecValidationError('composition_dialogue: anchor is absent from the source snapshot; no snapping')
+    from moviestar.logical_clips import clip_summary
+    duration=sum(c['duration_ms'] for c in clip_summary(spec))
+    covered=sum(b-a for a,b in slice_audio_from_anchor([(a/1000,b/1000) for a,b in spans],route['anchor_ms']/1000,duration/1000))
+    if abs(covered*1000-duration)>.001:raise SpecValidationError('composition_dialogue: insufficient pinned coverage for this composition; no looping or padding')
     if not isinstance(route['anchor_origin_clip_id'],str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,127}',route['anchor_origin_clip_id']):
         raise SpecValidationError('composition_dialogue: invalid anchor origin clip')
     if route['anchor_binding']=='source_snapshot':

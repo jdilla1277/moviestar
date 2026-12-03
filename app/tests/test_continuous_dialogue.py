@@ -99,7 +99,7 @@ def test_explicit_old_snapshot_selection_and_noop_journal_are_stable():
 
 def test_invalid_decisions_unknown_keys_and_missing_audio_are_explicit():
     p,_,s,_=fixture()
-    for choice in [{'decision':'unknown'},{'decision':'keep','gain_db':2},{'decision':'reanchor','anchor_clip_id':'opening'},{'decision':'reanchor','anchor_clip_id':True,'source_edit_state_id':digest(s['sources'][0])}]:
+    for choice in [None,{'decision':'unknown'},{'decision':'keep','gain_db':2},{'decision':'reanchor','anchor_clip_id':'opening'},{'decision':'reanchor','anchor_clip_id':True,'source_edit_state_id':digest(s['sources'][0])}]:
         with pytest.raises(SpecValidationError):prepare_clips(s,p,refs(['opening'],dialogue=choice))
     p['sources'][0]['audio_codec']=None
     with pytest.raises(SpecValidationError,match='audio stream'):prepare_clips(s,p,refs(['opening'],dialogue={'decision':'reanchor','anchor_clip_id':'opening','source_edit_state_id':digest(s['sources'][0])}))

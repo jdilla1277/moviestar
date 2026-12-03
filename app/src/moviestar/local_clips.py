@@ -38,7 +38,7 @@ def run(project,spec,operation,dry_run):
                 clips=after,plan=shared_plan,
                 preserved_fields=[key for key in REVISION_FIELDS if key not in changed],
                 audio_routing=shared_plan['audio_routing'],
-                warnings=['Picture changes may change picture/dialogue alignment. Review the exact output in playback.'] if candidate.get('composition_audio_from') else [])
+                warnings=shared_plan['warnings'])
     _attach_overlay_timeline_mutation(result,project=project,old_spec=spec,new_spec=candidate,
         code='concat_result_clock_changed_overlays_stale',change_label='concat')
     if not dry_run:

@@ -152,6 +152,7 @@ def prepare_clips(spec,project,operation):
         raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')
     if (spec.get('motion') or {}).get('scenes'):
         raise SpecValidationError('This clip operation cannot revise authored motion yet; keep the current edit or use scenes commands')
+    if 'dialogue' in operation and operation['dialogue'] is None:raise SpecValidationError('dialogue must be an explicit decision object, not null')
     groups=_groups(spec);candidate=copy.deepcopy(spec)
     if operation['type']=='adopt_clip_ids':
         if set(operation)!={'type'}:raise SpecValidationError('adopt_clip_ids accepts only type')
@@ -284,7 +285,11 @@ def clip_change_plan(spec,candidate):
         slices=slice_audio_from_anchor([(a/1000,b/1000) for a,b in route['retained_source_spans_ms']],route['anchor_ms']/1000,total/1000)
         cursor=0
         for a,b in slices:cursor+=round((b-a)*1000);points.add(cursor)
-    return dict(before=before,after=after,review_at_ms=sorted(at for at in points if 0<at<total),dialogue_changed=dialogue_changed,
+    warnings=[]
+    if route and spec.get('composition')!=candidate.get('composition'):warnings.append('Continuous dialogue starts at result zero; review picture/dialogue alignment in the exact output.')
+    if route and route.get('anchor_binding')=='source_snapshot' and dialogue_changed:warnings.append('Dialogue is detached from its picture anchor; its source remains an active media dependency.')
+    if dialogue_changed:warnings.append('Dialogue routing changed. Read back the exact pin and listen to the exact output before claiming verification.')
+    return dict(before=before,after=after,warnings=warnings,review_at_ms=sorted(at for at in points if 0<at<total),dialogue_changed=dialogue_changed,
                 clock='composition_result',
                 preserved_fields=[key for key in REVISION_FIELDS if spec.get(key)==candidate.get(key)],
                 audio_routing=dict(mode='continuous' if candidate.get('composition_audio_from') else 'per_clip',

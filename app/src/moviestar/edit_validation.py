@@ -96,6 +96,7 @@ def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> 
             raise EditValidationError('invalid_edit',str(error)) from None
         result.update(changes=True,changed_fields=[f for f in REVISION_FIELDS if spec.get(f)!=candidate.get(f)],
                       current_undo_remaining=0,candidate_spec=candidate,projected_resolved=opened['resolved'],warnings=[],plan=clip_change_plan(spec,candidate))
+        result['warnings']=result['plan']['warnings']
         return result
     if not isinstance(operation, dict) or set(operation) != {"type", "source_id", "time_space", "from_ms", "to_ms"}:
         raise EditValidationError("invalid_edit", "Trim requires type, source_id, time_space, from_ms and to_ms.")
