@@ -103,6 +103,8 @@ supported and preserve their prior semantics.
 ## Current boundary
 
 This slice supports concat appearances without authored motion/layout changes.
+Projects with active spatial visual trees continue through composition model
+commands; this writer rejects them rather than modifying or dropping their visuals.
 It preserves the existing mix controls and per-clip audio. An existing continuous
 route may be reordered only when its resolved audio timing/coverage stays
 identical; otherwise the operation rejects with a concrete explanation. New

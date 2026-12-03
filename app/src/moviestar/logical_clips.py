@@ -90,6 +90,8 @@ def prepare_clips(spec,project,operation):
     """
     if not isinstance(operation,dict) or not isinstance(operation.get('type'),str) or operation['type'] not in {'join','adopt_clip_ids'}:
         raise SpecValidationError('Use a join operation or adopt_clip_ids; no Cloud request wrapper in the local file')
+    if (spec.get('spatial') or {}).get('scenes'):
+        raise SpecValidationError('This concat file cannot author spatial visuals; use composition model commands and keep the existing layout intact')
     old=spec.get('composition') or []
     if any('slots' in r for r in old) and spec.get('composition_authored_as')!='concat':
         raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')

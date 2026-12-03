@@ -229,3 +229,12 @@ def test_saved_reorder_suggests_exact_output_checks_at_changed_joins(tmp_path,mo
     assert all(a.get('document_sha256')==result['save']['document_sha256'] for a in result['next_actions'])
     assert 'screenshot --file EXACT_OUTPUT' in action['command_template']
     assert result['verification']['rendered_media']=='not_checked'
+
+
+def test_clip_file_does_not_rewrite_existing_spatial_visuals():
+    from tests.test_spatial_model import _project
+    s=_project();s['composition_authored_as']='concat'
+    before=copy.deepcopy(s)
+    with pytest.raises(ValueError,match='spatial'):
+        prepare_clips(s,project(),{'type':'adopt_clip_ids'})
+    assert s==before
