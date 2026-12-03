@@ -84,7 +84,8 @@ def iter_spatial_frames(spec, project, plan, *, project_root, progress_cb=None,
                         project_root=project_root, browser_session=browser, media_session=media)
                     yield None
             except (ValueError, SpatialLayoutError) as exc:
-                raise SpatialLayoutError(f"{plan['spatial_render']['scene_id']} at result {at:.6f}s: {exc}") from exc
+                raise SpatialLayoutError(f"{plan['spatial_render']['scene_id']} at result {at:.6f}s: {exc}",
+                    diagnostics=getattr(exc, 'diagnostics', None)) from exc
             if progress_cb and (index + 1 == count or monotonic() - last_progress >= 1):
                 progress_cb(f"{plan['spatial_render']['scene_id']}: spatial frame {index + 1}/{count}")
                 last_progress = monotonic()
@@ -286,4 +287,4 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 result['out'] = str(destination)
             c._echo_render_result(result)
     except (ValueError, OSError, RuntimeError, SpatialLayoutError, ResolvedProjectError) as exc:
-        c._error_exit(command, str(exc))
+        c._error_exit(command, str(exc), diagnostics=getattr(exc, 'diagnostics', None))

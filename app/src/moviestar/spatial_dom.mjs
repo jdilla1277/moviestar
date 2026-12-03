@@ -474,9 +474,44 @@ export async function render(input) {
       const right=rect.right-px('border-right-width')-px('padding-right');
       const bottom=rect.bottom-px('border-bottom-width')-px('padding-bottom');
       const stroke=px('-webkit-text-stroke-width')/2;
-      return {overflow:layoutTextLines(element).some(line=>line.x-stroke<left-1||line.y-stroke<top-1
-        ||line.x+line.width+stroke>right+1||line.y+line.height+stroke>bottom+1)};
+      const lines=layoutTextLines(element),round=n=>Math.round(n*1000000)/1000000;
+      const bounds=(x,y,width,height)=>Object.fromEntries(Object.entries({x,y,width,height}).map(([k,v])=>[k,round(v)]));
+      const glyph=lines.length?lines.reduce((b,l)=>({left:Math.min(b.left,l.x),top:Math.min(b.top,l.y),
+        right:Math.max(b.right,l.x+l.width),bottom:Math.max(b.bottom,l.y+l.height)}),
+        {left:Infinity,top:Infinity,right:-Infinity,bottom:-Infinity}):null;
+      const edges={};
+      for(const [edge,distance] of Object.entries(glyph?{
+        left:left-glyph.left,top:top-glyph.top,right:glyph.right-right,bottom:glyph.bottom-bottom
+      }:{left:-Infinity,top:-Infinity,right:-Infinity,bottom:-Infinity})){
+        const content=Math.max(0,distance),paint=Math.max(0,distance+stroke);
+        edges[edge]={content_overflow_px:round(content),overflow_px:round(paint),
+          stroke_contribution_px:round(paint-content),content_exceeds_tolerance:content>1,exceeds_tolerance:paint>1};
+      }
+      const overflow=Object.values(edges).some(e=>e.exceeds_tolerance);
+      return {overflow,details:{coordinate_space:'untransformed_canvas_px',measurement:'dom_range_with_css_stroke',
+        tolerance_px:1,line_count:lines.length,content_bounds:bounds(left,top,right-left,bottom-top),
+        glyph_bounds:glyph?bounds(glyph.left,glyph.top,glyph.right-glyph.left,glyph.bottom-glyph.top):null,
+        paint_bounds:glyph?bounds(glyph.left-stroke,glyph.top-stroke,glyph.right-glyph.left+2*stroke,glyph.bottom-glyph.top+2*stroke):null,
+        stroke_expansion_px:stroke,font_size_px:px('font-size'),line_height_px:px('line-height'),edges,
+        stroke_caused_overflow:Object.values(edges).some(e=>e.exceeds_tolerance&&!e.content_exceeds_tolerance)}};
     });
+  }
+  function captionDiagnostic(node, inspection) {
+    const d=inspection.details;
+    const exceeded=Object.entries(d.edges).filter(([,e])=>e.exceeds_tolerance);
+    const suggestions=[];
+    if(d.edges.top.exceeds_tolerance)suggestions.push('Increase line_height to make room above and below the glyphs; increasing box height alone may not fix top overflow.');
+    if(d.stroke_caused_overflow){
+      suggestions.push('Reduce stroke_width, or allow more room for its half-width expansion.');
+      if(d.edges.left.exceeds_tolerance||d.edges.right.exceeds_tolerance)suggestions.push('Use text_align center with sufficient width to leave room beside the stroked text.');
+    }
+    suggestions.push('Enlarge the caption region or reduce font_size; reduce padding if it unnecessarily restricts the content box.');
+    const message='Caption exceeds its content box: '+exceeded.map(([edge,e])=>edge+' '+e.overflow_px+'px').join(', ')
+      +' (tolerance '+d.tolerance_px+'px). Stroke expands each glyph edge by '+d.stroke_expansion_px+'px'
+      +(d.stroke_caused_overflow?' and makes an otherwise-fitting edge exceed tolerance.':'.')+' '+suggestions.join(' ');
+    return {code:'caption_overflow',severity:'error',path:node.path,track:node.caption.track,
+      line_count:d.line_count,
+      overflow_details:d,suggestions,message,reason:message};
   }
   const boxes = [];
   const diagnostics = [];
@@ -516,12 +551,10 @@ export async function render(input) {
       if (node.kind === 'caption') {
         box.caption = node.caption;
         box.caption_words = captionWords(element);
-        box.overflow = inspectCaption(element).overflow;
-        if (box.overflow) {
-          diagnostics.push({code: 'caption_overflow', severity: 'error', path: node.path,
-                            track: node.caption.track, line_count: lines.length,
-                            reason: 'caption text exceeds its content box; enlarge the region or reduce font size'});
-        }
+        const inspection=inspectCaption(element);
+        box.overflow = inspection.overflow;
+        box.overflow_details = inspection.details;
+        if (box.overflow) diagnostics.push(captionDiagnostic(node,inspection));
       }
     }
     boxes.push(box);
@@ -594,7 +627,7 @@ export async function render(input) {
       document.body.append(label);
     }
   }
-  if (input.live_dom) window.moviestarScene = {scene, entries, applyMotion, refreshLayout, mediaStyle, contentMetrics, mediaTarget, mediaBox, hasAffine, borderQuad, setMediaIntrinsic, refreshMediaFrames, updateCaption, captionWords, inspectCaption, textLines};
+  if (input.live_dom) window.moviestarScene = {scene, entries, applyMotion, refreshLayout, mediaStyle, contentMetrics, mediaTarget, mediaBox, hasAffine, borderQuad, setMediaIntrinsic, refreshMediaFrames, updateCaption, captionWords, inspectCaption, captionDiagnostic, textLines};
   window.moviestarLabelView = labelView;
   window.moviestarRepaint = async () => {
     // Partial repaint can reuse rounded-clip edge pixels from a prior capture.

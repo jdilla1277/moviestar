@@ -1313,8 +1313,11 @@ def _parse_fps(rate_str: str | None) -> float | None:
         return None
 
 
-def _error_exit(command: str, message: str) -> None:
-    _echo_render_result({"error": message, "command": command})
+def _error_exit(command: str, message: str, *, diagnostics=None) -> None:
+    result = {"error": message, "command": command}
+    if diagnostics:
+        result['diagnostics'] = diagnostics
+    _echo_render_result(result)
     sys.exit(1)
 
 

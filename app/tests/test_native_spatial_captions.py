@@ -53,6 +53,8 @@ try{
  assert.equal(await b.evaluate('window.moviestarLive.current.request_id'),prior);
  assert.equal(await b.evaluate('window.moviestarLive.is_current'),false);
  assert.match(await b.evaluate('document.getElementById("error").textContent'),/title\/captions\/words\/text/);
+ assert.match(await b.evaluate('document.getElementById("error").textContent'),/\d+(?:\.\d+)?px.*tolerance/);
+ assert.match(await b.evaluate('document.getElementById("error").textContent'),/Stroke expands/);
  await b.evaluate('window.moviestarLive.stage.seek(.2)');
  assert.equal(await b.evaluate('window.moviestarLive.stage.snapshot().boxes.find(b=>b.kind==="caption").text'),'First second');
  run(['undo']);await b.wait('window.moviestarLive.is_current&&window.moviestarLive.current.request_id!=='+JSON.stringify(prior),15000);

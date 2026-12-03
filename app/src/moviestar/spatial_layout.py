@@ -26,6 +26,10 @@ from moviestar.spatial_regions import SpatialRegionError, inspect_reserved_regio
 class SpatialLayoutError(ValueError):
     """A visual tree cannot be measured with the supported layout subset."""
 
+    def __init__(self, *args, diagnostics=None):
+        super().__init__(*args)
+        self.diagnostics = diagnostics or []
+
 
 _LAYOUT = {
     "display": "display", "columns": "grid-template-columns", "rows": "grid-template-rows",

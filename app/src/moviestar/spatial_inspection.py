@@ -210,7 +210,7 @@ def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dr
             c._attach_platform_preview(result, _platform_preview(plan, output, platform, report), annotated=True)
         c.click.echo(json.dumps(result, indent=2))
     except (ValueError, OSError, RuntimeError) as exc:
-        c._error_exit('screenshot', str(exc))
+        c._error_exit('screenshot', str(exc), diagnostics=getattr(exc, 'diagnostics', None))
 
 
 def inspect_frames(project, spec, composition_plan, window_plans, samples, frame_plans, *,
@@ -288,4 +288,4 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
     except c.FFmpegCapabilityError as exc:
         c._ffmpeg_capability_error_exit('inspect', exc, 'Frame extraction failed')
     except (ValueError, OSError, RuntimeError) as exc:
-        c._error_exit('inspect', f'Frame extraction failed: {exc}')
+        c._error_exit('inspect', f'Frame extraction failed: {exc}', diagnostics=getattr(exc, 'diagnostics', None))
