@@ -83,14 +83,21 @@ def _css(properties: dict, allowed: dict[str, str], path: str) -> dict[str, str]
             raise SpatialLayoutError(f"{path}: property names must be strings")
         key = raw_key.replace("-", "_")
         if key not in allowed:
-            raise SpatialLayoutError(f"{path}.{raw_key}: unsupported CSS property")
+            hint = ('; for an element, put format_rules alongside layout and style'
+                    if key == 'format_rules' else '')
+            raise SpatialLayoutError(f"{path}.{raw_key}: unsupported CSS property{hint}")
         css_key = allowed[key]
         if css_key in result:
             raise SpatialLayoutError(f"{path}.{raw_key}: duplicate rule for {css_key}")
         if isinstance(raw_value, bool) or not isinstance(raw_value, (str, int, float)):
             raise SpatialLayoutError(f"{path}.{raw_key}: expected a CSS value")
-        if isinstance(raw_value, (int, float)) and not math.isfinite(raw_value):
-            raise SpatialLayoutError(f"{path}.{raw_key}: expected a finite CSS value")
+        if isinstance(raw_value, (int, float)):
+            try:
+                finite = math.isfinite(raw_value)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise SpatialLayoutError(f"{path}.{raw_key}: expected a finite CSS value")
         value = str(raw_value)
         if css_key == '--moviestar-highlight-mode' and value not in {'auto', 'none', 'spoken-word'}:
             raise SpatialLayoutError(f'{path}.{raw_key}: expected auto, none, or spoken-word')
@@ -103,6 +110,61 @@ def _css(properties: dict, allowed: dict[str, str], path: str) -> dict[str, str]
         return expand_properties(result, path)
     except SpatialFormatError as exc:
         raise SpatialLayoutError(str(exc)) from exc
+
+
+def validate_spatial_design(spatial: dict) -> None:
+    """Check authored properties after structural validation, without rendering.
+
+    Visit stored nodes rather than expanded occurrences so unplaced definitions,
+    inactive format rules and unresolved draft bindings receive the same CSS
+    property/value safety checks as rendered scenes. Browser-dependent geometry,
+    glyph fit and asset availability remain later rendering checks.
+    """
+    def properties(owner, path, *, root=False):
+        layout = ({key: value for key, value in owner.items()
+                   if key not in {'children', 'format_rules', 'reserved_regions'}}
+                  if root else owner.get('layout', {}))
+        allowed = _ROOT if root else _LAYOUT
+        _css(layout, allowed, f'{path}.layout' if not root else path)
+        if not root:
+            _css(owner.get('style', {}), _STYLE, f'{path}.style')
+        for index, rule in enumerate(owner.get('format_rules', [])):
+            where = f'{path}.format_rules[{index}]'
+            _css(rule.get('layout', {}), allowed, f'{where}.layout')
+            _css(rule.get('style', {}), _STYLE, f'{where}.style')
+
+    def node(value, path):
+        instance = 'instance_id' in value
+        if instance and 'children' in value:
+            raise SpatialLayoutError(f'{path}.children: component instances use customizations; '
+                                     'put shared children in the component definition')
+        if not instance and 'customizations' in value:
+            raise SpatialLayoutError(f'{path}.customizations: only component instances support customizations')
+        properties(value, path)
+        if not instance:
+            children(value.get('children', []), f'{path}.children')
+            return
+        for index, edit in enumerate(value.get('customizations', [])):
+            where = f'{path}.customizations[{index}]'
+            if edit['op'] == 'child_add':
+                node(edit['node'], f'{where}.node')
+            elif edit['op'] == 'property_set':
+                group, key = edit['property'].split('.')
+                if group in {'layout', 'style'}:
+                    _css({key: edit['value']}, _LAYOUT if group == 'layout' else _STYLE,
+                         f'{where}.{group}')
+
+    def children(values, path):
+        for index, value in enumerate(values):
+            node(value, f'{path}[{index}]')
+
+    for identity, definition in spatial.get('definitions', {}).items():
+        children(definition['children'], f'spatial.definitions.{identity}.children')
+    for collection in ('scenes', 'layouts'):
+        for identity, scene in spatial.get(collection, {}).items():
+            path = f'spatial.{collection}.{identity}.layout'
+            properties(scene['layout'], path, root=True)
+            children(scene['layout']['children'], f'{path}.children')
 
 
 def _canvas(value: dict) -> dict[str, int]:

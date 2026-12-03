@@ -359,9 +359,11 @@ layouts remain project-scoped; no cross-project packaging is performed.
 
 ## Authoring
 
-Create a JSON file containing a `spatial` document, then apply it:
+Create a JSON file containing a `spatial` document, validate the replacement,
+then apply it:
 
 ```sh
+moviestar composition model apply spatial.json --dry-run
 moviestar composition model apply spatial.json
 moviestar composition model inspect scene_a
 moviestar composition model frame --at 0:00:03.000
@@ -370,7 +372,17 @@ moviestar composition model preview --at 0:00:03.000 --canvas 1280x720 --out fra
 ```
 
 `apply` validates the document, writes it atomically to `spec.json`, and records
-one undo revision. A malformed update leaves the previous spec untouched. Use
+one undo revision. `--dry-run` performs the same author-time checks and reports
+`status: "preview"`, `writes_spec: false`, the proposed state ID and prospective
+revision, without writing files or history. Both paths check supported layout
+and style properties in all scenes, unused definitions, local customizations
+and every format rule, including inactive rules. For an element, `format_rules`
+belongs alongside `layout` and `style`, not inside either property map.
+
+These checks do not launch Chrome, decode media or require complete bindings.
+They do not prove browser geometry, font/glyph fit or asset availability;
+continue with measured layout and rendered review. A malformed update leaves
+the previous spec and rendered outputs untouched. Use
 `moviestar undo` to restore the previous document. An incomplete input binding
 can be saved and appears as a path-addressed diagnostic in `inspect`.
 
