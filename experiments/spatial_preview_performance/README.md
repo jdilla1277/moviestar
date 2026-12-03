@@ -1,5 +1,60 @@
 # Spatial preview generation: compositor experiment
 
+## Issue #389: browser request attribution
+
+`profile_preview.py --variant production --browser-probe` adds an opt-in
+diagnostic copy of the **installed** browser driver. It does not edit the
+installed package, DOM renderer, saved project, cache eligibility or browser
+flags. It times the existing CDP calls and capture-byte writes, and records
+paint-key rejection flags. It fails before browser launch on an unsupported
+driver source rather than guessing where to inject instrumentation.
+
+Run the profiler with the original interpreter, dependencies and project. The
+three experiment files (`profile_preview.py`, `browser_probe.py`,
+`compositors.py`) can be copied together to a separate directory and run by
+absolute path; no package reinstall or `PYTHONPATH` override is needed. Run from
+the original repository so `source_commit` identifies it; runtime hashes identify
+the actual imported package. All output directories must be new.
+
+For the frozen landscape project, use `--from 50 --to 55`. Run **off, on, on,
+off** serially with distinct output directories, adding `--browser-probe` only
+for the on runs. Keep the original environment and record host conditions.
+Compare complete decoded RGB streams and PCM from `preview.mp4`, not merely
+frame counts or file sizes. Retain every run, failure and log. Off/on totals
+measure the combined overhead of diagnostics, scheduling and host variation;
+four short shared-host runs do not isolate instrumentation overhead precisely.
+
+The extra report is `profile.json` → `browser_probe` (also written incrementally
+to `browser-stages.json`), with hashes of original and instrumented driver:
+
+- `layout_evaluate`: DOM/geometry evaluation, font/image readiness and initial
+  animation-frame wait together; not isolated layout CPU.
+- `repaint_wait`: forced repaint/animation-frame wait and CDP transport.
+- `screenshot`: browser capture/PNG encoding and CDP transport together.
+- `capture_decode_write`: Node base64 decoding and PNG file write.
+- `viewport`, `video_view`, `label_view`, `other_cdp`: remaining CDP operations.
+- `request`: the containing request wall time. It overlaps the above timers.
+- `report_write`: earlier diagnostic snapshot writes; the final snapshot cannot
+  include its own write. Request time excludes this diagnostic write.
+
+Counters and sums/maxima have a fixed number of labels, independent of video
+duration. No frame/request payload, text or pixel bytes are retained in metrics.
+`counts.paint_key.*` diagnoses real key eligibility: rejection flags can overlap;
+`eligible` alone does not establish a hit (first request, changed visual state,
+budget and diagnostics can still prevent reuse). Browser captures and cache
+reuse counters remain separate. The probe's extra key computation, setup,
+timers and reporting cost are included in worker/generation time.
+
+**Internal raster versus delivery profile:** the current preview worker renders
+at the project canvas and default scene encoder settings, then scales/transcodes
+to the review profile. A 1280×720 delivered preview can therefore have 1920×1080
+scene inputs at CRF 18. Read `worker.log` scene commands and the probe's `canvas`
+alongside `profile.json.profile`; this tool does not change that behavior.
+
+Reports and generated diagnostic drivers contain local paths. Share privately;
+publish only a sanitized interpretation. These experiments qualify local
+behavior, not deployed Cloud performance or historical regression by themselves.
+
 These tools compare the installed spatial compositor with a frozen FFmpeg
 reference and earlier experiments, using the real local preview worker.
 The installed renderer now uses in-process PyAV placement and row-block NumPy

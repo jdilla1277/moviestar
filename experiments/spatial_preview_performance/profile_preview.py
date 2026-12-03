@@ -17,7 +17,7 @@ import time
 import threading
 
 
-def worker(request_file, variant):
+def worker(request_file, variant, *, browser_probe=False):
     import av
     import moviestar.cli as cli
     import moviestar.spatial_render as render
@@ -26,6 +26,7 @@ def worker(request_file, variant):
     from compositors import ffmpeg_reference, fused_ffmpeg, in_process, vectorized
     metrics = defaultdict(lambda: {"calls":0,"inclusive_ms":0,"exclusive_ms":0})
     counts = defaultdict(int)
+    probe = None
     stack = []
     def timed(name,function):
         @wraps(function)
@@ -93,6 +94,12 @@ def worker(request_file, variant):
     render._publish = timed("publish_frame",render._publish)
     browser_run = BrowserSession.run
     def browser_request(self,request):
+        if probe is not None:
+            from browser_probe import paint_key_reasons
+            cache = getattr(self, '_paint_cache', None)
+            if cache is not None:
+                for reason in paint_key_reasons(cache, request):
+                    counts['paint_key.' + reason] += 1
         before = self._counter
         result = browser_run(self,request)
         if self._counter == before:
@@ -124,8 +131,14 @@ def worker(request_file, variant):
     av.open = open_media
     start = time.perf_counter()
     try:
+        if browser_probe:
+            from browser_probe import BrowserProbe
+            probe = BrowserProbe(Path(request_file).parent)
+            probe.install()
         run_preview(request_file)
     finally:
+        if probe is not None and hasattr(probe, 'manifest'):
+            probe.close()
         report = {"variant":variant,"worker_after_import_ms":(time.perf_counter()-start)*1000,
                   "stages":dict(metrics),"counts":dict(counts),"notes":[
                       "Inclusive stages are nested; do not sum them.",
@@ -133,6 +146,18 @@ def worker(request_file, variant):
                       "Node process count excludes Chrome descendants launched by Node.",
                       "PNG byte sums observe files before/after composition, not total physical I/O or peak disk.",
                       "Parent report samples owned-process-group RSS and request-folder disk use."]}
+        if probe is not None and hasattr(probe, 'manifest'):
+            report['browser_probe'] = probe.report()
+            report['notes'] += [
+                'Browser probe request time contains CDP, repaint and capture decode/write times; do not sum nested timers.',
+                'Layout evaluation includes DOM creation, fonts/images, geometry and initial animation-frame wait.',
+                'Screenshot time includes browser capture/PNG encoding and CDP transport; it is not isolated GPU/paint CPU.',
+                'Repaint time includes forced layout, animation-frame wait and CDP transport.',
+                'Browser stages are bounded aggregates; no per-frame samples, payloads or captions are recorded.',
+                'Paint-key rejection flags may overlap; eligible does not guarantee a hit (first frame, visual changes, budget).',
+                'Probe setup, extra cache-key computation and report I/O add overhead. Compare alternating off/on runs.',
+                'Report snapshots exclude their own final write; report_write measures earlier snapshot writes only.',
+            ]
         (Path(request_file).parent/"profile.json").write_text(json.dumps(report,indent=2))
 
 
@@ -200,9 +225,11 @@ def main():
     parser.add_argument("--to",dest="to_s",type=float,default=5)
     parser.add_argument("--variant",choices=["baseline","production","fused_ffmpeg","in_process","vectorized"],default="production")
     parser.add_argument("--worker",type=Path,help=argparse.SUPPRESS)
+    parser.add_argument("--browser-probe",action="store_true",
+                        help="Opt-in browser substage timing and paint-key rejection counters; no installed files changed")
     args = parser.parse_args()
     if args.worker:
-        worker(args.worker,args.variant)
+        worker(args.worker,args.variant,browser_probe=args.browser_probe)
         return
     if args.project is None or args.out is None:
         parser.error("--project and --out are required")
@@ -216,13 +243,14 @@ def main():
     temporary.mkdir()
     source_commit = subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
     code_hashes = {name:sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                  for name in ["profile_preview.py","compositors.py"]}
+                  for name in ["profile_preview.py","compositors.py","browser_probe.py"]}
     before = sha256((root/"moviestar/spec.json").read_bytes()).hexdigest()
     load_before = os.getloadavg()
     start = time.perf_counter()
     with (output/"worker.log").open("wb") as log:
         process = subprocess.Popen([sys.executable,str(Path(__file__).resolve()),"--worker",str(request_file),
-            "--variant",args.variant],cwd=root,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
+            "--variant",args.variant, *(["--browser-probe"] if args.browser_probe else [])],
+            cwd=root,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,
             env={**os.environ,"TMPDIR":str(temporary)})
         monitor = Resources(process.pid, output)
         monitor.start()

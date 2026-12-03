@@ -1,8 +1,34 @@
 """One bounded browser-paint entry owned by a single rendering session."""
 from hashlib import sha256
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
+
+
+_UNIFORM_MEDIA_FIELDS = {'scene_time_s', 'translate_x', 'translate_y', 'scale', 'opacity'}
+
+
+def _walk(nodes):
+    for node in nodes:
+        yield node
+        yield from _walk(node.get('children', []))
+
+
+def _visual_nodes(nodes):
+    """Copy changed branches, removing only the unused resolved media clock."""
+    result = []
+    for node in nodes:
+        visual = node
+        if node.get('media_motion'):
+            visual = {**visual, 'media_motion': {
+                k: v for k, v in node['media_motion'].items() if k != 'scene_time_s'}}
+        if node.get('children'):
+            children = _visual_nodes(node['children'])
+            if any(a is not b for a, b in zip(children, node['children'])):
+                visual = {**visual, 'children': children}
+        result.append(visual)
+    return result
 
 
 class PaintCache:
@@ -66,21 +92,21 @@ class PaintCache:
         if (not request.get('paint_dir') or set(request)-allowed
                 or any(request.get(k) for k in ('reference_path', 'layout_output_path', 'output_path'))):
             return None
-        def dynamic(nodes):
-            for node in nodes:
-                if (node.get('motion') or node.get('media_motion')
-                        or any(node.get('video', {}).get(k) for k in ('raster_image', 'reference_image'))
-                        or dynamic(node.get('children', []))):
-                    return True
-            return False
-        if dynamic(request.get('nodes', [])):
-            return None
+        for node in _walk(request.get('nodes', [])):
+            media = node.get('media_motion')
+            if (node.get('motion')
+                    or (media and (not isinstance(media, dict) or set(media) != _UNIFORM_MEDIA_FIELDS))
+                    or any(node.get('video', {}).get(k) for k in ('raster_image', 'reference_image'))):
+                return None
         # spatial_dom.mjs consumes resolved visual state, never these two root
-        # clocks. Reports likewise contain no root clock. Do not strip any
-        # nested values: caption state and future visual fields must invalidate.
+        # clocks. Uniform media motion likewise consumes resolved crop/opacity,
+        # never its nested scene_time_s. Keep every other nested value, including
+        # caption state. Affine, incomplete and future media fields fail closed.
         visual = {k: v for k, v in request.items() if k not in {
             'paint_dir', 'reference_path', 'layout_output_path', 'output_path',
             'scene_time_s', 'result_time_s'}}
+        if 'nodes' in visual:
+            visual['nodes'] = _visual_nodes(visual['nodes'])
         # CSS shorthand/longhand application order can affect paint. Preserve
         # object insertion order too; equivalent-but-reordered maps may miss.
         return sha256(json.dumps(visual, separators=(',', ':'), allow_nan=False).encode()).digest()
@@ -95,7 +121,16 @@ class PaintCache:
             (Path(request['paint_dir']) / name).write_bytes(data)
         # Callers append per-frame reservation diagnostics. Never lend mutable
         # report state back to a consumer or let a hit poison the next frame.
-        return json.loads(report)
+        current = json.loads(report)
+        media = {tuple(node['path']): node['media_motion']
+                 for node in _walk(request.get('nodes', [])) if node.get('media_motion')}
+        # The browser echoes the full resolved media record into box metadata.
+        # Restore the current clock on the private returned copy, never the
+        # stored report or caller's request. Geometry is covered by the key.
+        for box in current.get('boxes', []):
+            if tuple(box.get('path', [])) in media:
+                box['media_motion'] = deepcopy(media[tuple(box['path'])])
+        return current
 
     def store(self, request, result):
         self.clear()
