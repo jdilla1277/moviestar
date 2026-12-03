@@ -58,3 +58,10 @@ def test_join_plan_reports_source_spans_and_changed_joins_without_media():
     assert reorder['plan']['review_at_ms']==[4000,14000]
     assert reorder['plan']['audio_routing']=={'mode':'per_clip','source_id':None,'mix_controls_changed':False}
     assert 'audio_mix' in reorder['plan']['preserved_fields']
+
+
+def test_ready_source_count_is_not_a_separate_product_cap():
+    sources=[dict(source_id=f's{i}',asset_id=f'00000000-0000-4000-8000-{i:012d}',media=dict(duration_ms=60000,width=320,height=180,audio_codec='aac')) for i in range(17)]
+    result=prepare_initial_edit(sources,dict(type='join',clips=[dict(clip_id='opening',selection=dict(source_id='s16',time_space='source_result',from_ms=0,to_ms=1000))]))
+    assert len(result['candidate_spec']['sources'])==17
+    assert result['projected_resolved']['result_duration_ms']==1000

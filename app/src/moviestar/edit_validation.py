@@ -28,8 +28,8 @@ def _integer(value, low, high, field):
 
 
 def _sources(values):
-    if not isinstance(values, list) or not 1 <= len(values) <= 16:
-        raise EditValidationError("invalid_edit", "Use 1–16 ready video source references.", "sources")
+    if not isinstance(values, list) or not values:
+        raise EditValidationError("invalid_edit", "Use ready video source references with unique IDs.", "sources")
     seen = set()
     sources = []
     for value in values:
