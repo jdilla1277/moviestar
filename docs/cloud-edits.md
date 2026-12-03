@@ -252,3 +252,7 @@ change an existing continuous dialogue route is rejected with guidance; choosing
 or reanchoring continuous dialogue is a later capability. Layout/camera authoring,
 new audio layers and transcript selection are separate capabilities. Read current
 service capabilities rather than assuming merged code is deployed.
+
+For one dialogue source across camera cuts, see [continuous dialogue](continuous-dialogue.md).
+The same join request supports explicit keep/preserve/reanchor/per_clip decisions,
+exact retained source-edit pins, whole-command undo and ordinary save/retry rules.

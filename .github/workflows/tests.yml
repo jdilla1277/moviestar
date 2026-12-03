@@ -190,7 +190,7 @@ jobs:
           python -m venv .venv
           source .venv/bin/activate
           python -m pip install --upgrade pip
-          pip install -e ".[spatial,transcribe]" pytest
+          pip install -e ".[spatial,transcribe,test]"
 
       - name: Check renderer cold startup
         run: |
@@ -208,6 +208,7 @@ jobs:
           source app/.venv/bin/activate
           bin/check-dependency-licenses --extra spatial
           bin/check-dependency-licenses --extra spatial --extra transcribe
+          bin/check-dependency-licenses --extra test
 
       # --captions URL needs the url-captions extra (yt-dlp). Install it
       # after the core check so the fast tests cover the real backend too.

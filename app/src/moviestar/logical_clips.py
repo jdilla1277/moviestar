@@ -152,6 +152,7 @@ def prepare_clips(spec,project,operation):
         raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')
     if (spec.get('motion') or {}).get('scenes'):
         raise SpecValidationError('This clip operation cannot revise authored motion yet; keep the current edit or use scenes commands')
+    if 'dialogue' in operation and operation['dialogue'] is None:raise SpecValidationError('dialogue must be an explicit decision object, not null')
     groups=_groups(spec);candidate=copy.deepcopy(spec)
     if operation['type']=='adopt_clip_ids':
         if set(operation)!={'type'}:raise SpecValidationError('adopt_clip_ids accepts only type')
@@ -161,8 +162,8 @@ def prepare_clips(spec,project,operation):
             for r in group:r.update(clip_id=cid,source_edit_state_id=pin)
         # _groups contains references into candidate, not copies.
         return candidate
-    if set(operation)!={'type','clips'} or not isinstance(operation['clips'],list) or not operation['clips']:
-        raise SpecValidationError('join requires a nonempty clips array; dialogue decisions are not admitted in this slice')
+    if not {'type','clips'}<=set(operation)<= {'type','clips','dialogue'} or not isinstance(operation['clips'],list) or not operation['clips']:
+        raise SpecValidationError('join requires a nonempty clips array and optional explicit dialogue decision')
     if any(g[0].get('clip_id') is None for g in groups):
         raise SpecValidationError('Adopt legacy clip IDs first: moviestar concat --adopt-clip-ids (undoable)')
     by_id={g[0]['clip_id']:g for g in groups}
@@ -192,21 +193,29 @@ def prepare_clips(spec,project,operation):
         else:
             if cid in reserved and cid not in by_id:raise SpecValidationError('Do not reuse an earlier clip_id for new footage')
             keys={'source_id','time_space','from_ms','to_ms'}
-            if not isinstance(selection,dict) or set(selection)!=keys or selection['time_space']!='source_result':
+            if not isinstance(selection,dict) or not keys<=set(selection)<=keys|{'source_edit_state_id'} or selection['time_space']!='source_result':
                 raise SpecValidationError('selection requires source_id, time_space:source_result, from_ms and to_ms')
             start,end=selection['from_ms'],selection['to_ms'];sid=selection['source_id']
             if type(start) is not int or type(end) is not int or not 0<=start<end:
                 raise SpecValidationError('Selection bounds must be increasing nonnegative integer milliseconds')
             if not isinstance(sid,str) or sid not in durations:raise SpecValidationError('Unknown selection source_id')
             from moviestar.spec import resolve_source
-            if end>round(resolve_source(spec,sid,durations[sid]).effective_duration*1000):
+            from moviestar.continuous_dialogue import source_edit_catalog
+            source=next(s for s in spec['sources'] if s['id']==sid)
+            if 'source_edit_state_id' in selection:
+                pin=selection['source_edit_state_id']
+                source=source_edit_catalog(spec).get(pin) if isinstance(pin,str) else None
+                if source is None or source['id']!=sid:raise SpecValidationError('selection.source_edit_state_id: exact source edit snapshot unavailable')
+            selection_spec=copy.deepcopy(spec)
+            selection_spec['sources']=[copy.deepcopy(source) if s['id']==sid else s for s in selection_spec['sources']]
+            if end>round(resolve_source(selection_spec,sid,durations[sid]).effective_duration*1000):
                 raise SpecValidationError('Selection exceeds the source edited-result duration')
             if cid in by_id and any(_flat(r).get('framing')!=_flat(by_id[cid][0]).get('framing') for r in by_id[cid]):
                 raise SpecValidationError('Reselecting a clip with different per-span framing is not supported; keep its snapshot or use scene authoring')
             framing=_flat(by_id[cid][0]).get('framing') if cid in by_id else None
-            built=set_composition(spec,[(sid,start/1000,end/1000)],durations,canvas=spec.get('composition_canvas'),framings=[framing] if framing else None)
+            visual=copy.deepcopy(selection_spec);visual['composition_dialogue']=None;visual['composition_audio_from']=None
+            built=set_composition(visual,[(sid,start/1000,end/1000)],durations,canvas=spec.get('composition_canvas'),framings=[framing] if framing else None)
             members=built['composition']
-            source=next(s for s in spec['sources'] if s['id']==sid)
             pin=digest(source)
             for r in members:r.update(clip_id=cid,source_edit_state_id=pin)
             if cid in by_id and [dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in members]==[dict(_flat(r),source_edit_state_id=r.get('source_edit_state_id')) for r in by_id[cid]]:
@@ -230,10 +239,12 @@ def prepare_clips(spec,project,operation):
     for record in canonical:by_clip.setdefault(record['clip_id'],[]).append(record)
     for cid,previous in reselected.items():_carry_reselection_owners(previous,by_clip[cid])
     _assign_new_owners(candidate,spec)
-    if spec.get('composition_audio_from'):
+    from moviestar.continuous_dialogue import apply_dialogue
+    candidate=apply_dialogue(spec,candidate,project,operation.get('dialogue'))
+    if spec.get('composition_audio_from') and not spec.get('composition_dialogue') and operation.get('dialogue') is None:
         from moviestar.resolved import resolve_project, ResolvedProjectError
         if spec['composition_audio_from'] not in {_flat(r)['source'] for r in canonical}:
-            raise SpecValidationError('Removing this picture source requires an explicit continuous dialogue decision, available in a later slice. Keep the current route/order.')
+            raise SpecValidationError('Removing this picture source changes legacy continuous dialogue. Use reanchor with an exact retained source edit and candidate anchor, or per_clip; keep the current route/order to preserve legacy routing.')
         def audio(state):
             result=[]
             try:
@@ -247,7 +258,7 @@ def prepare_clips(spec,project,operation):
                     else:result.append((span.audio.source_id,a,b))
             return result
         if audio(spec)!=audio(candidate):
-            raise SpecValidationError('This edit would change continuous dialogue timing/coverage; explicit pinned-dialogue decisions are a later slice. Keep the current route/order.')
+            raise SpecValidationError('This edit would change legacy continuous dialogue timing/coverage. Use reanchor with an exact retained source edit and candidate anchor, or per_clip; keep the current route/order to preserve legacy routing.')
     # Journal replay validation happens after central append_revision/save_spec.
     from moviestar.spec import _validate_spec_state
     _validate_spec_state(candidate)
@@ -257,6 +268,7 @@ def prepare_clips(spec,project,operation):
 def clip_change_plan(spec,candidate):
     """Small shared local/Cloud inspection plan; creates no media or commands."""
     from moviestar.spec import REVISION_FIELDS
+    from moviestar.continuous_dialogue import dialogue_summary
     before=clip_summary(spec);after=clip_summary(candidate)
     previous={c['clip_id']:c for c in before}
     points=set();total=after[-1]['result_range_ms'][1] if after else 0
@@ -265,9 +277,22 @@ def clip_change_plan(spec,candidate):
         cursor=clip['result_range_ms'][0];points.add(cursor)
         for a,b in clip['source_spans_ms']:
             cursor+=b-a;points.add(cursor)
-    return dict(before=before,after=after,review_at_ms=sorted(at for at in points if 0<at<total),
+    old_dialogue=dialogue_summary(spec);new_dialogue=dialogue_summary(candidate)
+    dialogue_changed=old_dialogue!=new_dialogue
+    route=candidate.get('composition_dialogue')
+    if route and dialogue_changed:
+        from moviestar.spec import slice_audio_from_anchor
+        slices=slice_audio_from_anchor([(a/1000,b/1000) for a,b in route['retained_source_spans_ms']],route['anchor_ms']/1000,total/1000)
+        cursor=0
+        for a,b in slices:cursor+=round((b-a)*1000);points.add(cursor)
+    warnings=[]
+    if candidate.get('composition_audio_from') and spec.get('composition')!=candidate.get('composition'):warnings.append('Continuous dialogue starts at result zero; review picture/dialogue alignment in the exact output.')
+    if route and route.get('anchor_binding')=='source_snapshot' and dialogue_changed:warnings.append('Dialogue is detached from its picture anchor; its source remains an active media dependency.')
+    if dialogue_changed:warnings.append('Dialogue routing changed. Read back the exact route and listen to the exact output before claiming verification.')
+    return dict(before=before,after=after,warnings=warnings,review_at_ms=sorted(at for at in points if 0<at<total),dialogue_changed=dialogue_changed,
                 clock='composition_result',
                 preserved_fields=[key for key in REVISION_FIELDS if spec.get(key)==candidate.get(key)],
                 audio_routing=dict(mode='continuous' if candidate.get('composition_audio_from') else 'per_clip',
                                    source_id=candidate.get('composition_audio_from'),mix_controls_changed=spec.get('audio_mix')!=candidate.get('audio_mix')),
+                dialogue=dict(before=old_dialogue,after=new_dialogue),
                 media='not_checked',generated_identities='provisional_until_saved')

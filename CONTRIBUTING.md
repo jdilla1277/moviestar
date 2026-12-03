@@ -28,8 +28,11 @@ Create a development environment with:
 ```bash
 python3 -m venv app/.venv
 source app/.venv/bin/activate
-python -m pip install -e './app[transcribe]' pytest
+python -m pip install -e './app[transcribe,test]'
 ```
+
+The `test` extra includes JSON Schema validation for the portable edit spec. It
+is development-only; normal Moviestar installs do not include the validator.
 
 ### Conductor
 

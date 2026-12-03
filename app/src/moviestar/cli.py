@@ -9360,6 +9360,9 @@ def _scene_global_audio_route(
     per-scene audio_from: one continuous track anchored at the routed
     source's first slot appearance, linear at 1x in result time.
     """
+    from moviestar.continuous_dialogue import pinned_audio
+    pin=pinned_audio(project,spec)
+    if pin is not None:return pin
     audio_from = spec.get("composition_audio_from")
     if audio_from is None:
         return None
@@ -10086,6 +10089,14 @@ def _audio_from_range_envelope(
         - parse_timecode_string(seg["source_from"], "composition.source_from")
         for seg in composition
     )
+    route=spec.get('composition_dialogue')
+    if route is not None:
+        from moviestar.continuous_dialogue import pinned_audio
+        project={'sources':[{'id':sid,'path':next(s['path'] for s in spec['sources'] if s['id']==sid),'duration':{'seconds':duration}} for sid,duration in source_durations.items()]}
+        _sid,_path,anchor,segments=pinned_audio(project,spec)
+        slices=slice_audio_from_anchor(segments,anchor,composition_duration)
+        return {'from':format_timecode(anchor),'to':format_timecode(slices[-1][1])} if slices else None
+
     anchor = next(
         (
             parse_timecode_string(seg["source_from"], "composition.source_from")
@@ -25033,8 +25044,16 @@ def concat(
     Both modes support --dry-run and whole-command undo. Save responses
     independently reread spec.json; verification may pass, fail or remain
     pending separately from save success. No media is rendered by concat.
-    Authored layouts/motion and changes to continuous dialogue routing need
-    their existing/later editing surfaces; they are rejected here, not dropped.
+    Optional dialogue: {"decision":"reanchor","anchor_clip_id":"opening",
+    "source_edit_state_id":"EXACT_PIN_FROM_STATUS"} chooses a retained source
+    edit and starts its audio at result time zero. References/reorders preserve
+    that pin. Changing the anchor clip's start/source/edit needs an explicit
+    keep/reanchor/per_clip choice; removing it needs preserve/reanchor/per_clip.
+    preserve detaches the visual anchor and keeps its audio, even with no picture
+    from that source. Coverage may shorten/extend inside the saved surviving
+    spans; it never loops, pads or silently switches to the latest source edit.
+    Undo restores the entire route and pictures together. Authored layouts/motion
+    remain on their existing editing surfaces and are not dropped here.
 
     Each call REPLACES any existing composition. The prior composition
     is pushed onto an undo stack — `moviestar undo` (no --source)
@@ -26368,6 +26387,10 @@ def status() -> None:
                     )
                     if audio_from_range is not None:
                         result["audio_from_range"] = audio_from_range
+    from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
+    result['dialogue']=dialogue_summary(spec)
+    result['available_source_edit_states']=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(spec).items()]
+    if spec.get('composition_dialogue') is not None:result['audio_from_anchor']=format_timecode(spec['composition_dialogue']['anchor_ms']/1000)
     # M21 schema/resolver: audio intent is always present after migration.
     # Resolve it against the same finished-video duration status reports.
     audio_intent = spec["audio_mix"]
@@ -27319,14 +27342,20 @@ def _export_scene_layout_composition(
             base_result["audio_from"] = audio_from
             base_result["audio_from_source"] = "composition"
             flat_view = _segments_view(composition)
-            anchor_seg = next(
-                (seg for seg in flat_view if seg["source"] == audio_from),
-                None,
-            )
-            if anchor_seg is not None:
+            dialogue = spec.get("composition_dialogue")
+            if dialogue is not None:
                 base_result["audio_from_anchor"] = format_timecode(
-                    parse_timecode(anchor_seg["source_from"])
+                    dialogue["anchor_ms"] / 1000
                 )
+            else:
+                anchor_seg = next(
+                    (seg for seg in flat_view if seg["source"] == audio_from),
+                    None,
+                )
+                if anchor_seg is not None:
+                    base_result["audio_from_anchor"] = format_timecode(
+                        parse_timecode(anchor_seg["source_from"])
+                    )
             audio_from_range = _audio_from_range_envelope(
                 spec=spec,
                 composition=flat_view,
