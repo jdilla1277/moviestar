@@ -80,7 +80,9 @@ def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> 
     sources = _sources(copy.deepcopy(sources))
     spec = empty_spec([dict(id=s["id"], path=s["path"]) for s in sources])
     spec["composition_authored_as"]=None
+    from moviestar.continuous_dialogue import source_edit_catalog
     result = dict(origin="unsaved_baseline", spec=spec, resolved=_resolved(spec, sources))
+    result['resolved']['available_source_edit_states']=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(spec).items()]
     if operation is None:
         return result
     if isinstance(operation,dict) and operation.get('type')=='join':

@@ -748,7 +748,7 @@ def _resolve_scenes(project: dict, spec: dict) -> ResolvedProject:
     global_audio_from = spec.get("composition_audio_from")
     global_anchor: float | None = None
     global_segments: tuple[tuple[float, float], ...] | None = None
-    if global_audio_from is not None:
+    if global_audio_from is not None and spec.get("composition_dialogue") is None:
         global_anchor = composition_audio_anchor(
             composition, global_audio_from
         )
@@ -761,6 +761,10 @@ def _resolve_scenes(project: dict, spec: dict) -> ResolvedProject:
         global_segments = resolve_source(
             spec, global_audio_from, float(af_source["duration"]["seconds"])
         ).source_segments
+
+    from moviestar.continuous_dialogue import pinned_audio
+    pin=pinned_audio(project,spec)
+    if pin is not None:global_audio_from,_path,global_anchor,global_segments=pin
 
     spans: list[ResolvedSpan] = []
     index = 0

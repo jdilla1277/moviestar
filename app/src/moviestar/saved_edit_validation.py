@@ -111,7 +111,8 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             active_sources={slot.source_id for span in spans for slot in span.slots}
             active_sources.update(span.audio.source_id for span in spans if span.audio.source_id)
             clips=clip_summary(value) if value.get('composition_authored_as')=='concat' else []
-            return dict(audio_mix=mix, track_count=len(mix['tracks']),
+            from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
+            return dict(dialogue=dialogue_summary(value),available_source_edit_states=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(value).items()],audio_mix=mix, track_count=len(mix['tracks']),
                         composition=value.get('composition'),canvas=value.get('composition_canvas'),clips=clips,
                         active_source_ids=sorted(active_sources),
                         routing=[dict(scene_id=span.scene_id, result_range_ms=[round(span.start_s*1000),round(span.end_s*1000)],

@@ -929,6 +929,9 @@ def _validate_spec_state(spec: dict) -> None:
                 f"{audio_from!r}; available: {', '.join(sorted(seen_ids))}"
             )
 
+    from moviestar.continuous_dialogue import validate_dialogue
+    validate_dialogue(spec)
+
     # composition_authored_as: stage-3 normalization marker recording
     # the vocabulary the agent authored (presentation only).
     authored_as = spec.get("composition_authored_as")
@@ -2625,6 +2628,7 @@ def empty_spec(sources: list[dict]) -> dict:
         ],
         "composition": None,
         "composition_audio_from": None,
+        "composition_dialogue": None,
         "composition_canvas": None,
         "opening_transition": None,
         "closing_transition": None,
@@ -2788,6 +2792,7 @@ def pop_last_op(spec: dict, source_id: str) -> tuple[dict, dict]:
             f"No operations to undo for source {source_id!r}."
         )
     popped = ops.pop()
+    for field in popped.get('absent_fields',[]):new_spec.pop(field,None)
     validate_spec(new_spec)
     return new_spec, popped
 
@@ -3537,7 +3542,7 @@ REVISION_FIELDS = (
     "composition",
     "spatial",
     "composition_audio_from",
-    "composition_canvas",
+    "composition_dialogue",    "composition_canvas",
     "composition_authored_as",
     "opening_transition",
     "closing_transition",
@@ -3567,7 +3572,7 @@ def append_revision(before: dict, after: dict, command: str) -> dict:
     if changed:
         new_spec["revisions"] = [
             *new_spec["revisions"],
-            {"command": command, "changed": changed},
+            {"command": command, "changed": changed, **({"absent_fields":[f for f in changed if f not in before]} if any(f not in before for f in changed) else {})},
         ][-REVISION_LIMIT:]
     return new_spec
 
@@ -3585,6 +3590,7 @@ def pop_revision(spec: dict) -> tuple[dict, dict]:
     popped = new_spec["revisions"].pop()
     for field, prior in popped["changed"].items():
         new_spec[field] = copy.deepcopy(prior)
+    for field in popped.get('absent_fields',[]):new_spec.pop(field,None)
     validate_spec(new_spec)
     return new_spec, popped
 
@@ -3609,6 +3615,9 @@ def _validate_revisions(revisions, where: str) -> None:
             raise SpecValidationError(
                 f"{r_where}.changed: must be a non-empty object"
             )
+        absent=revision.get('absent_fields',[])
+        if not isinstance(absent,list) or any(not isinstance(f,str) or f not in changed or changed[f] is not None for f in absent) or len(set(absent))!=len(absent):
+            raise SpecValidationError(f'{r_where}.absent_fields: expected unique changed fields with absent prior values')
         unknown = sorted(set(changed) - set(REVISION_FIELDS))
         if unknown:
             raise SpecValidationError(
@@ -3627,6 +3636,7 @@ def _validate_revision_chain(spec: dict) -> None:
     for index in range(len(revisions) - 1, -1, -1):
         for field, prior in revisions[index]["changed"].items():
             candidate[field] = copy.deepcopy(prior)
+        for field in revisions[index].get('absent_fields',[]):candidate.pop(field,None)
         try:
             validate_spec(candidate)
         except SpecValidationError as exc:

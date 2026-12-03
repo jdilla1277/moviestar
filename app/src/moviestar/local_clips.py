@@ -35,11 +35,10 @@ def run(project,spec,operation,dry_run):
                 dry_run=dry_run,writes_spec=False,changed_fields=changed,
                 current_undo_remaining=len(spec.get('revisions',[])),
                 undo_remaining_if_committed=len(projected.get('revisions',[])),
-                clips=after,plan=dict(before=current,after=after),
+                clips=after,plan=shared_plan,
                 preserved_fields=[key for key in REVISION_FIELDS if key not in changed],
-                audio_routing=dict(mode='continuous' if spec.get('composition_audio_from') else 'per_clip',
-                                   source_id=spec.get('composition_audio_from'),mix_controls_changed=False),
-                warnings=['Clip order can change picture/dialogue alignment. Inspect joins in the exact exported output.'] if spec.get('composition_audio_from') else [])
+                audio_routing=shared_plan['audio_routing'],
+                warnings=['Picture changes may change picture/dialogue alignment. Review the exact output in playback.'] if candidate.get('composition_audio_from') else [])
     _attach_overlay_timeline_mutation(result,project=project,old_spec=spec,new_spec=candidate,
         code='concat_result_clock_changed_overlays_stale',change_label='concat')
     if not dry_run:
