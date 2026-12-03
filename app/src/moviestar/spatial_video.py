@@ -7,7 +7,6 @@ The final movie is staged until rendering, mixing, and mastering all succeed.
 from __future__ import annotations
 
 from contextlib import nullcontext
-from math import ceil, floor
 import os
 from pathlib import Path
 import tempfile
@@ -16,6 +15,7 @@ from time import monotonic
 import click
 
 from moviestar.resolved import ResolvedProjectError, resolve_project
+from moviestar.frame_grid import frame_ceiling, frame_floor
 from moviestar.spatial_layout import SpatialLayoutError, prepare_layout_frame
 from moviestar.spatial_model import compile_spatial_scene_frame, expand_spatial_scene
 from moviestar.spatial_render import _asset_path, render_spatial_frame, render_spatial_pixels
@@ -34,8 +34,8 @@ def _frame_window(plan):
     start = plan.get('result_start_s', plan['scene_window']['result_range']['from']['seconds']) - plan.get('transition_preroll', 0)
     end = (plan['result_end_s'] + plan.get('transition_postroll', 0) if 'result_end_s' in plan
            else start + plan.get('video_duration', plan['duration']))
-    first = ceil(round(start * plan['output_fps'], 9))
-    count = ceil(round(end * plan['output_fps'], 9)) - first
+    first = frame_ceiling(start, plan['output_fps'])
+    count = frame_ceiling(end, plan['output_fps']) - first
     if count <= 0:
         raise ValueError(f"{plan['scene_window']['scene']}: scene window has no frame on the output grid")
     return first, count
@@ -111,7 +111,7 @@ def _context_range(spec, timeline, start, end):
     changed = True
     while changed:
         previous = start, end
-        start = floor(round(start * timeline.output_fps, 9)) / timeline.output_fps
+        start = frame_floor(start, timeline.output_fps) / timeline.output_fps
         for left, right in windows:
             if start < right and end > left:
                 start, end = min(start, left), max(end, right)
@@ -134,9 +134,9 @@ def _finish_command(spec, timeline, source, output, *, render_start, start, end,
     offset, duration = round(start-render_start, 6), round(end-start, 6)
     # Select video on its global frame grid, separately from exact audio time.
     # Time-based trims can round up at recurring frame timestamps (e.g. 30 fps).
-    first = ceil(round(render_start * timeline.output_fps, 9))
-    begin = ceil(round(start * timeline.output_fps, 9)) - first
-    stop = ceil(round(end * timeline.output_fps, 9)) - first
+    first = frame_ceiling(render_start, timeline.output_fps)
+    begin = frame_ceiling(start, timeline.output_fps) - first
+    stop = frame_ceiling(end, timeline.output_fps) - first
     filters += [f'trim=start_frame={begin}:end_frame={stop}', 'setpts=PTS-STARTPTS']
     command = ['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-map', '0:v:0', '-vf', ','.join(filters)]
     if has_audio:

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
-from math import ceil, isfinite
+from math import isfinite
+from moviestar.frame_grid import frame_ceiling
+from moviestar.timecodes import TIMING_EPSILON_S
 from typing import TYPE_CHECKING
 
 from moviestar.json_identity import canonical_json
@@ -653,7 +655,7 @@ def spatial_frame_sample_time(timeline: ResolvedProject, result_time_s: float) -
     if timeline.shape != "scenes":
         _fail("spatial frame", "requires a scene composition timeline")
     if result_time_s == timeline.duration_s:
-        frame_count = ceil(round(timeline.duration_s * timeline.output_fps, 9))
+        frame_count = frame_ceiling(timeline.duration_s, timeline.output_fps)
         return max(0, frame_count - 1) / timeline.output_fps
     return result_time_s
 
@@ -712,6 +714,11 @@ def _compile_scene_frame(spec, timeline, span, lookup_time, result_time_s, sourc
                          *, transition_handles=False):
     scene_duration = round(span.scene_end_s - span.scene_start_s, 12)
     local = lookup_time - span.scene_start_s
+    if abs(local) <= TIMING_EPSILON_S:
+        # A global frame sample and its serialized owning scene can differ by
+        # picoseconds. Do not turn the first source frame into a negative-time
+        # transition handle or hide content at the scene's exact beginning.
+        lookup_time, local = span.scene_start_s, 0.0
     scene_time = round(max(0, min(scene_duration, local)), 12)
     from moviestar.spec import parse_timecode_string
 

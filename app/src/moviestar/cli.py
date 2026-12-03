@@ -6544,7 +6544,8 @@ def _render_scene_video_artifacts(
         first, last = artifacts['render_plans'][0], artifacts['render_plans'][-1]
         start = first.get('result_start_s', first['scene_window']['result_range']['from']['seconds'])
         end = last.get('result_end_s', last['scene_window']['result_range']['to']['seconds'])
-        expected_duration = (math.ceil(round(end * fps, 9)) - math.ceil(round(start * fps, 9))) / fps
+        from moviestar.frame_grid import frame_ceiling
+        expected_duration = (frame_ceiling(end, fps) - frame_ceiling(start, fps)) / fps
     _assert_rendered_video_duration(abs_output, expected_duration, 'scene composition')
     return ffmpeg_cmd
 

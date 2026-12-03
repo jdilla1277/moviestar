@@ -1,5 +1,5 @@
 """Native frame admission and non-mutating scene-authoring advice."""
-from math import floor
+from math import ceil, floor
 
 from moviestar.timecodes import format_timecode
 
@@ -7,6 +7,19 @@ from moviestar.timecodes import format_timecode
 def is_frame_aligned(seconds: float, fps: float) -> bool:
     # This is the existing native admission tolerance, in frames, not seconds.
     return abs(seconds * fps - round(seconds * fps)) <= 1e-6
+
+
+def frame_ceiling(seconds: float, fps: float) -> int:
+    """Address an output sample with the same roundoff rule as admission.
+
+    This only selects a discrete output-frame index. Authored clocks remain
+    unchanged, and genuinely off-grid boundaries retain ceiling semantics.
+    """
+    return round(seconds * fps) if is_frame_aligned(seconds, fps) else ceil(seconds * fps)
+
+
+def frame_floor(seconds: float, fps: float) -> int:
+    return round(seconds * fps) if is_frame_aligned(seconds, fps) else floor(seconds * fps)
 
 
 def scene_boundary_warnings(timeline) -> list[dict]:
@@ -17,7 +30,7 @@ def scene_boundary_warnings(timeline) -> list[dict]:
             continue
         # Rounding a short first scene to zero would suggest an empty scene.
         frame = max(round(span.end_s * timeline.output_fps),
-                    floor(span.scene_start_s * timeline.output_fps) + 1)
+                    frame_floor(span.scene_start_s, timeline.output_fps) + 1)
         warnings.append({
             'code': 'native_scene_boundary_off_grid', 'severity': 'warning',
             'scene_id': span.scene_id, 'scene': span.scene_name,

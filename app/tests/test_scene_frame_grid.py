@@ -100,14 +100,35 @@ def test_thousand_adjacent_frame_cuts_do_not_accumulate_native_rejection(cut_pro
     for source in project['sources']:
         source['fps'] = fps
     updated = set_scene_composition(spec, scenes=[{
-        'name': f'frame_{i}', 'layout': 'single', 'audio_from': 'camera',
+        'id': f'frame_{i}', 'name': f'frame_{i}', 'layout': 'single', 'audio_from': 'camera',
         'slots': [('main', 'camera', 0, 1 / fps, None)],
     } for i in range(1000)], source_durations={'camera': 8, 'other': 8},
         canvas=spec['composition_canvas'])
+    updated['spatial']['scenes'] = {
+        f'frame_{i}': {'layout': {'children': [{
+            'id': 'video', 'type': 'video', 'content': {'asset_id': 'camera',
+                'source': {'start': 0, 'end': 1 / fps}}, 'layout': {}}]}}
+        for i in range(1000)}
     save_spec(updated, cwd=root)
     timeline = resolve_project(project, load_spec(root))
     assert [s.end_s * fps for s in timeline.spans] == pytest.approx(list(range(1, 1001)), abs=1e-6, rel=0)
     assert scene_boundary_warnings(timeline) == []
+    from moviestar.spatial_video import _frame_window
+    windows = [_frame_window({
+        'result_start_s': span.start_s, 'result_end_s': span.end_s,
+        'duration': span.duration_s, 'output_fps': fps,
+        'scene_window': {'scene': span.scene_name, 'result_range': {
+            'from': {'seconds': span.start_s}, 'to': {'seconds': span.end_s}}},
+    }) for span in timeline.spans]
+    assert windows == [(i, 1) for i in range(1000)]
+    from moviestar.spatial_model import compile_spatial_scene_frame
+    for i in [0, 24, 50, 62, 999]:
+        frame = compile_spatial_scene_frame(updated, timeline, i,
+            i / fps - timeline.spans[i].scene_start_s, source_durations={'camera': 8})
+        media = frame['children'][0]['media']
+        assert not frame['diagnostics']
+        assert media['visible']
+        assert media['source_time_s'] == pytest.approx(0, abs=1e-11, rel=0)
 
 
 @pytest.mark.parametrize('seconds', [1 / 30, 1001 / 30000, 59.999999999999, 3599.999999999999])
@@ -116,6 +137,16 @@ def test_precise_timecodes_carry_and_reparse_without_changing_display_default(se
     assert parse_timecode_string(precise['text'], 'precise') == pytest.approx(seconds, abs=1e-11, rel=0)
     assert precise['seconds'] == pytest.approx(seconds, abs=1e-11, rel=0)
     assert format_timecode(seconds)['seconds'] == round(seconds, 3)
+
+
+def test_output_frame_addressing_keeps_real_off_grid_boundaries_off_grid():
+    from moviestar.frame_grid import frame_ceiling, frame_floor, is_frame_aligned
+    # Ten times the existing admission tolerance must not be rounded to a frame.
+    for frame in [0, 1, 1000]:
+        at = (frame + 1e-5) / 30
+        assert not is_frame_aligned(at, 30)
+        assert frame_floor(at, 30) == frame
+        assert frame_ceiling(at, 30) == frame + 1
 
 
 def test_repeated_flags_preserve_an_ordinary_frame_boundary(cut_project, monkeypatch):
