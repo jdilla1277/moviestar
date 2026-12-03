@@ -403,6 +403,18 @@ def _validate_transition(
         )
 
 
+def _validate_scene_duration(value, where: str) -> float:
+    """Explicit scene seconds at the existing scene-authoring resolution."""
+    try:
+        seconds = float(value) if not isinstance(value, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        seconds = 0
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(seconds) or seconds < .001):
+        raise SpecValidationError(f"{where}: must be finite positive seconds (at least 0.001)")
+    return round(seconds, 6)
+
+
 def _validate_layout_composition(
     scenes: list,
     valid_source_ids: set[str],
@@ -477,8 +489,19 @@ def _validate_layout_composition(
             )
 
         slots = scene["slots"]
-        if not isinstance(slots, list) or not slots:
+        if not isinstance(slots, list):
             raise SpecValidationError(f"{loc}.slots: must be a non-empty array")
+        if not slots:
+            _validate_scene_duration(scene.get('duration'), f'{loc}.duration')
+            if not scene.get('id') or not scene.get('name'):
+                raise SpecValidationError(f'{loc}: a slot-free spatial scene requires id and name')
+            if preset != 'single':
+                raise SpecValidationError(f'{loc}.layout.preset: a slot-free spatial scene uses single')
+            if scene.get('audio_from') is not None:
+                raise SpecValidationError(f'{loc}.audio_from: a slot-free scene has no source-audio slot')
+            continue
+        if 'duration' in scene:
+            raise SpecValidationError(f'{loc}.duration: explicit duration requires empty slots; slot timing remains authoritative')
         expected_slots = set(layout_slots(preset, canvas))
         seen_slots: set[str] = set()
         slot_sources: set[str] = set()
@@ -644,6 +667,8 @@ def _validate_audio_mix(audio_mix, where: str = "audio_mix") -> None:
         track_where = f"{where}.tracks[{index}]"
         if not isinstance(track, dict):
             raise SpecValidationError(f"{track_where}: must be an object")
+        if "scene" in track and (not isinstance(track["scene"], str) or not track["scene"]):
+            raise SpecValidationError(f"{track_where}.scene: must be a stable scene ID")
         for field in (
             "id",
             "kind",
@@ -867,6 +892,16 @@ def _validate_spec_state(spec: dict) -> None:
         _validate_composition(composition, seen_ids, canvas=canvas)
         from moviestar.logical_clips import validate_clip_groups
         validate_clip_groups(composition)
+
+    from moviestar.spatial_model import SpatialModelError, validate_spatial_model
+    try:
+        validate_spatial_model(spec)
+    except SpatialModelError as exc:
+        raise SpecValidationError(str(exc)) from exc
+    for index, scene in enumerate(composition or []):
+        if 'slots' in scene and not scene['slots']:
+            if scene.get('id') not in (spec.get('spatial') or {}).get('scenes', {}):
+                raise SpecValidationError(f'composition[{index}]: slot-free scene requires a spatial scene layout')
 
     for field in ("opening_transition", "closing_transition"):
         transition = spec.get(field)
@@ -1166,6 +1201,9 @@ def _validate_overlay(
             raise SpecValidationError(
                 f"{where}.{field}: must be a non-empty string"
             )
+    if "scene" in overlay:
+        if overlay.get("kind") != "caption" or not isinstance(overlay["scene"], str) or not overlay["scene"]:
+            raise SpecValidationError(f"{where}.scene: only captions may attach to a stable scene ID")
     if overlay["kind"] not in OVERLAY_KINDS:
         raise SpecValidationError(
             f"{where}.kind: must be one of {', '.join(sorted(OVERLAY_KINDS))}"
@@ -3052,7 +3090,9 @@ def set_scene_composition(
     """Set one or more layout scenes as the composition.
 
     Each input scene is a dict with ``name``, ``layout``, ``slots`` and
-    optional ``audio_from``. Slot ranges are result-time per source and
+    optional ``audio_from``. An empty slot list with numeric ``duration``
+    creates an explicitly timed spatial scene and a blank visual tree.
+    Slot ranges are result-time per source and
     are snapshotted to source-time, matching ``concat`` and global-layout
     semantics.
     """
@@ -3181,10 +3221,25 @@ def set_scene_composition(
 
         slots = scene_def.get("slots", [])
         expected_slots = set(layout_slots(layout, canvas))
+        explicit_duration = scene_def.get('duration')
+        if not slots and 'duration' in scene_def:
+            try:
+                duration = _validate_scene_duration(explicit_duration, f'{scene_path}.duration')
+            except SpecValidationError as exc:
+                raise SceneValidationError(f'{scene_path}.duration', str(exc).partition(': ')[2]) from exc
+            if layout != 'single':
+                raise SceneValidationError(f'{scene_path}.layout', 'a slot-free spatial scene uses single')
+            if scene_def.get('audio_from') is not None:
+                raise SceneValidationError(f'{scene_path}.audio_from', 'a slot-free scene has no source-audio slot')
+            resolved_scenes.append({'name': name, 'layout': {'preset': layout},
+                                    'slots': [], 'duration': duration})
+            continue
         if not slots:
             raise SceneValidationError(
-                f"{scene_path}.slots", "at least one slot is required"
+                f"{scene_path}.slots", "at least one slot or an explicit duration is required"
             )
+        if 'duration' in scene_def:
+            raise SceneValidationError(f'{scene_path}.duration', 'explicit duration requires empty slots')
         seen_slots = {
             slot_name for slot_name, _sid, _from, _to, _framing in slots
         }
@@ -3323,7 +3378,7 @@ def set_scene_composition(
         scene.get("id")
         or any(slot.get("id") for slot in scene.get("slots", []))
         for scene in old_scenes
-    ) or any(scene_def.get("id") for scene_def in scenes)
+    ) or any(scene_def.get("id") or 'duration' in scene_def for scene_def in scenes)
     if identity_active:
         used = {
             value
@@ -3334,6 +3389,8 @@ def set_scene_composition(
             ]
             if isinstance(value, str) and value
         }
+        used.update(scene_def['id'] for scene_def in scenes if scene_def.get('id'))
+        used.update(value for scene_def in scenes for value in scene_def.get('slot_ids', {}).values() if value)
         counters = {"scene": 0, "slot": 0}
 
         def next_identity(kind: str) -> str:
@@ -3395,7 +3452,25 @@ def set_scene_composition(
     new_spec["composition_audio_from"] = None
     new_spec["composition_canvas"] = canvas
     new_spec["composition_authored_as"] = None
-    _validate_spec_state(new_spec)
+    spatial = new_spec.get("spatial")
+    if isinstance(spatial, dict) and isinstance(spatial.get("scenes"), dict):
+        retained_ids = {scene["id"] for scene in resolved_scenes if scene.get("id")}
+        spatial["scenes"] = {
+            scene_id: tree for scene_id, tree in spatial["scenes"].items()
+            if scene_id in retained_ids
+        }
+    for scene in resolved_scenes:
+        if not scene['slots']:
+            if new_spec.get('spatial') is None:
+                new_spec['spatial'] = {}
+            spatial = new_spec['spatial']
+            spatial.setdefault('scenes', {}).setdefault(
+                scene['id'], {'layout': {'background_color': '#000000', 'children': []}})
+    # Validate the proposed edit together with its undo boundary. Replaying
+    # the old journal directly against a new canvas can combine a prior
+    # composition's orientation with the wrong format. save_spec records the
+    # actual command once; this prospective journal is validation-only.
+    validate_spec(append_revision(spec, new_spec, 'scenes set'))
     return new_spec
 
 
@@ -3460,6 +3535,7 @@ def remove_caption_recipe(spec: dict, track: str) -> dict:
 REVISION_FIELDS = (
     "sources",
     "composition",
+    "spatial",
     "composition_audio_from",
     "composition_canvas",
     "composition_authored_as",
@@ -3483,7 +3559,8 @@ def append_revision(before: dict, after: dict, command: str) -> dict:
         for field in REVISION_FIELDS
         if before.get(field) != after.get(field)
     }
-    new_spec = copy.deepcopy(after)
+    # The incoming journal is replaced below; do not clone it first.
+    new_spec = copy.deepcopy({key: value for key, value in after.items() if key != "revisions"})
     # The persisted journal belongs to the project being mutated, not to
     # an incoming replacement document (notably `spec --edit`).
     new_spec["revisions"] = copy.deepcopy(before.get("revisions", []))
@@ -3544,7 +3621,8 @@ def _validate_revision_chain(spec: dict) -> None:
     revisions = spec.get("revisions", [])
     if not revisions:
         return
-    candidate = copy.deepcopy(spec)
+    # Copy the current document, not the journal that is read separately.
+    candidate = copy.deepcopy({key: value for key, value in spec.items() if key != "revisions"})
     candidate["revisions"] = []
     for index in range(len(revisions) - 1, -1, -1):
         for field, prior in revisions[index]["changed"].items():

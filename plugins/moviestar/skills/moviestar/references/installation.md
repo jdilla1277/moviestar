@@ -15,6 +15,8 @@ Install the current Moviestar release from PyPI:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install moviestar
+# Add spatial rendering and local preview when the task needs them:
+python -m pip install 'moviestar[spatial]'
 # Add local speech recognition when the task needs it:
 python -m pip install 'moviestar[transcribe]'
 ```
@@ -27,6 +29,13 @@ The base installation can edit with supplied `--captions FILE.vtt` or
 including `retranscribe --range` and `models pull`; `diarize` includes it.
 Upgrading an existing environment keeps already installed transcription
 dependencies; a new environment needs the extra explicitly.
+
+Spatial rendering also requires Node.js 22+ and Chrome or chrome-headless-shell.
+The `spatial` extra installs PyAV/NumPy, not a speech model; extras can combine
+as `moviestar[spatial,transcribe]`. If an agent sandbox blocks Chrome startup or
+local preview server binding, request approval for the specific command or
+give the user the command to run in Terminal. Do not disable Chrome sandboxing
+as a workaround.
 
 Run `moviestar doctor` before local media work. Treat blocked features in its JSON
 response as setup failures to resolve or report before editing. Whisper models

@@ -98,6 +98,12 @@ not provide an exhaustive per-source search.
 - `moviestar audio dump` / `moviestar audio set` — round-trip the complete mix as editable JSON and validate it with `--dry-run` before rendering.
 - `watch` and `export` render the same resolved mix. `watch --from ... --to ... --loudness-report` measures every routed layer and the final mix over one result-time window. Non-default mixes use a final clipping-protection limiter, with optional loudness normalization applied after the complete mix.
 
+Per-layer loudness measurements process the target and its active ducking
+sidechains, including nested dependencies, without processing unrelated tracks.
+This changes report execution cost; rendered audio, report fields, and the final
+mix/normalization stages retain their existing behavior. Measurements run
+sequentially without a persistent audio cache or parallel encoder pool.
+
 **Output:**
 - `moviestar export --review` / `moviestar watch --from X --to Y --review` — create a 720p review rendition using intermediate encoder settings and final downscaling after authored composition/text. Add `--max-bytes N` for a measured file-size limit with bounded compression retries; require `size_budget.met: true` before sharing through that route. Read measured dimensions and settings in `render_profile`; [review-export details](../docs/review-exports.md).
 - `moviestar export --review-report` / `watch ... --review-report` — create a report tied to the exact artifact and project state. `review record --report FILE` records separate technical, source-alignment, visual, motion, and listening judgments; `review show --report FILE` reports coverage, stale evidence, and next steps. Caller-reported judgments never imply another dimension's approval; [review-evidence workflow](../docs/review-evidence.md).

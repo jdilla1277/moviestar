@@ -281,19 +281,29 @@ def _audio_volume_filter(
     layer_offset: float,
 ) -> str:
     """Build gain + edge fades against a layer's full result-time range."""
-    factors = [_audio_number(10 ** (float(gain_db) / 20.0))]
-    if fade_in > 0:
-        factors.append(
-            "min(1,max(0,(t+"
-            f"{_audio_number(layer_offset)})/{_audio_number(fade_in)}))"
-        )
-    if fade_out > 0:
-        factors.append(
-            "min(1,max(0,("
-            f"{_audio_number(layer_duration)}-(t+{_audio_number(layer_offset)}))"
-            f"/{_audio_number(fade_out)}))"
-        )
-    return f"volume='{'*'.join(factors)}':eval=frame"
+    gain = f"volume='{_audio_number(10 ** (float(gain_db) / 20.0))}':eval=frame"
+    if not fade_in and not fade_out:
+        return gain
+    # afade applies the linear curve per sample in C, without a per-sample
+    # expression interpreter across an hour-long export. Shift only the
+    # envelope clock so a bounded window keeps its full layer position.
+    parts = [gain]
+    if layer_offset:
+        parts.append(f"asetpts=PTS+{_audio_number(layer_offset)}/TB")
+    if fade_in:
+        parts.append(f"afade=t=in:st=0:d={_audio_number(fade_in)}:curve=tri")
+    if fade_out:
+        # Scene clipping (or tolerated timecode rounding) can leave a layer
+        # shorter than its authored fade. Preserve (duration - t) / fade_out:
+        # shorten afade's nonnegative range and scale its initial amplitude.
+        # Merely clamping st to zero would change the authored envelope.
+        if fade_out > layer_duration:
+            parts.append(f"volume='{_audio_number(layer_duration/fade_out)}':eval=frame")
+        fade_duration = min(fade_out, layer_duration)
+        parts.append(f"afade=t=out:st={_audio_number(layer_duration-fade_duration)}:d={_audio_number(fade_duration)}:curve=tri")
+    if layer_offset:
+        parts.append("asetpts=PTS-STARTPTS")
+    return ','.join(parts)
 
 
 def _build_mix_layer_graph(
@@ -303,6 +313,7 @@ def _build_mix_layer_graph(
     source_audio_available: bool,
     window_start: float = 0.0,
     window_duration: float | None = None,
+    bounded_inputs: bool = False,
 ) -> dict:
     """Build the shared per-layer half of the audio mix filtergraph.
 
@@ -338,6 +349,7 @@ def _build_mix_layer_graph(
 
     window_end = window_start + window_duration
     track_inputs: list[str] = []
+    track_windows: list[dict] = []
     filter_parts: list[str] = []
     raw_labels: dict[str, str] = {}
     active_tracks: dict[str, dict] = {}
@@ -349,6 +361,12 @@ def _build_mix_layer_graph(
         f"channel_layouts={AUDIO_MIX_CHANNEL_LAYOUT}"
     )
     normalize = f"aresample={AUDIO_MIX_SAMPLE_RATE},{sample_format}"
+    # sidechaincompress forwards input EOF even when its internal FIFO still
+    # holds samples. Shared/nested sidechains can therefore lose their tail
+    # when raw branches deliver differently sized frames. Align the raw layer
+    # blocks before any splits/ducking; p=0 preserves the exact final sample
+    # count instead of padding the authored window.
+    layer_blocks = "asetnsamples=n=1024:p=0"
     source = audio_mix.get("source_audio") or {}
     if source_audio_available and not source.get("muted", False):
         source_volume = _audio_volume_filter(
@@ -366,7 +384,7 @@ def _build_mix_layer_graph(
             f"[0:a]aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,"
             f"{sample_format},atrim=duration={_audio_number(window_duration)},"
             f"{source_volume},apad,"
-            f"atrim=duration={_audio_number(window_duration)}[layer_0_raw]"
+            f"atrim=duration={_audio_number(window_duration)},{layer_blocks}[layer_0_raw]"
         )
         raw_labels["source"] = "layer_0_raw"
         coverage["source"] = (window_start, window_end)
@@ -407,9 +425,19 @@ def _build_mix_layer_graph(
         # adelay can emit leading silence before its input timestamps are
         # known. Restore a zero-based clock before atrim, or those frames
         # can be discarded and later external audio pulled to the opening.
+        if bounded_inputs:
+            if track.get('loop', False):
+                raise ValueError('bounded audio inputs do not support looping')
+            track_windows.append({'start': source_from + placed_offset, 'duration': overlap_duration})
+            # Input seeks already select this exact source interval. Keep the
+            # same layer offsets, placement and gain/fade expressions below.
+            chain = f"[{input_index}:a]{normalize}"
+            local_trim_start = 0.0
+        else:
+            local_trim_start = placed_offset
         chain += (
-            f",atrim=start={_audio_number(placed_offset)}:"
-            f"end={_audio_number(placed_offset + overlap_duration)},"
+            f",atrim=start={_audio_number(local_trim_start)}:"
+            f"end={_audio_number(local_trim_start + overlap_duration)},"
             "asetpts=PTS-STARTPTS,"
             + _audio_volume_filter(
                 gain_db=float(track.get("gain_db", 0.0)),
@@ -420,7 +448,7 @@ def _build_mix_layer_graph(
             )
             + f",adelay={local_delay_ms}:all=1,"
             f"aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,apad,"
-            f"atrim=duration={_audio_number(window_duration)}[{label}]"
+            f"atrim=duration={_audio_number(window_duration)},{layer_blocks}[{label}]"
         )
         filter_parts.append(chain)
         raw_labels[track["id"]] = label
@@ -509,6 +537,7 @@ def _build_mix_layer_graph(
 
     return {
         "track_inputs": track_inputs,
+        "track_windows": track_windows,
         "filter_parts": filter_parts,
         "layer_order": layer_order,
         "mix_labels": {
@@ -518,6 +547,51 @@ def _build_mix_layer_graph(
         "coverage": coverage,
         "window": (window_start, window_duration),
     }
+
+
+def _finish_mix_graph(graph: dict) -> tuple[list[str], str]:
+    """The canonical sum/limiter for export and bounded native audio."""
+    if not graph['mix_labels']:
+        return [f"anullsrc=r={AUDIO_MIX_SAMPLE_RATE}:cl=stereo,atrim=duration={_audio_number(graph['window'][1])}[amix_limited]"], 'amix_limited'
+    filter_parts = list(graph["filter_parts"])
+    mix_labels = [
+        graph["mix_labels"][layer_id] for layer_id in graph["layer_order"]
+    ]
+    if len(mix_labels) == 1:
+        mixed_label = mix_labels[0]
+    else:
+        mixed_label = "amix_out"
+        filter_parts.append(
+            f"{''.join(f'[{label}]' for label in mix_labels)}"
+            f"amix=inputs={len(mix_labels)}:duration=longest:normalize=0"
+            f"[{mixed_label}]"
+        )
+    limited_label = "amix_limited"
+    filter_parts.append(
+        f"[{mixed_label}]alimiter="
+        f"limit={_audio_number(AUDIO_MIX_LIMITER_LIMIT)}:"
+        f"attack={_audio_number(AUDIO_MIX_LIMITER_ATTACK_MS)}:"
+        f"release={_audio_number(AUDIO_MIX_LIMITER_RELEASE_MS)}:"
+        f"level=false:latency=true[{limited_label}]"
+    )
+    return filter_parts, limited_label
+
+
+def build_mix_audio_window_command(
+    source_audio_path: str, output_path: str, audio_mix: dict, result_duration: float,
+    *, source_audio_available: bool, window_start: float, window_duration: float,
+) -> list[str]:
+    """Lossless bounded audio only, using export's placement, gain and limiter."""
+    graph = _build_mix_layer_graph(audio_mix, result_duration,
+        source_audio_available=source_audio_available, window_start=window_start,
+        window_duration=window_duration, bounded_inputs=True)
+    cmd = ['ffmpeg', '-y', '-v', 'error', '-nostdin', '-filter_complex_threads', '1', '-i', source_audio_path]
+    for path, window in zip(graph['track_inputs'], graph['track_windows']):
+        cmd += ['-ss', _audio_number(window['start']), '-t', _audio_number(window['duration']), '-i', path]
+    parts, label = _finish_mix_graph(graph)
+    return cmd + ['-filter_complex', ';'.join(parts), '-map', f'[{label}]', '-vn',
+        '-c:a', 'pcm_f32le', '-ar', str(AUDIO_MIX_SAMPLE_RATE), '-ac', '2',
+        '-t', _audio_number(window_duration), '-map_metadata', '-1', output_path]
 
 
 def build_mix_audio_command(
@@ -559,27 +633,7 @@ def build_mix_audio_command(
             output_path,
         ]
 
-    filter_parts = list(graph["filter_parts"])
-    mix_labels = [
-        graph["mix_labels"][layer_id] for layer_id in graph["layer_order"]
-    ]
-    if len(mix_labels) == 1:
-        mixed_label = mix_labels[0]
-    else:
-        mixed_label = "amix_out"
-        filter_parts.append(
-            f"{''.join(f'[{label}]' for label in mix_labels)}"
-            f"amix=inputs={len(mix_labels)}:duration=longest:normalize=0"
-            f"[{mixed_label}]"
-        )
-    limited_label = "amix_limited"
-    filter_parts.append(
-        f"[{mixed_label}]alimiter="
-        f"limit={_audio_number(AUDIO_MIX_LIMITER_LIMIT)}:"
-        f"attack={_audio_number(AUDIO_MIX_LIMITER_ATTACK_MS)}:"
-        f"release={_audio_number(AUDIO_MIX_LIMITER_RELEASE_MS)}:"
-        f"level=false:latency=true[{limited_label}]"
-    )
+    filter_parts, limited_label = _finish_mix_graph(graph)
     cmd += [
         "-filter_complex", ";".join(filter_parts),
         "-map", "0:v:0",
@@ -641,16 +695,17 @@ def build_layer_loudness_probe_command(
     target_lufs: float = -14.0,
     true_peak: float = -1.5,
     lra: float = 11.0,
+    prune_unrelated: bool = True,
 ) -> list[str]:
     """Measure one routed layer of the resolved mix with loudnorm.
 
     Shares :func:`_build_mix_layer_graph` with the render post-pass, so the
     measured signal is exactly what :func:`build_mix_audio_command` sums —
     gain, fades, looping, placement, and signal-driven ducking applied; the
-    final sum and limiter are not. Layers other than the target drain into
-    ``anullsink`` so the graph stays identical (ducking sidechains keep
-    compressing against the real upstream signal) while only the target
-    reaches the loudnorm measurement.
+    final sum and limiter are not. Only the target and its active transitive
+    ducking dependencies are processed. Retained sidechains consume their unused
+    mix outputs at zero weight through one measurement sink. ``prune_unrelated=False`` retains the full
+    reference graph for parity/performance diagnostics.
     """
     graph = _build_mix_layer_graph(
         audio_mix,
@@ -670,13 +725,46 @@ def build_layer_loudness_probe_command(
             )
         raise ValueError(f"loudness probe: unknown audio layer '{layer_id}'")
 
+    if prune_unrelated:
+        # Validate the complete graph above before pruning: malformed unrelated
+        # routing must not become silently acceptable to a measurement caller.
+        active = set(graph['mix_labels'])
+        tracks = {track['id']: track for track in audio_mix.get('tracks', [])}
+        needed = {layer_id}
+        pending = [layer_id]
+        while pending:
+            current = pending.pop()
+            for sidechain in (tracks.get(current, {}).get('ducking') or {}).get('under', []):
+                if sidechain in active and sidechain not in needed:
+                    needed.add(sidechain)
+                    pending.append(sidechain)
+        if needed != active:
+            graph = _build_mix_layer_graph(
+                {**audio_mix, 'tracks': [track for track in audio_mix.get('tracks', [])
+                                       if track['id'] in needed]},
+                result_duration,
+                source_audio_available=source_audio_available and 'source' in needed,
+                window_start=window_start,
+                window_duration=window_duration,
+            )
+
     filter_parts = list(graph["filter_parts"])
-    for other_id in graph["layer_order"]:
-        if other_id != layer_id:
-            filter_parts.append(f"[{graph['mix_labels'][other_id]}]anullsink")
+    signal = graph['mix_labels'][layer_id]
+    others = [graph['mix_labels'][other] for other in graph['layer_order'] if other != layer_id]
+    if others:
+        # Multiple independent anullsink consumers can pull a shared sidechain
+        # to EOF ahead of the measured branch on FFmpeg 8. Keep a single sink,
+        # consuming unused mix outputs at zero weight on the target's clock.
+        labels = [signal, *others]
+        weights = ' '.join(['1', *('0' for _ in others)])
+        filter_parts.append(
+            ''.join(f'[{label}]' for label in labels)
+            + f"amix=inputs={len(labels)}:duration=first:normalize=0:weights='{weights}'[measured_layer]"
+        )
+        signal = 'measured_layer'
     tap_label = "loudness_tap"
     filter_parts.append(
-        f"[{graph['mix_labels'][layer_id]}]"
+        f"[{signal}]"
         f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
         f"print_format=json[{tap_label}]"
     )
@@ -2918,6 +3006,7 @@ def _layout_filter_parts(
     output_fps: float | None = None,
     frame_decode: bool = False,
     mask_start_index: int | None = None,
+    sample_offset: float | None = None,
 ) -> list[str]:
     canvas_width, canvas_height = canvas
     rate = f":r={output_fps}" if output_fps is not None else ""
@@ -2949,6 +3038,21 @@ def _layout_filter_parts(
                 # after the seek. Do not discard either with the 0.1s
                 # compositor window — rebase whichever frame arrives first.
                 timing = f"trim=start=0,setpts=(PTS-STARTPTS)/{speed}"
+            elif sample_offset is not None:
+                # A mixed composition supplies the phase of the first global
+                # output sample within this preset clip. Keep source PTS (and
+                # VFR gaps) relative to that exact origin before CFR sampling;
+                # rounding up selects the frame displayed at each sample.
+                origin = source_offset + sample_offset * speed
+                timing = (
+                    f"trim=start=0:end={source_duration},settb=1/1000000000,"
+                    # Bias by one source clock tick before retiming so rescaling
+                    # cannot put an aligned frame in the future at any speed.
+                    f"setpts=(PTS-{origin}/TB-1)/{speed},"
+                    f"fps={output_fps}:start_time=0:round=up,"
+                    f"tpad=stop_mode=clone:stop_duration={duration},"
+                    f"trim=end={duration}"
+                )
             elif output_fps is not None:
                 # VFR sources (screen recordings emit no frames while
                 # the screen is static) can start a slot mid-void or
@@ -2976,6 +3080,11 @@ def _layout_filter_parts(
                 )
         camera_crop = slot.get("camera_crop")
         camera_animation = slot.get("camera_animation")
+        if camera_animation is not None and sample_offset is not None:
+            camera_animation = {
+                **camera_animation,
+                "result_local_from": camera_animation["result_local_from"] + sample_offset,
+            }
         crop_filter = ""
         if camera_crop is not None:
             crop_filter = (
@@ -3086,7 +3195,7 @@ def _layout_filter_parts(
                     f"render_layout: unknown slot motion {motion.get('preset')!r}"
                 )
             offset = _format_filter_number(
-                float(motion.get("result_time_offset", 0.0))
+                float(motion.get("result_time_offset", 0.0)) + (sample_offset or 0.0)
             )
 
             def bounce_expression(axis: str) -> str:
@@ -3218,6 +3327,32 @@ def _ass_event_text(
     return "\\N".join(out_lines)
 
 
+def highlight_events(plan: dict) -> list[dict]:
+    """Canonical ASS event windows, including centisecond rounding and gaps.
+
+    Export and native caption painting consume the same events. Times remain
+    ASS timestamps so callers cannot accidentally use unquantized word times.
+    """
+    events = []
+    def emit(start, end, active):
+        if end - start <= 0.0005:
+            return
+        first, last = _ass_timestamp(start), _ass_timestamp(end)
+        if first == last:
+            last = _ass_timestamp(start + 0.01)
+        events.append({'from': first, 'to': last, 'word_index': active})
+    cursor = plan['enable_from']
+    for token in sorted(plan['highlight']['tokens'], key=lambda t: t['from_local']):
+        token_from = max(token['from_local'], cursor)
+        if token_from > cursor:
+            emit(cursor, token_from, None)
+        emit(token_from, token['to_local'], token['word_index'])
+        cursor = max(cursor, token['to_local'])
+    if cursor < plan['enable_to']:
+        emit(cursor, plan['enable_to'], None)
+    return events
+
+
 def build_highlight_ass(
     overlay_plans: list[dict], canvas: tuple[int, int]
 ) -> str:
@@ -3275,33 +3410,12 @@ def build_highlight_ass(
             f"{{\\an{alignment}\\pos({round(ax, 2)},{round(ay, 2)})\\q2}}"
         )
 
-        def emit(start: float, end: float, active: int | None) -> None:
-            if end - start <= 0.0005:
-                return
-            start_ts = _ass_timestamp(start)
-            end_ts = _ass_timestamp(end)
-            if end_ts == start_ts:
-                # Sub-centisecond events (static single-frame windows)
-                # would round to zero length and never render; one
-                # centisecond keeps them visible at t=0.
-                end_ts = _ass_timestamp(start + 0.01)
-            text = _ass_event_text(plan, active, base_color, highlight_color)
+        for event in highlight_events(plan):
+            text = _ass_event_text(plan, event['word_index'], base_color, highlight_color)
             events.append(
-                f"Dialogue: {layer},{start_ts},"
-                f"{end_ts},{style_name},,0,0,0,,{prefix}{text}"
+                f"Dialogue: {layer},{event['from']},"
+                f"{event['to']},{style_name},,0,0,0,,{prefix}{text}"
             )
-
-        cursor = plan["enable_from"]
-        for token in sorted(
-            highlight["tokens"], key=lambda t: t["from_local"]
-        ):
-            token_from = max(token["from_local"], cursor)
-            if token_from > cursor:
-                emit(cursor, token_from, None)
-            emit(token_from, token["to_local"], token["word_index"])
-            cursor = max(cursor, token["to_local"])
-        if cursor < plan["enable_to"]:
-            emit(cursor, plan["enable_to"], None)
 
     return "\n".join(
         [
@@ -3381,6 +3495,7 @@ def build_overlay_filter_parts(
     output_label: str,
     static: bool = False,
     highlight_ass: tuple[str, str] | None = None,
+    label_prefix: str = "",
 ) -> list[str]:
     """Filter parts that burn overlay plans onto a composed stream.
 
@@ -3427,7 +3542,7 @@ def build_overlay_filter_parts(
         steps.append({"plan": plan})
 
     for i, step in enumerate(steps):
-        out = output_label if i == len(steps) - 1 else f"txt{i}"
+        out = output_label if i == len(steps) - 1 else f"{label_prefix}txt{i}"
         if step.get("ass"):
             ass_path, fontsdir = highlight_ass
             parts.append(
@@ -3461,7 +3576,7 @@ def build_overlay_filter_parts(
                 f"rotate={radians}:ow=rotw({radians}):oh=roth({radians})"
                 f":c=none"
             )
-            lane_label = f"txtlane{i}"
+            lane_label = f"{label_prefix}txtlane{i}"
             parts.append(",".join(lane_chain) + f"[{lane_label}]")
             cx, cy = plan["lane_center"]
             overlay_opts = [
@@ -3519,6 +3634,7 @@ def _audio_from_filter_parts(
     start_index: int,
     audio_from_input: tuple[str, list[tuple[float, float]]] | None,
     audio_speed: float = 1.0,
+    audio_format: str | None = None,
 ) -> tuple[list[str], str | None]:
     if audio_from_input is None:
         return [], None
@@ -3543,7 +3659,8 @@ def _audio_from_filter_parts(
             retime = "," + ",".join(f"atempo={factor}" for factor in factors)
         parts.append(
             f"[{start_index + j}:a]aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,"
-            f"apad,atrim=start=0:end={duration},"
+            + (audio_format + "," if audio_format else "")
+            + f"apad,atrim=start=0:end={duration},"
             f"asetpts=PTS-STARTPTS{retime}[{label}]"
         )
         labels.append(f"[{label}]")
@@ -3565,31 +3682,57 @@ def build_render_layout_video_command(
     audio_speed: float = 1.0,
     output_fps: float | None = None,
     video_encoder: str = "x264",
+    frame_sequence: str | None = None,
+    sample_offset: float | None = None,
+    frame_stream: bool = False,
 ) -> list[str]:
-    """Render simultaneous layout slots composited onto one canvas."""
-    _validate_layout_slots(layout_slots, canvas, duration)
+    """Render simultaneous layout slots composited onto one canvas.
+
+    ``sample_offset`` phases preset samples within an authored window; callers
+    supply a duration of whole frames while audio keeps its authored slices.
+    """
+    if sample_offset is not None:
+        if (
+            output_fps is None or output_fps <= 0 or not math.isfinite(sample_offset)
+            or sample_offset < -1e-9 or sample_offset >= 1 / output_fps + 1e-9
+            or frame_sequence is not None or frame_stream
+        ):
+            raise ValueError("render_layout: invalid preset sample_offset or output_fps")
+    if frame_stream and frame_sequence is not None:
+        raise ValueError('render_layout: choose a frame stream or PNG sequence')
+    external_frames = frame_stream or frame_sequence is not None
+    if not external_frames:
+        _validate_layout_slots(layout_slots, canvas, duration)
     cmd: list[str] = [
         "ffmpeg", "-y", "-loglevel", "error",
         "-progress", "pipe:2", "-nostats",
     ]
-    _append_layout_video_inputs(cmd, layout_slots)
-    _append_audio_from_inputs(cmd, len(layout_slots), audio_from_input)
+    if frame_stream:
+        cmd += ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', f'{canvas[0]}x{canvas[1]}',
+                '-framerate', str(output_fps or 30), '-thread_queue_size', '1', '-i', 'pipe:0']
+    elif frame_sequence is None:
+        _append_layout_video_inputs(cmd, layout_slots)
+    else:
+        cmd += ['-framerate', str(output_fps or 30), '-start_number', '0', '-i', frame_sequence]
+    video_inputs = len(layout_slots) if not external_frames else 1
+    _append_audio_from_inputs(cmd, video_inputs, audio_from_input)
     audio_input_count = len(audio_from_input[1]) if audio_from_input else 0
-    _append_shape_mask_inputs(cmd, layout_slots, duration)
+    if not external_frames:
+        _append_shape_mask_inputs(cmd, layout_slots, duration)
 
     # Overlays burn in at canvas resolution, before any preview
     # downscale, so preview and full renders show identical text.
     composed_label = "vlaid" if overlay_plans else (
         "vraw" if preview else "outv"
     )
-    filter_parts = _layout_filter_parts(
-        layout_slots,
-        canvas,
-        duration,
-        output_label=composed_label,
-        output_fps=output_fps,
-        mask_start_index=len(layout_slots) + audio_input_count,
-    )
+    if not external_frames:
+        filter_parts = _layout_filter_parts(
+            layout_slots, canvas, duration, output_label=composed_label,
+            output_fps=output_fps, mask_start_index=video_inputs + audio_input_count,
+            **({'sample_offset': sample_offset} if sample_offset is not None else {}),
+        )
+    else:
+        filter_parts = [f'[0:v]trim=duration={duration},setpts=PTS-STARTPTS,setsar=1[{composed_label}]']
     if overlay_plans:
         filter_parts.extend(
             build_overlay_filter_parts(
@@ -3602,7 +3745,7 @@ def build_render_layout_video_command(
             )
         )
     audio_parts, audio_label = _audio_from_filter_parts(
-        start_index=len(layout_slots),
+        start_index=video_inputs,
         audio_from_input=audio_from_input,
         audio_speed=audio_speed,
     )
@@ -3616,6 +3759,9 @@ def build_render_layout_video_command(
     cmd += _h264_video_args(preview, video_encoder)
     if audio_label is not None:
         cmd += ["-c:a", "aac"]
+    # The video filter limits the finite PNG sequence independently. An
+    # output-level -t would also truncate an authored audio slice whenever
+    # its duration exceeds the quantized video frame count / output_fps.
     cmd.append(output_path)
     return cmd
 
@@ -3794,6 +3940,7 @@ def build_render_segments_command(
     video_transitions: list[dict] | None = None,
     video_encoder: str = "x264",
     review: bool = False,
+    video_sample_offsets: list[float] | None = None,
 ) -> list[str]:
     """Render multiple source-time ranges concatenated to one output.
 
@@ -3838,6 +3985,11 @@ def build_render_segments_command(
     audio is still trimmed to the original segment duration. Each transition
     names the incoming clip index, Moviestar transition type, and duration.
 
+    ``video_sample_offsets`` records how far each clip's first global output
+    sample lies after its authored video origin (including dissolve preroll).
+    Dip fades use this phase before timestamps are rebased for concatenation;
+    audio and the number/order of sampled frames remain unchanged.
+
     ``audio_from_input``: when set, replaces per-segment
     audio with a single audio track sourced from one named source. The
     tuple is ``(path, [(src_from, src_to), ...])`` — one or more
@@ -3879,6 +4031,15 @@ def build_render_segments_command(
             "render_segments: video_segment_durations and video_transitions "
             "must be supplied together"
         )
+    if video_sample_offsets is not None:
+        if video_transitions is None or len(video_sample_offsets) != len(segments):
+            raise ValueError(
+                "render_segments: video_sample_offsets requires video transitions "
+                "and one offset per segment"
+            )
+        if any(isinstance(offset, bool) or not isinstance(offset, (int, float))
+               or not math.isfinite(offset) or offset < 0 for offset in video_sample_offsets):
+            raise ValueError("render_segments: video_sample_offsets must be finite and non-negative")
     if video_segment_durations is not None:
         if len(video_segment_durations) != len(segments):
             raise ValueError(
@@ -4127,6 +4288,15 @@ def build_render_segments_command(
                 segment_framings[i],
             )
         incoming_transition = transitions_by_index.get(i)
+        outgoing_transition = transitions_by_index.get(i + 1)
+        # Clip PTS starts at zero, but its first global sample can be later
+        # than the authored origin. Expose that elapsed phase to both fades,
+        # then restore the sampled clip clock before concat/xfade.
+        dip_phase = (video_sample_offsets[i] if video_sample_offsets is not None
+                     and any(t and t['type'] in {'dip-black', 'dip-white'}
+                             for t in (incoming_transition, outgoing_transition)) else 0)
+        if dip_phase:
+            video_chain += f",setpts=PTS+{_audio_number(dip_phase)}/TB"
         if incoming_transition is not None and incoming_transition["type"] in {
             "dip-black", "dip-white"
         }:
@@ -4139,7 +4309,6 @@ def build_render_segments_command(
             video_chain += (
                 f",fade=t=in:st=0:d={_audio_number(half)}:color={color}"
             )
-        outgoing_transition = transitions_by_index.get(i + 1)
         if outgoing_transition is not None and outgoing_transition["type"] in {
             "dip-black", "dip-white"
         }:
@@ -4154,6 +4323,8 @@ def build_render_segments_command(
                 f",fade=t=out:st={_audio_number(fade_start)}:"
                 f"d={_audio_number(half)}:color={color}"
             )
+        if dip_phase:
+            video_chain += f",setpts=PTS-{_audio_number(dip_phase)}/TB"
         filter_parts.append(f"{video_chain}[v{i}]")
         # Per-segment audio only when there is no override.
         if audio_from_input is None and use_audio:
@@ -4196,7 +4367,10 @@ def build_render_segments_command(
     concat_outputs = (
         f"[{video_output_label}][outa]" if a_count else f"[{video_output_label}]"
     )
-    if output_fps is not None:
+    if output_fps is not None and video_sample_offsets is None:
+        # Preset clips own authored-time placement. Spatial clips already own
+        # exact global samples and fractional fade phase; their frame-sequence
+        # assembly below must not rebase those samples a second time.
         filter_parts.extend(_timed_video_assembly_parts(
             [end - start for _path, start, end in segments],
             transitions_by_index, video_output_label,
@@ -4231,8 +4405,14 @@ def build_render_segments_command(
             current_video_label = next_label
             authored_elapsed += segments[i][2] - segments[i][1]
         if current_video_label != video_output_label:
+            # A one-frame clip has no timestamp delta for concat to infer its
+            # duration. For sampled, transition-free video, preserve every
+            # frame in order instead of letting the final fps filter collapse
+            # equal boundary timestamps. Audio keeps its independent clock.
+            cadence = (f"setpts=N/({output_fps}*TB)"
+                       if not video_transitions and output_fps is not None else "null")
             filter_parts.append(
-                f"[{current_video_label}]null[{video_output_label}]"
+                f"[{current_video_label}]{cadence}[{video_output_label}]"
             )
         if a_count:
             filter_parts.append(
@@ -4397,6 +4577,7 @@ def render_segments(
     progress_cb=None,
     video_encoder: str = "x264",
     review: bool = False,
+    video_sample_offsets: list[float] | None = None,
 ) -> list[str]:
     """Render multiple source-time ranges concatenated to one output.
 
@@ -4449,6 +4630,7 @@ def render_segments(
         output_fps=output_fps,
         video_segment_durations=video_segment_durations,
         video_transitions=video_transitions,
+        video_sample_offsets=video_sample_offsets,
     )
 
     with _command_with_filter_script(cmd) as execution_command:
@@ -4532,9 +4714,12 @@ def render_layout_video(
     audio_speed: float = 1.0,
     output_fps: float | None = None,
     video_encoder: str = "x264",
+    frame_sequence: str | None = None,
+    sample_offset: float | None = None,
+    frame_source=None,
 ) -> list[str]:
     """Render simultaneous layout slots composited onto one MP4."""
-    for slot in layout_slots:
+    for slot in ([] if frame_sequence is not None or frame_source is not None else layout_slots):
         if not os.path.exists(slot["path"]):
             raise FileNotFoundError(f"File not found: {slot['path']}")
     if audio_from_input is not None:
@@ -4544,7 +4729,8 @@ def render_layout_video(
 
     check_ffmpeg_available()
     preflight_overlay_render_capabilities(overlay_plans)
-    preflight_shape_render_capabilities(layout_slots)
+    if frame_sequence is None and frame_source is None:
+        preflight_shape_render_capabilities(layout_slots)
     cmd = build_render_layout_video_command(
         layout_slots,
         output_path,
@@ -4557,9 +4743,17 @@ def render_layout_video(
         highlight_ass=highlight_ass,
         audio_speed=audio_speed,
         output_fps=output_fps,
+        **({'frame_sequence': frame_sequence} if frame_sequence is not None else {}),
+        **({'sample_offset': sample_offset} if sample_offset is not None else {}),
+        **({'frame_stream': True} if frame_source is not None else {}),
     )
     if progress_cb is None:
         progress_cb = lambda line: sys.stderr.write(line + "\n")
+
+    if frame_source is not None:
+        from moviestar.spatial_stream import encode_frames
+        encode_frames(cmd, frame_source, canvas, progress_cb=progress_cb)
+        return cmd
 
     with _command_with_filter_script(cmd) as execution_command:
         proc = subprocess.Popen(

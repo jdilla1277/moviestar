@@ -60,6 +60,71 @@ audio cannot be judged from still frames.
   `scenes motion` only after inspecting their nested help and the current scene
   IDs. Preview camera changes before applying them.
 
+## Build an editable custom scene
+
+- Discover `composition model layouts` (`single`, `two-up`, `pip`, `text-video`)
+  and read the typed inputs and component trees with `layouts show ID`.
+- Create the timeline scenes with `scenes set` first. Apply a starting point
+  using `composition model layouts apply ID --scene SCENE_ID --bindings FILE
+  --dry-run`, then save. This replaces the selected scene's visible design;
+  source slots, duration, and audio routing remain on the timeline.
+- Omit bindings to save a draft. The response's `input_targets` supplies actual
+  occurrence paths and input names for `model edit` / `input.bind`. Bind images
+  from `spatial.assets` and generated captions with an explicit track binding;
+  optional inputs start empty.
+- Use `model edit` to customize one occurrence or update the captured shared
+  definition. Component definitions remain project-owned across package updates.
+- Generate a canvas-bounded bounce or box-targeted camera zoom with
+  `composition model animate animation.json --dry-run`, then omit `--dry-run`
+  to save one undoable revision. Use `kind: "bounce"` or `"zoom"` and a stable
+  `target.occurrence_path`; see `docs/spatial-model.md` for the JSON fields.
+  These generate editable tracks for the current canvas, not responsive loops.
+  Bind a spatial caption element to an `overlays add` track for timed titles;
+  the element owns styling/placement, while the track owns text/timing.
+  Named spatial fonts use `fonts add`; missing named fonts fail explicitly.
+- Animate an element/component with `motion.KEY`, or its picture inside a fixed
+  frame with `media_motion.KEY`. Tracks contain `{at, value}` keys on the scene
+  clock; optional `easing` on the starting key controls its move to the next key:
+  `linear` (default), `ease-in`, `ease-out`, or `ease-in-out`. Edit the whole
+  track with `model edit`; preview at intermediate times before exporting.
+  `rotate` uses numeric clockwise degrees (0 → 720 makes two turns).
+  `rotate_origin_x` / `rotate_origin_y` use pixel/percentage tracks, defaulting
+  to 50% of the untransformed box (media content viewport for `media_motion`).
+  `scale_x` / `scale_y` independently stretch width/height, multiplying uniform
+  `scale` (each omitted axis is 1). Use positive finite factors; these transform
+  pixels without reflowing text or layout.
+  Rotation uses that pivot; all scale factors retain their top-left origin. Inspect reported
+  `quad` / `content_quad` / `camera_quad` alongside the axis-aligned bounds.
+- After changing scene length, explicitly fit animations with a model-edit
+  request `{"op":"scene.retime_motion","target":{"scene_id":"SCENE_ID"},
+  "from_duration_s":6,"expected_state_id":"COPY_CURRENT_MODEL_STATE_ID"}`.
+  The destination is the current scene-result duration. Inspect the dry-run's
+  per-track old/new times before saving; shared designs and other scenes remain
+  unchanged. Retain the state guard for safe retries, and use one undo to restore.
+- Inspect `model preview --at TIMECODE --out frame.png --layout-out layout.png`
+  and repeat with `--canvas 720x1280` when targeting portrait. Stills and export
+  use the same tree. Check text wrapping and clipping with actual content.
+- Applying over an existing spatial tree needs `--replace`. Review dry-run;
+  `--expected-state-id` rejects a stale plan and `undo` restores one application.
+  To save a custom arrangement, run `layouts save ID --scene SCENE_ID --dry-run`,
+  then save and inspect `layouts show saved:ID`. Review the open footage, image,
+  text, and caption inputs, including inherited content in nested components.
+  Only `--keep-text` retains text defaults; old media/ranges/caption tracks are
+  not content defaults. This keeps the source scene intact and records one undo
+  step. Apply a saved design with `layouts apply saved:ID --scene SCENE_ID
+  --bindings FILE --dry-run`, then save and inspect both rendered and labeled
+  views at a result time. Missing inputs remain drafts with placeholders; old
+  nested media is never fallback content. Apply returns `input_targets`; for a
+  saved design use `model edit` with `op: "scene.bind"`, `target.scene_id`,
+  `input`, and typed `value` to change an assignment after reload.
+- Each copied scene owns its arrangement and content contract while shared
+  components stay linked. Local and shared edits use the usual commands. To
+  update the catalog, customize a scene and `layouts save ID --scene SCENE_ID
+  --replace --dry-run` before saving. `layouts delete saved:ID --dry-run` reviews
+  catalog deletion; existing scenes stay intact. Both save and delete are
+  undoable. Stale linked designs report diagnostics and `can_apply: false`.
+  Check warnings about motion extending past the destination duration.
+
 ## Add captions or text
 
 - Use `captions generate` for transcript-derived captions and
