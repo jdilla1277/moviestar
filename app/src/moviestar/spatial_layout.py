@@ -134,8 +134,16 @@ def validate_spatial_design(spatial: dict) -> None:
             _css(rule.get('style', {}), _STYLE, f'{where}.style')
 
     def node(value, path):
+        instance = 'instance_id' in value
+        if instance and 'children' in value:
+            raise SpatialLayoutError(f'{path}.children: component instances use customizations; '
+                                     'put shared children in the component definition')
+        if not instance and 'customizations' in value:
+            raise SpatialLayoutError(f'{path}.customizations: only component instances support customizations')
         properties(value, path)
-        children(value.get('children', []), f'{path}.children')
+        if not instance:
+            children(value.get('children', []), f'{path}.children')
+            return
         for index, edit in enumerate(value.get('customizations', [])):
             where = f'{path}.customizations[{index}]'
             if edit['op'] == 'child_add':

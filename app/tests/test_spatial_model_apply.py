@@ -118,3 +118,27 @@ def test_apply_can_repair_a_previously_saved_bad_css_document(tmp_path, monkeypa
     saved = runner.invoke(cli, ['composition', 'model', 'apply', str(document)])
     assert saved.exit_code == 0, saved.output
     assert load_spec()['spatial'] == spec['spatial']
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+@pytest.mark.parametrize('kind', ['element_customizations', 'instance_children'])
+def test_apply_rejects_misplaced_node_fields_as_json(tmp_path, monkeypatch, dry_run, kind):
+    spec = _project(); save_spec(spec, cwd=tmp_path)
+    model = deepcopy(spec['spatial'])
+    if kind == 'element_customizations':
+        model['definitions']['pair']['children'][0]['customizations'] = [{}]
+        expected = 'spatial.definitions.pair.children[0].customizations'
+    else:
+        model['scenes']['scene_a']['layout']['children'][0]['children'] = ['draft']
+        expected = 'spatial.scenes.scene_a.layout.children[0].children'
+    document = tmp_path / 'misplaced.json'; document.write_text(json.dumps(model))
+    stored = tmp_path / 'moviestar/spec.json'; before = stored.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ['composition', 'model', 'apply', str(document),
+                                     *(['--dry-run'] if dry_run else [])])
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)
+    assert error['command'] == 'composition model apply'
+    assert expected in error['error']
+    assert stored.read_bytes() == before
+    assert not stored.with_suffix('.tmp').exists()
