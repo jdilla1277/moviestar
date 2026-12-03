@@ -1,4 +1,6 @@
 """Native frame admission and non-mutating scene-authoring advice."""
+from math import floor
+
 from moviestar.timecodes import format_timecode
 
 
@@ -13,7 +15,9 @@ def scene_boundary_warnings(timeline) -> list[dict]:
         # Pacing segments are not additional authored scene boundaries.
         if span.end_s != span.scene_end_s or is_frame_aligned(span.end_s, timeline.output_fps):
             continue
-        frame = round(span.end_s * timeline.output_fps)
+        # Rounding a short first scene to zero would suggest an empty scene.
+        frame = max(round(span.end_s * timeline.output_fps),
+                    floor(span.scene_start_s * timeline.output_fps) + 1)
         warnings.append({
             'code': 'native_scene_boundary_off_grid', 'severity': 'warning',
             'scene_id': span.scene_id, 'scene': span.scene_name,

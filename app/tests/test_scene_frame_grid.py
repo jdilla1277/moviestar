@@ -140,6 +140,15 @@ def test_packet_probe_keeps_stream_tick_precision(tmp_path, monkeypatch):
     assert probe_last_video_packet_timestamp(str(path), .1) == pytest.approx(2 / 30, abs=1e-12, rel=0)
 
 
+def test_short_scene_suggests_a_positive_frame_not_an_empty_scene(cut_project):
+    spec, project, _ = cut_project
+    spec['composition'][0]['slots'][0]['source_to'] = '0:00:01.010'
+    warning = scene_boundary_warnings(resolve_project(project, spec))[0]
+    assert warning['seconds'] == .01
+    assert warning['suggested']['frame'] == 1
+    assert warning['suggested']['seconds'] == pytest.approx(1 / 30, abs=1e-11, rel=0)
+
+
 @pytest.mark.parametrize('dry_run', [False, True])
 def test_off_grid_scene_warns_early_without_snapping(cut_project, monkeypatch, dry_run):
     spec, project, root = cut_project
