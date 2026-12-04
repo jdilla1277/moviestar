@@ -72,8 +72,13 @@ alignment even when rendered with word highlighting.
 Moviestar's native transcript JSON. It uses every supplied word, grouping up to
 eight words per cue, retaining each word's text/time and timing provenance.
 Source-clock seconds become scene-local seconds by subtracting the matching
-slot's source start. This requires exactly one matching normal-speed slot and
-no source trim/cut operations or scene/slot pacing; ambiguous/retimed mappings fail with diagnostics. Words
+slot's source start. This requires exactly one matching slot, no source trim/cut
+operations, and an identity source-to-scene mapping. The canonical pacing
+resolver reads saved `spec.motion.scenes` records, respecting scene/slot IDs
+and name fallbacks. Speed, duration or hold pacing that changes the mapping
+is rejected, including pacing inherited from another slot. Explicit identity
+pacing and pacing on other scenes remain usable. Ambiguous/retimed mappings
+fail with diagnostics; use explicit scene-clock JSON instead. Words
 before the scene start fail rather than disappearing. Use a fresh range-only
 transcript covering the chosen scene, or supply explicit scene-clock v1 JSON.
 Words past the scene end remain stored but the usual scene clipping applies;

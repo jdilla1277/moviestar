@@ -196,3 +196,87 @@ def test_native_transcript_text_mismatch_never_loses_words(caption_project):
                              'text': 'Hello there', 'words': [
                                  {'text': 'Hello', 'start': .1, 'end': .4}]},
                             scene='second', spec=spec)
+
+
+def _saved_scene_pacing(spec, project, mode, binding, peer=False):
+    """Use the real motion schema, including stable identity aliases."""
+    from copy import deepcopy
+    spec['overlays'] = []
+    scene = spec['composition'][1]
+    scene['slots'][0]['id'] = 'camera-main'
+    if peer:
+        scene['layout'] = {'preset': 'picture-in-picture'}
+        spec['sources'].append(dict(id='peer', path='/tmp/caption-peer.mp4', operations=[]))
+        project['sources'].append(dict(deepcopy(project['sources'][0]), id='peer'))
+        scene['slots'].append(dict(scene['slots'][0], id='peer-inset', slot='inset', source='peer'))
+    entry = {'id': 'retime', 'mode': mode}
+    if mode == 'hold':
+        entry.update(at='0:00:00.500', space='source-local', duration='0:00:00.500')
+    else:
+        entry['range'] = {'from': '0:00:00.000', 'to': '0:00:02.000', 'space': 'source-local'}
+        entry.update({'speed': .5} if mode == 'speed' else {'duration': '0:00:04.000'})
+    slot = {'slot': 'inset' if peer else 'main', 'pacing': [entry], 'camera': []}
+    motion_scene = {'scene': 'second', 'slots': [slot]}
+    if binding == 'stable_ids':
+        motion_scene.update(scene='old-scene-name', scene_id=scene['id'])
+        slot.update(slot='old-slot-name', slot_id='peer-inset' if peer else 'camera-main')
+    spec['motion'] = {'version': 1, 'scenes': [motion_scene]}
+
+
+@pytest.mark.parametrize('mode', ['speed', 'duration', 'hold'])
+@pytest.mark.parametrize('binding', ['names', 'stable_ids'])
+@pytest.mark.parametrize('peer', [False, True], ids=['source-paced', 'peer-paced'])
+def test_native_import_rejects_saved_scene_pacing_atomically(
+        caption_project, tmp_path, monkeypatch, mode, binding, peer):
+    from moviestar.motion import resolve_pacing
+    from moviestar.project import save_project
+    from moviestar.resolved import resolve_project, resolve_overlays
+    from moviestar.spec import save_spec, load_spec, validate_spec
+    from moviestar.timecodes import format_timecode
+    spec, project = caption_project
+    _saved_scene_pacing(spec, project, mode, binding, peer)
+    validate_spec(spec)
+    # Independent expected coordinates: half-speed doubles the clock;
+    # a preceding half-second hold shifts subsequent speech by half a second.
+    local_start, local_end = (1.5, 2.0) if mode == 'hold' else (2.0, 3.0)
+    timeline = resolve_pacing([spec['composition'][1]], spec['motion'])
+    assert timeline.source_time_at(local_start, 'main') == pytest.approx(1.0)
+    assert timeline.source_time_at(local_end, 'main') == pytest.approx(1.5)
+    native = {'source_id': 'camera', 'backend': 'faster-whisper', 'text': 'Hello',
+              'words': [{'text': 'Hello', 'start': 1.0, 'end': 1.5}]}
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'moviestar').mkdir()
+    save_project(project); save_spec(spec)
+    (tmp_path / 'native.json').write_text(json.dumps(native))
+    before = snapshot(tmp_path / 'moviestar')
+    for flags in [('--dry-run',), ()]:
+        result = invoke('captions', 'import', 'native.json', '--scene', 'second', *flags, ok=False)
+        assert 'identity' in result['error']
+        assert 'scene-clock JSON' in result['error']
+        assert snapshot(tmp_path / 'moviestar') == before
+    # Explicit scene-clock authoring is still supported on a paced scene.
+    authored = {'version': 1, 'clock': 'scene', 'timing_provenance': 'user-supplied',
+                'cues': [{'text': 'Hello', 'start': local_start, 'end': local_end,
+                          'words': [{'text': 'Hello', 'start': local_start, 'end': local_end}]}]}
+    (tmp_path / 'authored.json').write_text(json.dumps(authored))
+    invoke('captions', 'import', 'authored.json', '--scene', 'second', '--dry-run')
+    assert snapshot(tmp_path / 'moviestar') == before
+    invoke('captions', 'import', 'authored.json', '--scene', 'second')
+    saved = load_spec()
+    cue = saved['overlays'][0]
+    assert cue['tokens'][0]['from'] == format_timecode(local_start)['text']
+    placed = resolve_overlays(resolve_project(project, saved), saved['overlays']).records[0]
+    assert placed['tokens'][0]['from'] == format_timecode(2 + local_start)['text']
+
+
+def test_native_import_ignores_other_scene_pacing_and_accepts_identity_pacing(caption_project):
+    from moviestar.word_captions import parse_word_captions
+    spec, project = caption_project
+    _saved_scene_pacing(spec, project, 'speed', 'names')
+    native = {'source_id': 'camera', 'backend': 'faster-whisper',
+              'words': [{'text': 'Hello', 'start': 1.0, 'end': 1.5}]}
+    cues, _ = parse_word_captions(native, scene='first', spec=spec)
+    assert cues[0]['tokens'] == [dict(text='Hello', from_s=1.0, to_s=1.5)]
+    spec['motion']['scenes'][0]['slots'][0]['pacing'][0]['speed'] = 1.0
+    cues, _ = parse_word_captions(native, scene='second', spec=spec)
+    assert cues[0]['tokens'] == [dict(text='Hello', from_s=1.0, to_s=1.5)]

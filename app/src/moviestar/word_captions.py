@@ -53,10 +53,24 @@ def parse_word_captions(document, *, scene=None, spec=None):
         source = next((s for s in spec['sources'] if s['id'] == document['source_id']), {})
         if source.get('operations'):
             fail('cues', 'native transcript import requires untrimmed, uncut source intent; use explicit scene-clock JSON otherwise')
-        if len(slots) != 1 or owned.get('speed', 1) != 1 or slots[0].get('speed', 1) != 1 or slots[0].get('pacing') or owned.get('pacing'):
+        if len(slots) != 1:
             fail('cues', 'source transcript needs one matching normal-speed scene slot; use explicit scene-clock JSON otherwise')
         from moviestar.timecodes import parse_timecode
         offset = parse_timecode(slots[0]['source_from'])
+        from moviestar.motion import PacingResolutionError, resolve_pacing
+        try:
+            paced_scene = resolve_pacing([owned], spec.get('motion')).scenes[0]
+        except PacingResolutionError as exc:
+            fail('cues', f'cannot resolve scene pacing: {exc}; use explicit scene-clock JSON otherwise')
+        for segment in paced_scene.segments:
+            mapped = segment.slot(slots[0]['slot'])
+            # The importer only subtracts the source offset. Every segment
+            # must retain that identity map, including pacing inherited
+            # from peer slots. Match the resolver's six-decimal precision.
+            if (mapped.held or not all(math.isclose(a, b, abs_tol=1e-6, rel_tol=0) for a, b in (
+                    (mapped.source_from_s - offset, segment.result_local_from_s),
+                    (mapped.source_to_s - offset, segment.result_local_to_s)))):
+                fail('cues', 'native transcript import requires an identity source-to-scene mapping; pacing changes word times; use explicit scene-clock JSON otherwise')
         if 'text' in document:
             if (not isinstance(document['text'], str)
                     or not all(isinstance(w, dict) and isinstance(w.get('text'), str) for w in words)
