@@ -46,7 +46,7 @@ def test_ducking_admission_retains_history_and_identity(pip_project, monkeypatch
 @pytest.mark.parametrize('rate', [44100, 48000])
 @pytest.mark.parametrize('nested', [False, True])
 @pytest.mark.parametrize('start', [0, 1.125, 14.125, 16])
-def test_ducking_window_matches_full_export_pcm(tmp_path, nested, start, rate, codec="pcm_f32le"):
+def test_ducking_window_matches_full_export_pcm(tmp_path, nested, start, rate, codec="pcm_f32le", independent_delay=0):
     duration = 18
     source, voice, bed = [tmp_path/(n+('.m4a' if codec=='aac' and n!='source' else '.wav'))
                           for n in ('source','voice','bed')]
@@ -56,6 +56,7 @@ def test_ducking_window_matches_full_export_pcm(tmp_path, nested, start, rate, c
                              (voice, '0.3*sin(2*PI*440*t)|0.2*sin(2*PI*550*t)'),
                              (bed, '0.15*sin(2*PI*880*t)|-0.1*sin(2*PI*660*t)')]:
         subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i', f"aevalsrc='{expression}':s={48000 if path==source else rate}:d={duration}",
+                        *(['-af',f'asetpts=PTS+{independent_delay}/TB'] if independent_delay and path!=source else []),
                         '-c:a','pcm_f32le' if path==source else codec,str(path)], check=True, timeout=10)
     intent = default_audio_mix()
     intent['source_audio'].update(gain_db=-3, fade_in=.2, fade_out=.5)
@@ -143,3 +144,7 @@ def test_late_seek_plans_bounded_source_history(live_project, monkeypatch):
 @pytest.mark.parametrize('nested', [False, True])
 def test_compressed_music_seek_matches_full_export_pcm(tmp_path, nested, rate):
     test_ducking_window_matches_full_export_pcm(tmp_path,nested,14.125,rate,codec='aac')
+
+
+def test_positive_container_origin_keeps_canonical_placement(tmp_path):
+    test_ducking_window_matches_full_export_pcm(tmp_path,False,0,44100,codec='aac',independent_delay=.2)

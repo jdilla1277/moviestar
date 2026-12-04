@@ -26,7 +26,8 @@ bin/preflight
 The PCM cases compare opening windows, seeks within attacks/releases, late
 seeks, final fades, stereo signals and nested sidechains against slices of a
 full-duration export layer graph with the canonical limiter. Both 44.1 and
-48 kHz independent PCM and AAC inputs are exercised; routed reference audio is 48 kHz.
+48 kHz independent PCM and AAC inputs are exercised, including a positive
+AAC container timestamp origin; routed reference audio is 48 kHz.
 Maximum sample error remains below `1e-5`; no threshold is relaxed. Descriptor
 tests cover immutable saved intent, changed gain, restoration and explicit
 fallback. The browser case checks actual decoded frames, cut seeks, restart,
