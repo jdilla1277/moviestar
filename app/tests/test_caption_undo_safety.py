@@ -125,6 +125,21 @@ def test_undo_restores_words_after_a_valid_empty_derivation(edited_captions):
     assert words(load_spec(root)) == words(states[-1])
 
 
+def test_style_undo_and_rule_removal_restore_original_visual_state(edited_captions):
+    from moviestar.spatial_model import spatial_state_id
+
+    root, _, _ = edited_captions
+    for _ in range(3):
+        invoke('undo')
+    original = load_spec(root)
+    rule = invoke('captions', 'rules', 'add', '--replace', 'Alpha=Really')['rule']['id']
+    invoke('captions', 'generate', '--highlight', 'spoken-word',
+           '--highlight-color', '#65ffb2')
+    invoke('undo')
+    invoke('captions', 'rules', 'remove', rule)
+    assert spatial_state_id(load_spec(root)) == spatial_state_id(original)
+
+
 def poisoned_undo(edited_captions, structured):
     """Retain the old on-disk failure to qualify reader defenses independently."""
     root, _, states = edited_captions
