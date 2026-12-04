@@ -109,10 +109,19 @@ async function renderRequest(request) {
     deviceScaleFactor: 1, mobile: false,
   });
   const measured = await evaluate(`(${render.toString()})(${JSON.stringify(request)})`);
+  // Measure at authored CSS dimensions, then scale paint without reflowing
+  // captions, responsive layouts or crops. Reports stay in logical coordinates.
+  if (request.raster_canvas) {
+    const {width,height}=request.raster_canvas;
+    if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>request.canvas.width||height>request.canvas.height)
+      throw Error('invalid preview raster dimensions');
+    await evaluate(`document.body.style.transformOrigin='0 0';document.body.style.transform='scale(${width/request.canvas.width},${height/request.canvas.height})'`);
+  }
   async function capture(path) {
     if (request.paint_dir) await evaluate('window.moviestarRepaint()');
     const screenshot = await send('Page.captureScreenshot', {
       format: 'png', captureBeyondViewport: false, fromSurface: true,
+      ...(request.raster_canvas?{clip:{x:0,y:0,...request.raster_canvas,scale:1}}:{}),
     });
     writeFileSync(path, Buffer.from(screenshot.result.data, 'base64'));
   }

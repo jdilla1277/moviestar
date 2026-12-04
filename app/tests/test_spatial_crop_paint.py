@@ -85,7 +85,8 @@ def test_incomplete_media_records_stay_uncached(tmp_path, missing):
 
 @pytest.mark.parametrize('canvas', [{'width': 320, 'height': 180}, {'width': 180, 'height': 320}])
 @pytest.mark.parametrize('media_kind', ['video', 'image'])
-def test_real_crop_reuse_matches_fresh_browser_with_caption_changes(project, tmp_path, canvas, media_kind):
+@pytest.mark.parametrize('reduced', [False, True])
+def test_real_crop_reuse_matches_fresh_browser_with_caption_changes(project, tmp_path, canvas, media_kind, reduced):
     import av
     from moviestar.spatial_layout import browser_available
     from moviestar.spatial_render import render_spatial_frame
@@ -107,6 +108,7 @@ def test_real_crop_reuse_matches_fresh_browser_with_caption_changes(project, tmp
         with av.open(str(path)) as source:
             return next(source.decode(video=0)).to_ndarray(format='rgb24').tobytes()
     pixels = []
+    raster = {'_render_size': (canvas['width']//2, canvas['height']//2)} if reduced else {}
     with BrowserSession() as cached, BrowserSession() as fresh:
         fresh._paint_cache.max_bytes = 0
         for index, at in enumerate([.05, .15, .25, .35]):
@@ -125,9 +127,9 @@ def test_real_crop_reuse_matches_fresh_browser_with_caption_changes(project, tmp
             })
             before, after = tmp_path/f'fresh-{index}.png', tmp_path/f'cached-{index}.png'
             expected = render_spatial_frame(spec, frame, canvas, project_root=tmp_path,
-                                           output_path=before, browser_session=fresh)
+                                           output_path=before, browser_session=fresh, **raster)
             actual = render_spatial_frame(spec, frame, canvas, project_root=tmp_path,
-                                         output_path=after, browser_session=cached)
+                                         output_path=after, browser_session=cached, **raster)
             assert rgb(before) == rgb(after)
             assert actual['boxes'] == expected['boxes']
             assert actual['media'] == expected['media']

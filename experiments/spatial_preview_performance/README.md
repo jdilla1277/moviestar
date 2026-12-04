@@ -45,11 +45,39 @@ budget and diagnostics can still prevent reuse). Browser captures and cache
 reuse counters remain separate. The probe's extra key computation, setup,
 timers and reporting cost are included in worker/generation time.
 
-**Internal raster versus delivery profile:** the current preview worker renders
-at the project canvas and default scene encoder settings, then scales/transcodes
-to the review profile. A 1280×720 delivered preview can therefore have 1920×1080
-scene inputs at CRF 18. Read `worker.log` scene commands and the probe's `canvas`
-alongside `profile.json.profile`; this tool does not change that behavior.
+**Internal raster versus delivery profile:** structured-only local previews now
+keep the authored layout canvas but paint, composite and encode at review size.
+The final video is stream-copied; audio keeps its existing AAC encode. Projects
+containing preset scenes retain authored-resolution rendering followed by review
+scaling. Scene intermediates still use CRF 18; assembly uses review CRF 23.
+Read `worker.log` scene commands alongside `profile.json.profile`; the logical
+layout canvas alone no longer identifies pixel workload. This profiler does not
+change the installed worker's resolution policy.
+
+### Direct-resolution preview measurement
+
+A local 2026-12-04 comparison used the same Python 3.12.12, PyAV 18.1.1 and
+NumPy 2.5.5 environment, frozen five-second landscape project and production
+profiler for both revisions. The baseline was `2e96fbbe7b91a768a62a10b423dd0bd3b5019cf0`.
+Runs were serial in baseline/candidate/candidate/baseline order. Other agents
+were running tests on the host; these are preliminary shared-host observations,
+not quiet-host timing gates or a cross-device guarantee.
+
+| Run | Generation including startup | Sampled owned-process RSS sum |
+| --- | ---: | ---: |
+| Baseline 1 | 40.19 s | 2091 MiB |
+| Direct 1 | 23.68 s | 1558 MiB |
+| Direct 2 | 21.85 s | 1617 MiB |
+| Baseline 2 | 30.26 s | 2076 MiB |
+
+Both variants delivered 150 frames at 1280×720. All frame timestamps/durations
+matched, decoded float PCM was byte-identical, and the saved spec hash stayed
+unchanged. The first pair's mean RGB MSE was 19.75 (PSNR 35.18 dB). Rasterization
+and encoding differ, so RGB is intentionally not byte-identical. Inspection of
+frames 0, 75 and 149 found matching crops, text wrapping and word highlights.
+This sample establishes landscape evidence only; portrait, odd authored sizes,
+partial windows, fades and dissolves are covered separately by synthetic tests.
+Raw footage, outputs, runtime hashes and logs stay in private workspace evidence.
 
 Reports and generated diagnostic drivers contain local paths. Share privately;
 publish only a sanitized interpretation. These experiments qualify local

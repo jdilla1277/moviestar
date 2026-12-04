@@ -88,10 +88,16 @@ class PaintCache:
         allowed = {'scene_id', 'canvas', 'reserved_regions', 'scene_time_s',
                    'result_time_s', 'root_style', 'scene_layout', 'nodes',
                    'diagnostics', 'paint_dir', 'reference_path', 'layout_output_path',
-                   'output_path', 'fonts'}
+                   'output_path', 'fonts', 'raster_canvas'}
         if (not request.get('paint_dir') or set(request)-allowed
                 or any(request.get(k) for k in ('reference_path', 'layout_output_path', 'output_path'))):
             return None
+        if 'raster_canvas' in request:
+            raster, logical = request['raster_canvas'], request.get('canvas', {})
+            if (not isinstance(raster, dict) or set(raster) != {'width', 'height'}
+                    or any(type(raster[k]) is not int or not 0 < raster[k] <= logical.get(k, 0)
+                           for k in ('width', 'height'))):
+                return None
         for node in _walk(request.get('nodes', [])):
             media = node.get('media_motion')
             if (node.get('motion')
