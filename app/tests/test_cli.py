@@ -14301,7 +14301,7 @@ class TestCaptions:
         assert "word timing" in data["error"]
         assert "--highlight none" in data["hint"]
 
-    def test_spoken_word_overlay_without_tokens_fails_at_render(
+    def test_spoken_word_overlay_without_tokens_fails_before_write_and_for_legacy_render(
         self, runner, test_video, tmp_path, loaded_project
     ):
         loaded_project(test_video)
@@ -14327,15 +14327,30 @@ class TestCaptions:
                 }
             )
         )
-        set_result = runner.invoke(
-            cli, ["overlays", "set", str(overlays_file)]
-        )
-        assert set_result.exit_code == 0, set_result.stdout
+        before = (tmp_path / "moviestar/spec.json").read_bytes()
+        for extra in [["--dry-run"], []]:
+            set_result = runner.invoke(cli, ["overlays", "set", str(overlays_file), *extra])
+            assert set_result.exit_code == 1, set_result.stdout
+            rejected = json.loads(set_result.stdout)
+            assert rejected["reason"] == "invalid_caption_tokens"
+            assert rejected["diagnostics"][0]["field"] == "tokens"
+            assert (tmp_path / "moviestar/spec.json").read_bytes() == before
+
+        # Older saved states must still fail at render admission, independently
+        # of the new authoring guard. Do not route this setup through that guard.
+        from moviestar.cli import _normalized_overlay
+        from moviestar.spec import save_spec
+        saved = self._spec(tmp_path)
+        raw = json.loads(overlays_file.read_text())["overlays"][0]
+        saved["overlays"] = [_normalized_overlay(raw, existing_ids=set())]
+        save_spec(saved, cwd=tmp_path)
         shot = runner.invoke(cli, ["screenshot", "--at", "0.2", "--dry-run"])
         assert shot.exit_code == 1
         data = json.loads(shot.stdout)
-        assert "no word tokens" in data["error"]
-        assert "captions generate" in data["error"]
+        assert data["diagnostics"][0]["code"] == "invalid_caption_tokens"
+        assert data["diagnostics"][0]["overlay_id"] == saved["overlays"][0]["id"]
+        assert data["diagnostics"][0]["field"] == "tokens"
+        assert "regenerate word timings" in data["diagnostics"][0]["hint"]
 
     def test_import_out_of_order_cues_resorted_with_note(
         self, runner, test_video, tmp_path, loaded_project
