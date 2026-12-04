@@ -12946,8 +12946,9 @@ class TestOverlays:
         [stored] = self._spec(tmp_path)["overlays"]
         assert stored["style"]["resolved"]["font_size"] == 48
 
-    def test_set_warns_for_caption_token_content_issues(
-        self, runner, test_video, tmp_path, loaded_project
+    @pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+    def test_set_warns_for_plain_token_drift_but_rejects_invalid_highlights(
+        self, runner, test_video, tmp_path, loaded_project, mode
     ):
         loaded_project(test_video)
         out = tmp_path / "overlays.json"
@@ -12963,7 +12964,7 @@ class TestOverlays:
                             "to": "0:00:00.700",
                             "text": "new words",
                             "highlight": {
-                                "mode": "spoken-word",
+                                "mode": mode,
                                 "color": "#ffe94a",
                             },
                             "tokens": [
@@ -12984,6 +12985,12 @@ class TestOverlays:
             )
         )
         result = runner.invoke(cli, ["overlays", "set", str(out), "--dry-run"])
+        if mode == 'spoken-word':
+            assert result.exit_code == 1, result.stdout
+            data = json.loads(result.stdout)
+            assert data['reason'] == 'invalid_caption_tokens'
+            assert [(d['overlay_id'],d['field']) for d in data['diagnostics']] == [('cap_0001','text')]
+            return  # The zero-duration gap remains supported, not an error.
         assert result.exit_code == 0, result.stdout
         data = json.loads(result.stdout)
         assert data["status"] == "validated_overlays"

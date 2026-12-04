@@ -167,13 +167,14 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 if not resolved_edge.sufficient:
                     raise ValueError(f"{field}: duration exceeds project limit {resolved_edge.maximum_duration_s}s")
         render_start, render_end = _context_range(spec, timeline, from_s, end)
-        plan, render_plans = c._scene_render_plans_for_range(
-            project=project, spec=spec, composition=spec['composition'],
-            start_s=render_start, end_s=render_end, command=command)
         root = c.get_project_dir().parent
         structured = (spec.get('spatial') or {}).get('scenes', {})
-        selected_ids = {item['scene'].get('id') for item in render_plans} & set(structured)
-        tracks = set()
+        selected_spans = timeline.spans_overlapping(render_start, render_end)
+        selected_ids = {span.scene_id for span in selected_spans} & set(structured)
+        # Preset participants implicitly place their overlay tracks. Raw
+        # preview-worker snapshots need the same live refresh as CLI loads.
+        tracks = ({recipe['track'] for recipe in spec.get('captions', [])}
+                  if any(span.scene_id not in structured for span in selected_spans) else set())
         for identity in selected_ids:
             expanded = expand_spatial_scene(spec, identity)
             for node in _walk(expanded['children']):
@@ -186,6 +187,11 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
         for recipe in spec.get('captions', []):
             if recipe['track'] in tracks and not recipe.get('frozen') and c._caption_staleness(project, spec, recipe):
                 raise ValueError(f"stale_caption_track {recipe['track']}: live caption cues could not be refreshed")
+        from moviestar.caption_preflight import validate_caption_range
+        validate_caption_range(project, spec, render_start, render_end)
+        plan, render_plans = c._scene_render_plans_for_range(
+            project=project, spec=spec, composition=spec['composition'],
+            start_s=render_start, end_s=render_end, command=command)
         durations = {source['id']: source['duration']['seconds'] for source in project['sources']}
         for item in render_plans:
             if item['scene'].get('id') not in selected_ids:

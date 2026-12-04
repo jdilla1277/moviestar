@@ -1360,6 +1360,38 @@ allows whole-cue display without valid word timing. Structured scenes use this
 same DOM timing in inspection, native preview and export; preset ASS captions
 retain their existing timing and renderer.
 
+Before encoding, export and rendered watch/preview validate **every placed
+highlighted cue in the requested range**, including cues late in a long edit.
+This enumerates cue ranges and expanded occurrences rather than sampling a few
+frames. The check honors scene attachment/clipping, repeated components, and
+the effective highlight mode from the current canvas's format/style rules.
+Transition context needed to render the requested window is checked too.
+Unused tracks and cues outside the rendered range do not block that render.
+
+Use `moviestar export --dry-run --out final.mp4` to check without encoding.
+`overlays set FILE --dry-run`, `spec --edit FILE --dry-run`, and
+`composition model apply FILE --dry-run` also check highlighted-caption intent
+before saving. Explicit highlighted records must have valid word tokens even
+when currently unplaced; incomplete component bindings and unused plain-text
+tracks remain valid drafts. A later canvas change can activate different rules
+and is checked again at render time. Spec-only drafts without source metadata
+defer placement checks until their timeline resolves; explicitly highlighted
+records still require valid tokens.
+
+Failures return `invalid_caption_tokens` diagnostics identifying each affected
+cue/track, occurrence path, field or token index, and resolved result-time range
+where available. Fix cue text and tokens together: each token contains one word
+(with its punctuation), matching the displayed text, and finite non-negative
+start/end times. Reversed intervals are invalid. Supported zero-duration gaps,
+chronological scheduling, overlap trimming and cue clipping remain unchanged;
+no words are silently removed and no speech timing is invented. Plain text with
+effective `highlight_mode: none` does not require word tokens.
+
+This is a caption-content check, not a guarantee of geometry, glyph fit, media
+availability, editorial quality, or every possible runtime failure. Rejected
+writes leave the saved project and undo history intact, and rejected renders
+preserve the previous output.
+
 Inspection reports `caption.track`, `caption.text`, `caption.visible`, and active
 `caption.cues` with IDs and result-time bounds. Measured caption boxes also expose
 `text_lines`, `overflow`, and `caption_words` (cue/word identity, active state,

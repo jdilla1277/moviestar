@@ -672,7 +672,8 @@ def model_apply(document: Path, dry_run: bool) -> None:
     inactive format rules and unused definitions, without starting a browser.
     Geometry, caption fit and media availability are checked during rendering.
     """
-    from moviestar.cli import _error_exit
+    from moviestar.cli import _error_exit, _validate_placed_caption_tokens
+    from moviestar.project import load_project
     from moviestar.spatial_model import SpatialModelError, spatial_state_id
     from moviestar.spatial_layout import SpatialLayoutError, validate_spatial_design
     from moviestar.spec import SpecValidationError, append_revision, load_spec, save_spec, validate_spec
@@ -694,11 +695,19 @@ def model_apply(document: Path, dry_run: bool) -> None:
         candidate = append_revision(spec, proposed, "composition model apply")
         validate_spec(candidate)
         validate_spatial_design(spatial)
+        if candidate.get('overlays'):
+            try:
+                project = load_project()
+            except FileNotFoundError:
+                # Structural, spec-only drafts remain editable. Explicit word
+                # records can still be checked; placement awaits source metadata.
+                project = {'sources': []}
+            _validate_placed_caption_tokens('composition model apply', project, candidate, authoring=True)
         # A successful apply promises an identity. Check it before the durable
         # write, including opaque metadata the structural schema may retain.
         state_id = spatial_state_id(candidate)
         saved = candidate if dry_run else save_spec(proposed, command="composition model apply")
-    except (SpecValidationError, SpatialModelError, SpatialLayoutError) as exc:
+    except (OSError, SpecValidationError, SpatialModelError, SpatialLayoutError) as exc:
         _error_exit("composition model apply", str(exc))
     click.echo(json.dumps({"status": "preview" if dry_run else "saved", "writes_spec": not dry_run,
                            "revision": len(saved["revisions"]),
