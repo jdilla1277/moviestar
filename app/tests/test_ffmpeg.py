@@ -677,7 +677,8 @@ class TestFfmpegFilterCapabilities:
         exc = exc_info.value
         assert exc.code == "ffmpeg_missing_ass_filter"
         assert "ass" in str(exc)
-        assert "brew reinstall ffmpeg" in exc.hint
+        assert "Reinstalling" in exc.hint
+        assert "does not guarantee" in exc.hint
         assert "libass" in exc.hint
 
     def test_highlight_render_preflights_before_ffmpeg_spawn(
@@ -723,7 +724,8 @@ class TestFfmpegFilterCapabilities:
         exc = exc_info.value
         assert exc.code == "ffmpeg_missing_drawtext_filter"
         assert "drawtext" in str(exc)
-        assert "brew reinstall ffmpeg" in exc.hint
+        assert "does not guarantee" in exc.hint
+        assert "Chrome-painted spatial text" in exc.hint
 
     def test_capability_hints_point_to_doctor(self, monkeypatch):
         from moviestar import ffmpeg as ffmpeg_mod

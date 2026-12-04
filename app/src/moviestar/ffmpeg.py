@@ -136,21 +136,21 @@ FFMPEG_FEATURE_REQUIREMENTS: tuple[dict, ...] = (
         "code": "ffmpeg_missing_drawtext_filter",
         "message": (
             "FFmpeg is missing the 'drawtext' filter required for "
-            "burned-in text."
+            "legacy burned-in text (spatial text is painted by Chrome)."
         ),
         "blocks": [
-            "overlay/title burn-in on composition export, screenshot, "
+            "legacy preset overlay/title burn-in on composition export, screenshot, "
             "watch, and inspect",
-            "caption burn-in",
+            "legacy caption burn-in (not Chrome-painted spatial captions)",
             "social-platform screenshot reference masks",
             "storyboard timecode labels (the sheet renders unlabeled "
             "with a warning)",
         ],
         "hint": (
-            "On macOS/Homebrew, reinstall a full FFmpeg build with "
-            "libfreetype/drawtext support, for example: brew reinstall "
-            "ffmpeg. On other systems, install FFmpeg with libfreetype "
-            "enabled and confirm 'ffmpeg -filters' lists 'drawtext'."
+            "Select an FFmpeg build compiled with libfreetype/libharfbuzz "
+            "and confirm 'ffmpeg -filters' lists 'drawtext'. Reinstalling "
+            "the same Homebrew formula does not guarantee filter support. "
+            "Chrome-painted spatial text does not require drawtext."
         ),
     },
     {
@@ -158,19 +158,19 @@ FFMPEG_FEATURE_REQUIREMENTS: tuple[dict, ...] = (
         "kind": "filter",
         "code": "ffmpeg_missing_ass_filter",
         "message": (
-            "FFmpeg is missing the 'ass' filter required for spoken-word "
-            "caption burn-in."
+            "FFmpeg is missing the 'ass' filter required for legacy spoken-word "
+            "caption burn-in (not Chrome-painted spatial highlighting)."
         ),
         "blocks": [
-            "captions generate --highlight spoken-word (burned-in "
+            "legacy captions generate --highlight spoken-word (burned-in "
             "spoken-word highlighting)",
-            "overlays carrying a highlight block",
+            "legacy overlays carrying a highlight block",
         ],
         "hint": (
-            "On macOS/Homebrew, reinstall a full FFmpeg build with libass "
-            "support, for example: brew reinstall ffmpeg. On other "
-            "systems, install FFmpeg with libass enabled and confirm "
-            "'ffmpeg -filters' lists the 'ass' filter."
+            "Select an FFmpeg build compiled with libass and confirm "
+            "'ffmpeg -filters' lists 'ass'. Reinstalling the same Homebrew "
+            "formula does not guarantee filter support. Chrome-painted "
+            "spatial spoken-word highlighting does not require libass."
         ),
     },
     {
@@ -3763,6 +3763,11 @@ def build_render_layout_video_command(
     cmd += ["-filter_complex", ";".join(filter_parts), "-map", "[outv]"]
     if audio_label is not None:
         cmd += ["-map", audio_label]
+    # FFmpeg 7.0 can lose nominal rate across a complex graph and default
+    # to 25 fps even when the input is declared as 30 fps. The caller's
+    # authored cadence must also reach the output encoder explicitly.
+    if external_frames or output_fps is not None:
+        cmd += ["-r", str(output_fps or 30)]
     cmd += _h264_video_args(preview, video_encoder)
     if audio_label is not None:
         cmd += ["-c:a", "aac"]

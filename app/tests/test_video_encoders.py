@@ -143,6 +143,8 @@ def test_unavailable_encoder_fails_before_render(loaded, monkeypatch, tmp_path, 
     (["aac"], "darwin", None),
 ])
 def test_doctor_alternative_encoders(monkeypatch, encoders, platform, selected):
+    monkeypatch.setattr('moviestar.spatial_ffmpeg_health.probe_spatial_encoding',
+        lambda encoder: {'status': 'passed', 'encoder': encoder, 'stages': []})
     from tests.test_doctor import _report
     monkeypatch.setattr(cli_mod, "ffmpeg_capability_report", lambda: _report(encoders=encoders))
     monkeypatch.setattr(ffmpeg.sys, "platform", platform)
