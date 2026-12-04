@@ -32,6 +32,14 @@ import moviestar.ffmpeg as ffmpeg_mod
 from moviestar.cli import cli
 
 
+@pytest.fixture(autouse=True)
+def advertised_environment_only(monkeypatch):
+    # These unit cases fake capability listings; real encode/decode behavior
+    # and silent-loss faults are independently exercised by the health suite.
+    monkeypatch.setattr('moviestar.spatial_ffmpeg_health.probe_spatial_encoding',
+        lambda encoder: {'status': 'passed', 'encoder': encoder, 'stages': []})
+
+
 @pytest.fixture
 def runner():
     return CliRunner()

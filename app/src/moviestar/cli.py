@@ -1929,12 +1929,13 @@ def _missing_drawtext_author_warning() -> dict | None:
 
 
 @cli.command()
-def doctor() -> None:
+@_video_encoder_option
+def doctor(video_encoder: str = "auto") -> None:
     """Check FFmpeg environment readiness before building a project.
 
     Read-only and project-independent: reports ffmpeg/ffprobe
     availability and version plus the build capabilities Moviestar
-    relies on (drawtext, libass, output encoders), naming the exact
+    relies on (legacy drawtext/libass, output encoders), naming the exact
     features each missing capability blocks and how to fix it.
 
     \b
@@ -1946,6 +1947,11 @@ def doctor() -> None:
       1  status "blocked"   ffmpeg or ffprobe is not on PATH; nothing
                             can be probed or rendered
 
+    Also encodes 90 source-free RGB frames and verifies decoded frame
+    counts/timestamps through scene encoding and assembly, using the selected
+    encoder. This creates disposable temporary files; no project
+    files are changed. Chrome and project content are not checked.
+
     Commands that need a missing capability still preflight it
     themselves — doctor is an early diagnostic, not the only guard.
     """
@@ -1956,7 +1962,7 @@ def doctor() -> None:
     auto_encoder = None
     if report["encoders"] is not None:
         try:
-            auto_encoder = select_video_encoder("auto", report["encoders"])
+            auto_encoder = select_video_encoder(video_encoder, report["encoders"])
         except FFmpegCapabilityError as exc:
             warnings.append(_warning(exc.code, str(exc), hint=exc.hint))
     for requirement in FFMPEG_FEATURE_REQUIREMENTS:
@@ -1997,15 +2003,26 @@ def doctor() -> None:
             )
         )
 
+    spatial_encoding = {"status": "unavailable", "encoder": auto_encoder, "stages": []}
+    if auto_encoder and report['ffmpeg']['available'] and report['ffprobe']['available']:
+        from moviestar.spatial_ffmpeg_health import probe_spatial_encoding
+        spatial_encoding = probe_spatial_encoding(auto_encoder)
+        if spatial_encoding['status'] != 'passed':
+            warnings.append(_warning('ffmpeg_spatial_frame_check_failed',
+                'Spatial rendering is unavailable: '+spatial_encoding.get('error', 'frame check failed'),
+                hint="Inspect spatial_encoding stages below. Use an FFmpeg build/encoder that passes 'moviestar doctor'."))
+
     body = {
+        "spatial_encoding": spatial_encoding,
         "command": "doctor",
         "writes_spec": False,
         "ffmpeg": report["ffmpeg"],
         "ffprobe": report["ffprobe"],
         "capabilities": capabilities,
         "video_encoder": auto_encoder,
-        "encoder_detection": "Advertised FFmpeg support only; hardware/session "
-                             "initialization can still fail during rendering.",
+        "encoder_detection": "Selection uses advertised support. spatial_encoding "
+                             "tests a small encode/assembly workload; project-sized "
+                             "hardware sessions can still fail during rendering.",
     }
     missing_tools = [
         tool for tool in ("ffmpeg", "ffprobe") if not report[tool]["available"]
@@ -2037,7 +2054,8 @@ def doctor() -> None:
             if status == "ready"
             else "FFmpeg runs, but the capabilities marked unavailable "
             "block the listed features. Each warning carries an "
-            "install hint; everything else works today."
+            "install hint. Spatial encode/assembly readiness is reported separately; "
+            "Chrome and project-specific behavior are not tested here."
         ),
     }
     _add_warnings(result, warnings)
@@ -6409,7 +6427,8 @@ def _apply_internal_transition_rendering(
 
 
 # Rendered video must match its authored duration. A drift beyond this
-# tolerance means a VFR gap (or another future bug) left missing PTS time.
+# tolerance means video time was lost or added; duration alone cannot
+# distinguish source gaps from encoder or assembly errors.
 # ~3 frames at 30fps is wide enough for container rounding and far below
 # any visible hole (issues #359 and #364).
 _RENDER_DURATION_TOLERANCE_S = 0.1
@@ -6454,10 +6473,11 @@ def _assert_rendered_video_duration(
         return
     raise RuntimeError(
         f"{render_name} rendered {actual:.3f}s of video but the plan "
-        f"requires {expected:.3f}s. The result would have timestamp holes, "
-        f"so the render was aborted. This usually means a source has no "
-        f"frames in part of its range (VFR screen recordings emit no frames "
-        f"while the screen is static)."
+        f"requires {expected:.3f}s (difference {actual-expected:+.3f}s). "
+        "The render was aborted to avoid incomplete video. Run 'moviestar doctor' "
+        "to check spatial encode/assembly frame counts. Possible causes include "
+        "encoder/assembly frame loss or source timestamp gaps; this duration "
+        "measurement alone does not identify the cause."
     )
 
 
@@ -6470,6 +6490,9 @@ def _render_scene_video_artifacts(
     quiet: bool = False,
 ) -> list[str]:
     video_encoder = artifacts["video_encoder"]
+    if any(plan.get('spatial_render') for plan in artifacts['render_plans']):
+        from moviestar.spatial_ffmpeg_health import check_spatial_encoding
+        check_spatial_encoding(video_encoder)
     work_dir: Path = artifacts["work_dir"]
     if work_dir.exists():
         shutil.rmtree(work_dir)

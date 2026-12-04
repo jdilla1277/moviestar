@@ -286,5 +286,7 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 os.replace(staged, destination)
                 result['out'] = str(destination)
             c._echo_render_result(result)
+    except c.FFmpegCapabilityError as exc:
+        c._ffmpeg_capability_error_exit(command, exc)
     except (ValueError, OSError, RuntimeError, SpatialLayoutError, ResolvedProjectError) as exc:
         c._error_exit(command, str(exc), diagnostics=getattr(exc, 'diagnostics', None))

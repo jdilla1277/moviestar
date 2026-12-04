@@ -136,21 +136,21 @@ FFMPEG_FEATURE_REQUIREMENTS: tuple[dict, ...] = (
         "code": "ffmpeg_missing_drawtext_filter",
         "message": (
             "FFmpeg is missing the 'drawtext' filter required for "
-            "burned-in text."
+            "legacy burned-in text (spatial text is painted by Chrome)."
         ),
         "blocks": [
-            "overlay/title burn-in on composition export, screenshot, "
+            "legacy preset overlay/title burn-in on composition export, screenshot, "
             "watch, and inspect",
-            "caption burn-in",
+            "legacy caption burn-in (not Chrome-painted spatial captions)",
             "social-platform screenshot reference masks",
             "storyboard timecode labels (the sheet renders unlabeled "
             "with a warning)",
         ],
         "hint": (
-            "On macOS/Homebrew, reinstall a full FFmpeg build with "
-            "libfreetype/drawtext support, for example: brew reinstall "
-            "ffmpeg. On other systems, install FFmpeg with libfreetype "
-            "enabled and confirm 'ffmpeg -filters' lists 'drawtext'."
+            "Select an FFmpeg build compiled with libfreetype/libharfbuzz "
+            "and confirm 'ffmpeg -filters' lists 'drawtext'. Reinstalling "
+            "the same Homebrew formula does not guarantee filter support. "
+            "Chrome-painted spatial text does not require drawtext."
         ),
     },
     {
@@ -158,19 +158,19 @@ FFMPEG_FEATURE_REQUIREMENTS: tuple[dict, ...] = (
         "kind": "filter",
         "code": "ffmpeg_missing_ass_filter",
         "message": (
-            "FFmpeg is missing the 'ass' filter required for spoken-word "
-            "caption burn-in."
+            "FFmpeg is missing the 'ass' filter required for legacy spoken-word "
+            "caption burn-in (not Chrome-painted spatial highlighting)."
         ),
         "blocks": [
-            "captions generate --highlight spoken-word (burned-in "
+            "legacy captions generate --highlight spoken-word (burned-in "
             "spoken-word highlighting)",
-            "overlays carrying a highlight block",
+            "legacy overlays carrying a highlight block",
         ],
         "hint": (
-            "On macOS/Homebrew, reinstall a full FFmpeg build with libass "
-            "support, for example: brew reinstall ffmpeg. On other "
-            "systems, install FFmpeg with libass enabled and confirm "
-            "'ffmpeg -filters' lists the 'ass' filter."
+            "Select an FFmpeg build compiled with libass and confirm "
+            "'ffmpeg -filters' lists 'ass'. Reinstalling the same Homebrew "
+            "formula does not guarantee filter support. Chrome-painted "
+            "spatial spoken-word highlighting does not require libass."
         ),
     },
     {

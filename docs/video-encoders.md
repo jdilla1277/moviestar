@@ -6,6 +6,7 @@ it does not change `spec.json`.
 
 ```bash
 moviestar doctor
+moviestar doctor --video-encoder videotoolbox
 moviestar export --video-encoder videotoolbox --dry-run --out final.mp4
 moviestar export --video-encoder videotoolbox --out final.mp4
 moviestar clip --from 0 --to 10 --video-encoder auto
@@ -24,10 +25,28 @@ If no supported encoder is available, the command fails before rendering with
 never substitutes another encoder. Once rendering starts, an encoder failure
 returns the FFmpeg error and selected `video_encoder`; it does not retry.
 
-`doctor` lists both candidates, reports the effective `auto` selection as
-`video_encoder`, and distinguishes advertised support from actual hardware/session
-initialization. A VideoToolbox-capable Mac does not need x264. Other missing
-capabilities, such as text filters or AAC, are reported independently.
+`doctor` lists both candidates and reports the selected `video_encoder`.
+Its `spatial_encoding` report tests the production raw-RGB scene encoder with
+90 frames at 30 fps, then the two-scene assembly path with 180 frames. It decodes
+both outputs and checks their frame counts, timestamps and durations. Every
+encode/probe subprocess has a 15-second deadline. The check uses disposable
+160×90 frames and requires neither a project nor the spatial extra or Chrome.
+It does not qualify Chrome painting, every codec/resolution, native playback,
+or Cloud workers. A VideoToolbox-capable Mac does not need x264.
+
+Spatial video rendering repeats this check for its selected encoder before
+producing scene frames; failure leaves existing delivery files intact. Dry-run
+does not encode. `ffmpeg_spatial_frame_check_failed` means the behavioral check
+failed, even if the encoder is advertised. Inspect the returned stage commands,
+expected/actual decoded frame counts and error; no FFmpeg version is rejected
+merely because of its version number.
+
+Missing `drawtext` or `ass` still blocks the listed legacy text/highlight features,
+but not Chrome-painted spatial text or spatial spoken-word highlighting. Overall
+`doctor` status may therefore be `degraded` while `spatial_encoding.status` is
+`passed`. Installing the same Homebrew formula again does not guarantee those
+filters are compiled in; verify the actual filter listing for the chosen build.
+Other capabilities, such as AAC, remain reported independently.
 
 For actual stream-copy plans, `auto` reports `video_encoder: null` and does not
 probe encoders. An explicit selection fails with
