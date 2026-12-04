@@ -252,6 +252,7 @@ from moviestar.resolved import (
     ResolvedProjectError,
     resolve_overlays,
     resolve_project,
+    scene_duration_s,
 )
 from moviestar.transitions import (
     EdgeTransitionResolution,
@@ -19846,7 +19847,7 @@ def _scene_overlay_timing_preview(
 
     scene_start = min(span.scene_start_s for span in matching)
     scene_end = max(span.scene_end_s for span in matching)
-    scene_duration = scene_end - scene_start
+    scene_duration = scene_duration_s(matching)
     visible_from = min(max(from_s, 0.0), scene_duration)
     visible_to = min(max(to_s, 0.0), scene_duration)
     resolved_from = scene_start + visible_from
