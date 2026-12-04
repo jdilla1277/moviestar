@@ -117,6 +117,14 @@ def test_authored_caption_break_survives_structural_undo(edited_captions):
         'Alpha', 'Bravo', 'Charlie', 'Delta']
 
 
+def test_undo_restores_words_after_a_valid_empty_derivation(edited_captions):
+    root, _, states = edited_captions
+    scenes([('first', 0, .05)])
+    assert invoke('captions', 'dump')['cues'] == []
+    invoke('undo')
+    assert words(load_spec(root)) == words(states[-1])
+
+
 def poisoned_undo(edited_captions, structured):
     """Retain the old on-disk failure to qualify reader defenses independently."""
     root, _, states = edited_captions
@@ -194,6 +202,9 @@ def test_failed_restored_caption_refresh_preserves_spec_and_journal(edited_capti
 def test_encoded_readers_match_fresh_caption_reference(edited_captions, command):
     import av
     import numpy as np
+    import subprocess
+    import sys
+    from moviestar.local_preview import read_snapshot
     from moviestar.spatial_layout import browser_available
 
     if not browser_available():
@@ -202,7 +213,23 @@ def test_encoded_readers_match_fresh_caption_reference(edited_captions, command)
     extra = ['--from', '0', '--to', '1.3'] if command == 'watch' else []
     actual = root / 'actual.mp4'
     reference = root / 'reference.mp4'
-    invoke(command, *extra, '--out', str(actual), '--video-encoder', 'x264')
+
+    def render(output):
+        if command == 'export':
+            invoke(command, *extra, '--out', str(output), '--video-encoder', 'x264')
+            return
+        # The local rendered-preview worker receives a raw snapshot, without
+        # the CLI loader's caption refresh. Exercise that boundary directly.
+        folder = root / output.stem
+        folder.mkdir()
+        request = folder / 'request.json'
+        request.write_text(json.dumps(read_snapshot(root, 0, 1.3)))
+        result = subprocess.run([sys.executable, '-m', 'moviestar.preview_worker', str(request)],
+                                capture_output=True, text=True, timeout=45)
+        assert result.returncode == 0, result.stdout + result.stderr
+        (folder / 'preview.mp4').replace(output)
+
+    render(actual)
     assert (root / 'moviestar/spec.json').read_bytes() == before
     # Independent known-good cues on the same restored scenes, bypassing the
     # stale cache. The encoded result must agree at every frame, not a sample.
@@ -210,7 +237,7 @@ def test_encoded_readers_match_fresh_caption_reference(edited_captions, command)
     spec['overlays'] = deepcopy(expected['overlays'])
     spec['captions'] = deepcopy(expected['captions'])
     save_spec(spec, cwd=root, record=False)
-    invoke(command, *extra, '--out', str(reference), '--video-encoder', 'x264')
+    render(reference)
 
     def decode(path):
         with av.open(str(path)) as container:
