@@ -181,13 +181,33 @@ def test_stream_preserves_frames_and_authored_cadence(tmp_path, fps):
     frames = (av.VideoFrame.from_ndarray(np.full((90, 160, 3), i*8, dtype='uint8'),
                format='rgb24') for i in range(30))
     output = tmp_path/'cadence.mp4'
-    render_layout_video([], str(output), (160, 90), 30/fps,
+    command = render_layout_video([], str(output), (160, 90), 30/fps,
                         output_fps=fps, frame_source=frames, progress_cb=lambda _: None)
     with av.open(str(output)) as source:
         duration = float(source.streams.video[0].duration * source.streams.video[0].time_base)
         decoded = list(source.decode(video=0))
         timestamps = [float(f.pts*f.time_base) for f in decoded]
         pixels = [int(f.to_ndarray(format='rgb24')[45, 80, 0]) for f in decoded]
+    # Retain an independent direct-stdin control to distinguish transfer
+    # corruption from the selected FFmpeg build's RGB/YUV conversion.
+    import subprocess
+    direct = tmp_path/'direct.mp4'
+    direct_command = [*command[:-1], str(direct)]
+    raw = b''.join(bytes([i*8])*160*90*3 for i in range(30))
+    subprocess.run(direct_command, input=raw, capture_output=True, check=True)
+    with av.open(str(direct)) as source:
+        direct_frames = list(source.decode(video=0))
+        direct_pixels = [list(map(int, f.to_ndarray(format='rgb24')[45, 80])) for f in direct_frames]
+        direct_yuv = [[memoryview(p)[0] for p in f.planes] for f in direct_frames]
+    generated_pixels = []
+    for i in range(30):
+        f = av.VideoFrame.from_ndarray(np.full((90, 160, 3), i*8, dtype='uint8'), format='rgb24')
+        generated_pixels.append(list(map(int, f.to_ndarray(format='rgb24')[45, 80])))
+    (tmp_path/'color-evidence.json').write_text(json.dumps({
+        'fps': fps, 'command': command, 'direct_command': direct_command,
+        'stream_red': pixels, 'stream_yuv': [[memoryview(p)[0] for p in f.planes] for f in decoded],
+        'direct_rgb': direct_pixels, 'direct_yuv': direct_yuv,
+        'generated_rgb': generated_pixels, 'timestamps': timestamps}, indent=2))
     assert pixels == pytest.approx([i*8 for i in range(30)], abs=3)
     assert len(timestamps) == 30
     assert duration == pytest.approx(30/fps, abs=1e-5)

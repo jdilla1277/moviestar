@@ -77,7 +77,19 @@ jobs:
         run: |
           python -c "import subprocess; assert subprocess.check_output(['ffmpeg', '-version'], text=True).startswith('ffmpeg version 7.0 ' )"
           python -m pip install -e './app[spatial]' pytest
-          python -m pytest app/tests/test_spatial_ffmpeg_health.py::test_probe_counts_decoded_frames_through_encode_and_assembly app/tests/test_spatial_ffmpeg_health.py::test_stream_preserves_frames_and_authored_cadence -q
+          ffmpeg -version > "$RUNNER_TEMP/ffmpeg7-build.txt"
+          ffmpeg -buildconf >> "$RUNNER_TEMP/ffmpeg7-build.txt" 2>&1
+          python -m pytest app/tests/test_spatial_ffmpeg_health.py::test_probe_counts_decoded_frames_through_encode_and_assembly app/tests/test_spatial_ffmpeg_health.py::test_stream_preserves_frames_and_authored_cadence -q --basetemp="$RUNNER_TEMP/ffmpeg7-evidence"
+      - name: Preserve first frame, color and clock evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg7-cadence-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ffmpeg7-evidence
+            ${{ runner.temp }}/ffmpeg7-build.txt
+          if-no-files-found: warn
+          retention-days: 7
 
   compositor-python310:
     runs-on: ubuntu-latest
