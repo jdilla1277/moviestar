@@ -51,7 +51,7 @@ jobs:
 
   ffmpeg7-cadence:
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -61,9 +61,10 @@ jobs:
         # GPL-2.0-or-later build used only in this disposable CI job; no binary
         # or library is bundled in the distributed Python package.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libx264-dev
-          curl --fail --location --silent --show-error https://ffmpeg.org/releases/ffmpeg-7.0.tar.xz --output "$RUNNER_TEMP/ffmpeg-7.0.tar.xz"
+          # Reuse bounded official-HTTPS setup before fetching build headers.
+          python bin/install-ci-ffmpeg
+          sudo -n timeout --kill-after=5s 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends build-essential pkg-config libx264-dev
+          curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 https://ffmpeg.org/releases/ffmpeg-7.0.tar.xz --output "$RUNNER_TEMP/ffmpeg-7.0.tar.xz"
           echo "4426a94dd2c814945456600c8adfc402bee65ec14a70e8c531ec9a2cd651da7b  $RUNNER_TEMP/ffmpeg-7.0.tar.xz" | sha256sum --check
           tar -xf "$RUNNER_TEMP/ffmpeg-7.0.tar.xz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/ffmpeg-7.0"
@@ -74,6 +75,7 @@ jobs:
           ./ffmpeg -L
       - name: Decode and count scene and assembly output at authored cadences
         run: |
+          python -c "import subprocess; assert subprocess.check_output(['ffmpeg', '-version'], text=True).startswith('ffmpeg version 7.0 ' )"
           python -m pip install -e './app[spatial]' pytest
           python -m pytest app/tests/test_spatial_ffmpeg_health.py::test_probe_counts_decoded_frames_through_encode_and_assembly app/tests/test_spatial_ffmpeg_health.py::test_stream_preserves_frames_and_authored_cadence -q
 
