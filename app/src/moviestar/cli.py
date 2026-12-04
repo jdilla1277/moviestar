@@ -1269,8 +1269,9 @@ def preview(from_tc, to_tc, port, open_browser, mode):
     review uses the selected visible video's embedded audio. Static presets and spatial
     components, preset captions and spoken-word highlighting are supported.
     Caption changes and undo update the viewer without encoding a preview
-    movie. Live caption recipes stay live. Spatial caption elements currently
-    support plain text; use preset overlays for spoken-word highlighting.
+    movie. Live caption recipes stay live. Spatial caption elements support
+    spoken-word highlighting with matching text and word timing, using their
+    own layout and typography.
     Up to two independently placed audio tracks and source/track gain, mute and fades are
     supported through a bounded, lossless audio-only mix beneath native video.
     Audio continues through camera cuts. Uniform 1–1.5× spatial speed-ups support
@@ -5404,6 +5405,9 @@ def watch(
     Spatial scenes additionally report ``spatial_render_plan``. Their dry-run
     checks model/timing/audio without starting Chrome or decoding media;
     per-frame asset and glyph-overflow checks run during actual rendering.
+
+    Stdout contains the JSON response; render progress goes to stderr.
+    Redirect them separately (for example, > review.json 2> review.log).
     """
     if not is_loaded():
         _no_project_error_exit("watch")
