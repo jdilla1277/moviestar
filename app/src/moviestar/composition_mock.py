@@ -702,6 +702,8 @@ def model_apply(document: Path, dry_run: bool) -> None:
                 # Structural, spec-only drafts remain editable. Explicit word
                 # records can still be checked; placement awaits source metadata.
                 project = {'sources': []}
+            except json.JSONDecodeError as exc:
+                _error_exit('composition model apply', f'Cannot read project.json: {exc}')
             _validate_placed_caption_tokens('composition model apply', project, candidate, authoring=True)
         # A successful apply promises an identity. Check it before the durable
         # write, including opaque metadata the structural schema may retain.

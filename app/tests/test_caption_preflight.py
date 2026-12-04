@@ -242,6 +242,26 @@ def test_spec_only_draft_stays_authorable_but_explicit_bad_words_fail(caption_pr
     assert json.loads(invalid.stdout)['reason']=='invalid_caption_tokens'
 
 
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_model_apply_reports_corrupt_metadata_without_writing(caption_project,tmp_path,monkeypatch,dry_run):
+    spec,_=caption_project
+    save_spec(spec,cwd=tmp_path)
+    monkeypatch.chdir(tmp_path)
+    metadata=tmp_path/'moviestar/project.json'
+    metadata.write_text('{"sources":')
+    design=tmp_path/'design.json';design.write_text(json.dumps(spec['spatial']))
+    before=(tmp_path/'moviestar/spec.json').read_bytes()
+    result=CliRunner().invoke(cli,['composition','model','apply',str(design),
+                                  *(['--dry-run'] if dry_run else [])])
+    assert result.exit_code==1
+    assert result.stdout.startswith('{'), (result.output,result.exception)
+    response=json.loads(result.stdout)
+    assert response['command']=='composition model apply'
+    assert 'project.json' in response['error']
+    assert (tmp_path/'moviestar/spec.json').read_bytes()==before
+    assert metadata.read_text()=='{"sources":'
+
+
 def test_cascade_preflight_agrees_with_actual_frame_preparation(caption_project):
     from moviestar.caption_preflight import caption_diagnostics
     from moviestar.spatial_model import compile_spatial_frame
