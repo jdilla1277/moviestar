@@ -49,6 +49,34 @@ jobs:
             app/tests/test_release_plumbing.py \
             -q
 
+  ffmpeg7-cadence:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build pinned upstream FFmpeg 7.0 for the cadence regression
+        # GPL-2.0-or-later build used only in this disposable CI job; no binary
+        # or library is bundled in the distributed Python package.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libx264-dev
+          curl --fail --location --silent --show-error https://ffmpeg.org/releases/ffmpeg-7.0.tar.xz --output "$RUNNER_TEMP/ffmpeg-7.0.tar.xz"
+          echo "4426a94dd2c814945456600c8adfc402bee65ec14a70e8c531ec9a2cd651da7b  $RUNNER_TEMP/ffmpeg-7.0.tar.xz" | sha256sum --check
+          tar -xf "$RUNNER_TEMP/ffmpeg-7.0.tar.xz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ffmpeg-7.0"
+          ./configure --disable-autodetect --disable-network --disable-doc --disable-debug --disable-everything --disable-x86asm --enable-ffmpeg --enable-ffprobe --enable-protocol=file,pipe --enable-demuxer=rawvideo,mov --enable-muxer=mp4 --enable-decoder=rawvideo,h264 --enable-encoder=libx264 --enable-libx264 --enable-gpl --enable-filter=trim,setpts,setsar,settb,interleave,pad,concat,scale,fps,tpad,format,null,select --enable-parser=h264 --enable-bsf=h264_mp4toannexb
+          make -j2 ffmpeg ffprobe
+          echo "$RUNNER_TEMP/ffmpeg-7.0" >> "$GITHUB_PATH"
+          ./ffmpeg -version
+          ./ffmpeg -L
+      - name: Decode and count scene and assembly output at authored cadences
+        run: |
+          python -m pip install -e './app[spatial]' pytest
+          python -m pytest app/tests/test_spatial_ffmpeg_health.py::test_probe_counts_decoded_frames_through_encode_and_assembly app/tests/test_spatial_ffmpeg_health.py::test_stream_preserves_frames_and_authored_cadence -q
+
   compositor-python310:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -3763,6 +3763,11 @@ def build_render_layout_video_command(
     cmd += ["-filter_complex", ";".join(filter_parts), "-map", "[outv]"]
     if audio_label is not None:
         cmd += ["-map", audio_label]
+    # FFmpeg 7.0 can lose nominal rate across a complex graph and default
+    # to 25 fps even when the input is declared as 30 fps. The caller's
+    # authored cadence must also reach the output encoder explicitly.
+    if external_frames or output_fps is not None:
+        cmd += ["-r", str(output_fps or 30)]
     cmd += _h264_video_args(preview, video_encoder)
     if audio_label is not None:
         cmd += ["-c:a", "aac"]

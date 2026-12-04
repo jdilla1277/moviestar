@@ -34,6 +34,12 @@ encode/probe subprocess has a 15-second deadline. The check uses disposable
 It does not qualify Chrome painting, every codec/resolution, native playback,
 or Cloud workers. A VideoToolbox-capable Mac does not need x264.
 
+Spatial scene encoding declares the authored frame rate at both input and
+output. This prevents FFmpeg 7.0 from falling back to 25 fps after a complex
+filter graph even when RGB input is declared as 30 fps. The assembly and authored
+timeline stay on their existing clocks; missing frames are not repaired by
+relaxing validation.
+
 Spatial video rendering repeats this check for its selected encoder before
 producing scene frames; failure leaves existing delivery files intact. Dry-run
 does not encode. `ffmpeg_spatial_frame_check_failed` means the behavioral check

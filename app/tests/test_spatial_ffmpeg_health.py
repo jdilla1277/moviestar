@@ -6,6 +6,8 @@ from click.testing import CliRunner
 import pytest
 
 from moviestar import cli as cli_module
+from tests.test_spatial_render import project
+from tests.test_spatial_video import video_project
 
 
 def test_probe_counts_decoded_frames_through_encode_and_assembly(tmp_path):
@@ -92,10 +94,8 @@ def test_probe_deadline_becomes_actionable_failure(monkeypatch, tmp_path):
     assert 'timed out' in result['error']
 
 
-from tests.test_spatial_render import project
-
-
-def test_three_second_chrome_title_without_source_frames(project, tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode', ['title', 'cfr_video'])
+def test_three_second_chrome_scene_preserves_all_frames(project, tmp_path, monkeypatch, mode):
     from moviestar.spatial_layout import browser_available
     from tests.test_spatial_static import _static
     from tests.test_spatial_inspection import _save
@@ -107,11 +107,26 @@ def test_three_second_chrome_title_without_source_frames(project, tmp_path, monk
     spec['composition_canvas'].update(width=160, height=90)
     spec['spatial']['scenes']['title']['layout']['children'] = [
         spec['spatial']['scenes']['title']['layout']['children'][0]]
-    # The schema requires a registered source, but this scene references none.
+    # The schema requires a registered source even for a source-free title.
+    if mode == 'cfr_video':
+        import subprocess
+        source = tmp_path/'cfr.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+            'testsrc2=s=160x90:r=30:d=3', '-c:v', 'libx264', '-an', str(source)], check=True)
+        spec['sources'][0]['path'] = str(source)
+        metadata['sources'][0].update(path=str(source), duration={'seconds': 3}, fps=30)
+        scene = spec['composition'][0]
+        scene.pop('duration')
+        scene['slots'] = [{'slot': 'main', 'source': 'camera',
+                           'source_from': '0:00:00.000', 'source_to': '0:00:03.000'}]
+        spec['spatial']['scenes']['title']['layout']['children'] = [{
+            'id': 'footage', 'type': 'video', 'content': {'asset_id': 'camera'},
+            'layout': {'width': '100%', 'height': '100%'}, 'style': {'object_fit': 'cover'}}]
     _save(spec, metadata, tmp_path, monkeypatch)
-    def unexpected(*args, **kwargs):
-        raise AssertionError('source-free title tried to decode source footage')
-    monkeypatch.setattr(MediaSession, 'pixels', unexpected)
+    if mode == 'title':
+        def unexpected(*args, **kwargs):
+            raise AssertionError('source-free title tried to decode source footage')
+        monkeypatch.setattr(MediaSession, 'pixels', unexpected)
     result = CliRunner().invoke(cli_module.cli, ['export', '--out', 'title.mp4',
                                                 '--quiet', '--video-encoder', 'x264'])
     assert result.exit_code == 0, result.output
@@ -119,9 +134,6 @@ def test_three_second_chrome_title_without_source_frames(project, tmp_path, monk
         frames = list(source.decode(video=0))
     assert len(frames) == 90
     assert float(frames[-1].pts * frames[-1].time_base) == pytest.approx(89/30)
-
-
-from tests.test_spatial_video import video_project
 
 
 @pytest.mark.parametrize('command,args', [('export', []), ('watch', ['--from', '0', '--to', '.4'])])
@@ -160,3 +172,23 @@ def test_missing_legacy_text_filters_do_not_fail_spatial_encoding(monkeypatch):
             assert not capability['available']
             assert 'Chrome-painted' in capability['hint']
             assert 'legacy' in ' '.join(capability['blocks'])
+
+
+@pytest.mark.parametrize('fps', [24, 25, 30, 60, 30000/1001])
+def test_stream_preserves_frames_and_authored_cadence(tmp_path, fps):
+    import numpy as np
+    from moviestar.ffmpeg import render_layout_video
+    frames = (av.VideoFrame.from_ndarray(np.full((90, 160, 3), i*8, dtype='uint8'),
+               format='rgb24') for i in range(30))
+    output = tmp_path/'cadence.mp4'
+    render_layout_video([], str(output), (160, 90), 30/fps,
+                        output_fps=fps, frame_source=frames, progress_cb=lambda _: None)
+    with av.open(str(output)) as source:
+        duration = float(source.streams.video[0].duration * source.streams.video[0].time_base)
+        decoded = list(source.decode(video=0))
+        timestamps = [float(f.pts*f.time_base) for f in decoded]
+        pixels = [int(f.to_ndarray(format='rgb24')[45, 80, 0]) for f in decoded]
+    assert pixels == pytest.approx([i*8 for i in range(30)], abs=3)
+    assert len(timestamps) == 30
+    assert duration == pytest.approx(30/fps, abs=1e-5)
+    assert timestamps == pytest.approx([i/fps for i in range(30)], abs=1e-5)
