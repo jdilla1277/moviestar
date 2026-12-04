@@ -428,11 +428,21 @@ def _build_mix_layer_graph(
         if bounded_inputs:
             if track.get('loop', False):
                 raise ValueError('bounded audio inputs do not support looping')
-            track_windows.append({'start': source_from + placed_offset, 'duration': overlap_duration})
-            # Input seeks already select this exact source interval. Keep the
-            # same layer offsets, placement and gain/fade expressions below.
-            chain = f"[{input_index}:a]{normalize}"
+            seek_start = source_from + placed_offset
             local_trim_start = 0.0
+            decode_duration = overlap_duration
+            if track.get('media', {}).get('sample_rate') != AUDIO_MIX_SAMPLE_RATE:
+                # Resampling after an arbitrary input seek changes phase (e.g.
+                # a half 44.1k sample at a millisecond trim). Decode from an
+                # integer second with bounded filter lead/tail, then select
+                # the authored interval on the canonical 48k sample grid.
+                seek_start = max(0.0, math.floor(seek_start)-1)
+                local_trim_start = source_from+placed_offset-seek_start
+                decode_duration += local_trim_start+0.05
+            track_windows.append({'start': seek_start, 'duration': decode_duration})
+            # Input seeks bound decoding; select the exact normalized interval
+            # before the shared placement and gain/fade expressions below.
+            chain = f"[{input_index}:a]{normalize}"
         else:
             local_trim_start = placed_offset
         chain += (
@@ -580,8 +590,13 @@ def _finish_mix_graph(graph: dict) -> tuple[list[str], str]:
 def build_mix_audio_window_command(
     source_audio_path: str, output_path: str, audio_mix: dict, result_duration: float,
     *, source_audio_available: bool, window_start: float, window_duration: float,
+    output_trim_start: float = 0.0, output_duration: float | None = None,
 ) -> list[str]:
     """Lossless bounded audio only, using export's placement, gain and limiter."""
+    if output_duration is None:
+        output_duration = window_duration-output_trim_start
+    if output_trim_start < 0 or output_duration <= 0 or output_trim_start+output_duration > window_duration+1e-7:
+        raise ValueError('mix_audio: output trim must stay within the prepared window')
     graph = _build_mix_layer_graph(audio_mix, result_duration,
         source_audio_available=source_audio_available, window_start=window_start,
         window_duration=window_duration, bounded_inputs=True)
@@ -589,9 +604,16 @@ def build_mix_audio_window_command(
     for path, window in zip(graph['track_inputs'], graph['track_windows']):
         cmd += ['-ss', _audio_number(window['start']), '-t', _audio_number(window['duration']), '-i', path]
     parts, label = _finish_mix_graph(graph)
+    if output_trim_start or output_duration != window_duration:
+        # Trim after both sidechain compression and mastering, preserving their
+        # warmed state. Integer samples avoid rounding a block-aligned lead-in.
+        first = round(output_trim_start*AUDIO_MIX_SAMPLE_RATE)
+        last = first+round(output_duration*AUDIO_MIX_SAMPLE_RATE)
+        parts.append(f'[{label}]atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS[review_window]')
+        label = 'review_window'
     return cmd + ['-filter_complex', ';'.join(parts), '-map', f'[{label}]', '-vn',
         '-c:a', 'pcm_f32le', '-ar', str(AUDIO_MIX_SAMPLE_RATE), '-ac', '2',
-        '-t', _audio_number(window_duration), '-map_metadata', '-1', output_path]
+        '-t', _audio_number(output_duration), '-map_metadata', '-1', output_path]
 
 
 def build_mix_audio_command(

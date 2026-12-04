@@ -204,7 +204,7 @@ per span or more than six players across the window are rejected. Transitions el
 project do not block an otherwise supported window. The chosen sources must have
 no source edit operations. Edits on unrelated sources and unplaced live caption tracks do not block
 this window. Up to two independent audio tracks and source/track gain, mute and edge fades are
-supported as described below. Looping, ducking, more than two audible
+supported as described below, including speech-preset ducking. Looping, more than two audible
 independent tracks, held media and speed changes outside the bounded profile below
 remain unsupported. Ordinary unit-speed spans after
 a hold elsewhere in the scene can be reviewed with their original scene clock.
@@ -321,12 +321,26 @@ frame, fonts, images and canonical layout before it becomes current.
 Native review can play up to two independently placed audio tracks alongside routed
 source audio, including overlapping dialogue and music. Use the existing `audio add`, `audio source`, `audio dump` /
 `audio set` and `undo` commands. Source/track gain, mute and edge fades, selected source
-ranges and result-time placement retain their export meaning. Looping,
-ducking and more than two audible independent tracks in the selected window
-remain unsupported and fail explicitly.
+ranges and result-time placement retain their export meaning. Speech-preset
+signal-driven ducking uses the canonical export compressor, including nested
+sidechains. Ducked routed source audio currently requires 48 kHz; independent
+tracks qualify at 44.1 or 48 kHz. Looping remains unsupported and fails explicitly.
 
-An edited mix, or any multi-scene cut preview, prepares only the selected
-window as lossless stereo 48 kHz PCM,
+Ducked windows prepare five seconds of audio history per dependency stage,
+aligned to export audio blocks and placement delays. The history is discarded
+after compression and limiting, so seeking preserves attack/release behavior
+within the PCM fidelity gate instead of briefly playing an unducked bed.
+Preparation is capped at 20.064 result seconds and 32 routed audio spans;
+the visible window remains at most ten seconds. Non-48 kHz independent tracks
+decode at most another 2.05 source seconds for resampler lead-in/tail, then
+trim on the canonical sample grid. At most two audible independent
+tracks may overlap the window plus history. Retimed history must stay within one
+resolved source-audio span of at most ten seconds. Uncovered cases fail with the
+same explicit rendered fallback. Edits and undo prepare the saved mix anew;
+no compressor state is carried from a superseded edit.
+
+An edited mix, or any multi-scene cut preview, prepares the selected
+window (plus bounded history for ducking) as lossless stereo 48 kHz PCM,
 using the canonical export source ranges. An edited mix uses the export layer
 graph and limiter; a default source-only edit stays passthrough-equivalent,
 without adding a limiter or changing peaks. Pictures still play from

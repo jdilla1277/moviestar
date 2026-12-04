@@ -58,7 +58,7 @@ def test_source_gain_without_extra_tracks_also_uses_canonical_audio(pip_project)
 
 
 @pytest.mark.parametrize('change,reason',[
-    ('loop','loop'),('ducking','ducking')])
+    ('loop','loop')])
 def test_first_audio_profile_rejects_uncovered_mix_features(pip_project,change,reason):
     spec,_,root=dialogue_project(pip_project)
     if change=='loop':spec['audio_mix']['tracks'][0]['loop']=True

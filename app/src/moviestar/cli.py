@@ -1277,8 +1277,8 @@ def preview(from_tc, to_tc, port, open_browser, mode):
     Audio continues through camera cuts. Uniform 1–1.5× spatial speed-ups support
     one footage slot and one visible video within one paced span. Routed
     source-audio spans are limited to ten result seconds in that profile.
-    Looping, ducking and rotated
-    preset text still require rendered mode.
+    Speech-preset ducking uses bounded audio history, including across cuts.
+    Looping and rotated preset text still require rendered mode.
     Unsupported native projects fail explicitly; retry with --mode rendered.
     No account, upload, or cloud render is required. The URL works on this
     machine only. Edit with the existing CLI in another terminal.

@@ -9,7 +9,7 @@ import json
 from math import nextafter
 from pathlib import Path
 
-from moviestar.native_audio import MAX_AUDIBLE_TRACKS
+from moviestar.native_audio import MAX_AUDIBLE_TRACKS, MAX_PREPARATION_SECONDS, MAX_PREPARATION_SPANS
 from moviestar.frame_grid import is_frame_aligned
 from moviestar.timecodes import TIMING_EPSILON_S
 from moviestar.resolved import resolve_project
@@ -31,6 +31,8 @@ PROFILE = {"name": "native", "transport": "native-browser", "max_window_s": 10,
            "min_fps": 24, "max_fps": 60, "max_segments": 3, "min_videos_per_segment": 0, "max_videos_per_segment": 3,
            "max_videos_per_cut_segment": 3, "max_video_players": 6,
            "max_independent_audio_tracks": MAX_AUDIBLE_TRACKS,
+           "audio_ducking_presets": ["speech"], "ducking_routed_sample_rates": [48000], "max_audio_preparation_s": MAX_PREPARATION_SECONDS,
+           "max_audio_preparation_spans": MAX_PREPARATION_SPANS,
            "fallback_mode": "rendered"}
 
 

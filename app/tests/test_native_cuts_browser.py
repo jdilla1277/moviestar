@@ -12,11 +12,21 @@ from moviestar.spatial_layout import browser_available, _chrome_path
 
 
 @pytest.mark.skipif(not browser_available(),reason='Chrome and Node required')
-@pytest.mark.parametrize('offsets,surround',[((1,0,4),False),((5,5,4),False),((1,0,4),True)])
-def test_actual_native_cuts_keep_source_frames_and_audio_continuity(tmp_path,offsets,surround):
+@pytest.mark.parametrize('offsets,surround,ducking',[((1,0,4),False,False),((5,5,4),False,False),((1,0,4),True,False),((1,0,4),False,True)])
+def test_actual_native_cuts_keep_source_frames_and_audio_continuity(tmp_path,offsets,surround,ducking):
     repo=Path(__file__).parents[2]
     root=tmp_path/'project'
     subprocess.run([sys.executable,str(repo/'experiments/live_browser_preview/cuts.py'),'--out',str(root),'--offsets',*(str(x) for x in offsets)],check=True,capture_output=True,text=True,timeout=40)
+    if ducking:
+        from moviestar.spec import load_spec, save_spec
+        bed = root/'bed.wav'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','aevalsrc=0.001|-0.001:s=48000:d=9',
+                        '-c:a','pcm_f32le',str(bed)],check=True,timeout=10)
+        spec = load_spec(root)
+        spec['audio_mix']['tracks'] = [{'id':'bed','kind':'music','path':str(bed),'at':'0:00:00.000',
+            'source_from':'0:00:00.000','source_to':'0:00:09.000','gain_db':0,'muted':False,'loop':False,
+            'fade_in':0,'fade_out':0,'ducking':{'under':['source'],'preset':'speech'}}]
+        save_spec(spec,cwd=root)
     if surround:
         # Put the original cue signal in FC and original pilot in FR before
         # the final AAC encode. Re-encoding the already-lossy stereo mix can
@@ -49,7 +59,7 @@ const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 const {assertPresentedSegment}=await import(FRAME_AUDIT);
 const exceptions=[];b.socket.addEventListener('message',event=>{const message=JSON.parse(event.data);if(message.method==='Runtime.exceptionThrown')exceptions.push(message.params.exceptionDetails);});
 try{
- await b.send('Page.navigate',{url:URL+'?audit=1'});
+ await b.send('Page.navigate',{url:URL+'?audit=1'+(DUCKING?'&audit_pcm=1':'')});
  await b.wait('window.movieStarPreview?.is_current',20000);
  for(const [at,segment,barcode] of [[0,0,OFFSETS[0]*30],[3-1/30,0,(OFFSETS[0]+3)*30-1],[3,1,OFFSETS[1]*30],[3+1/30,1,OFFSETS[1]*30+1],[6-1/30,1,(OFFSETS[1]+3)*30-1],[6,2,120],[6+1/30,2,121]]){
   const sample=await b.evaluate(`(async()=>{const api=window.movieStarPreview.stage;await api.seek(${at});return api.snapshot();})()`);
@@ -64,6 +74,10 @@ try{
    return api.metrics.initial_presented.find(item=>JSON.stringify(item.path)===JSON.stringify(api.packet.video_path));
   })};
  })()`);
+ if(DUCKING){
+  const plane=await b.evaluate('window.movieStarPreview.stage.packet.audio_plane');
+  await writeFile(OUT+'/reference.wav',Buffer.from(await(await fetch(URL+'assets/'+plane.asset)).arrayBuffer()));
+ }
  await writeFile(OUT+'/playback.json',JSON.stringify(m));
  assert.deepEqual(exceptions,[],'No uncaught browser exceptions');
  for(const events of m.child_transport_events){
@@ -99,6 +113,22 @@ try{
  let gap=0,maxGap=0;for(let i=firstBlock;i<=last;i++){gap=blocks[i].rms<.001?gap+blocks[i].duration:0;maxGap=Math.max(maxGap,gap);}
  assert.ok(maxGap<=Math.max(...blocks.map(block=>block.duration))+1e-6,`No silent gap longer than one audio quantum: ${maxGap*1000}ms`);
  const final=await b.evaluate('window.movieStarPreview.stage.snapshot()');assert.equal(final.source.number,209,'Hold the final expected frame');
+ if(DUCKING){
+  const {execFileSync}=await import('node:child_process');
+  const original=await b.evaluate('window.movieStarPreview.stage.packet.state_id');
+  const revisions=[];
+  for(const args of [['audio','source','--gain-db','-6'],['undo']]){
+   const previous=await b.evaluate('window.movieStarPreview.current.request_id');
+   const begin=performance.now();
+   execFileSync(PYTHON,['-m','moviestar.cli',...args],{cwd:ROOT});
+   await b.wait(`window.movieStarPreview.is_current&&window.movieStarPreview.current.request_id!==${JSON.stringify(previous)}`,10000);
+   const elapsed=performance.now()-begin;
+   assert.ok(elapsed<3000,`Ducked mix edit/undo preparation: ${elapsed}ms`);
+   revisions.push({elapsed_ms:elapsed,state_id:await b.evaluate('window.movieStarPreview.stage.packet.state_id')});
+  }
+  assert.notEqual(revisions[0].state_id,original);assert.equal(revisions[1].state_id,original);
+  await writeFile(OUT+'/edits.json',JSON.stringify(revisions));
+ }
  // Restart after completion and pause immediately; no late handoff may restart audio.
  await b.click('#restart');await b.click('#play');await b.click('#pause');
  assert.equal(await b.evaluate('window.movieStarPreview.stage.paused'),true);
@@ -111,10 +141,16 @@ try{
 
 }finally{await b.close();}
 '''
-            values={'FRAME_AUDIT':(repo/'experiments/live_browser_preview/presented_frames.mjs').as_uri(),'HELPER':(repo/'experiments/live_browser_preview/browser.mjs').as_uri(),'CHROME':chrome,'OFFSETS':list(offsets),'OUT':str(tmp_path/'browser'),'URL':url}
+            values={'FRAME_AUDIT':(repo/'experiments/live_browser_preview/presented_frames.mjs').as_uri(),'HELPER':(repo/'experiments/live_browser_preview/browser.mjs').as_uri(),'CHROME':chrome,'OFFSETS':list(offsets),'OUT':str(tmp_path/'browser'),'URL':url,'DUCKING':ducking,'PYTHON':sys.executable,'ROOT':str(root)}
             prefix=''.join('const '+key+'='+json.dumps(value)+';\n' for key,value in values.items())
             result=subprocess.run(['node','--input-type=module','-e',prefix+script],capture_output=True,text=True,timeout=45)
             assert result.returncode==0,result.stdout+result.stderr
+            if ducking:
+                import importlib.util
+                helper=importlib.util.spec_from_file_location('pcm_reference',repo/'experiments/live_browser_preview/pcm_reference.py')
+                module=importlib.util.module_from_spec(helper);helper.loader.exec_module(module)
+                metrics=json.loads((tmp_path/'browser/playback.json').read_text())
+                module.verify_pcm_reference({'metrics':metrics},tmp_path/'browser/reference.wav',duration=9)
         finally:
             server.terminate()
             try:server.wait(timeout=9)
