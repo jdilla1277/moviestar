@@ -13030,6 +13030,10 @@ class TestOverlays:
                             "from": "1",
                             "to": "9",
                             "text": "Earlier cue with later end",
+                            "tokens": [
+                                {"text": word, "from": str(index + 1), "to": str(index + 2)}
+                                for index, word in enumerate("Earlier cue with later end".split())
+                            ],
                             "position": {"preset": "bottom"},
                             "style": {"preset": "social-bold"},
                             "highlight": {
