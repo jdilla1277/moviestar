@@ -5,18 +5,25 @@ import math
 from pathlib import Path
 import subprocess
 
-from moviestar.audio_surface import resolve_audio_mix
+from moviestar.audio_surface import default_audio_mix, resolve_audio_mix
 from moviestar.ffmpeg import (_audio_from_filter_parts, build_mix_audio_window_command,
-    AUDIO_MIX_SAMPLE_RATE, AUDIO_MIX_CHANNEL_LAYOUT, AUDIO_MIX_SAMPLE_FORMAT)
+    AUDIO_MIX_SAMPLE_RATE, AUDIO_MIX_CHANNEL_LAYOUT, AUDIO_MIX_SAMPLE_FORMAT,
+    AUDIO_MIX_LIMITER_ATTACK_MS)
 
 
 MAX_AUDIBLE_TRACKS = 2
 # speech is the only canonical preset (250 ms release). Twenty release
 # constants per dependency stage put reset-state error below the PCM gate.
-# At most two external tracks bound the graph to two stages and ~20s total.
+# At most two external tracks bound the graph to two stages and ~20s total,
+# plus block alignment and the canonical limiter's future lookahead.
 DUCKING_HISTORY_PER_STAGE = 5.0
-MAX_PREPARATION_SECONDS = 20.064
+LIMITER_LOOKAHEAD_SECONDS = AUDIO_MIX_LIMITER_ATTACK_MS/1000
+MAX_PREPARATION_SECONDS = 20.064 + LIMITER_LOOKAHEAD_SECONDS
 MAX_PREPARATION_SPANS = 32
+
+
+def _uses_limiter(mix):
+    return bool(mix['tracks']) or mix['source_audio'] != default_audio_mix()['source_audio']
 
 
 def preparation_start(mix, start, end=None):
@@ -51,11 +58,14 @@ def compile_audio(snapshot, timeline, start, end, fail):
             base_dir=root,probe_audio=probe_audio,timeline=timeline)
     except ValueError as exc:
         fail(str(exc))
-    prep_start = preparation_start(mix, start, end)
-    if end-prep_start > MAX_PREPARATION_SECONDS:
+    # The latency-compensated limiter still needs real future samples. Include
+    # their routed spans and tracks in admission, then trim only after mastering.
+    prep_end = min(timeline.duration_s, end+LIMITER_LOOKAHEAD_SECONDS) if _uses_limiter(mix) else end
+    prep_start = preparation_start(mix, start, prep_end)
+    if prep_end-prep_start > MAX_PREPARATION_SECONDS:
         fail('ducking history exceeds the bounded native audio preparation budget')
     preparation_tracks = [t for t in mix['tracks'] if not t['muted']
-        and t['placed_range']['from']['seconds'] < end
+        and t['placed_range']['from']['seconds'] < prep_end
         and t['placed_range']['to']['seconds'] > prep_start]
     if len(preparation_tracks) > MAX_AUDIBLE_TRACKS:
         fail('native review supports at most two independent audible tracks including ducking history')
@@ -82,11 +92,11 @@ def compile_audio(snapshot, timeline, start, end, fail):
     operated={source['id']for source in spec['sources']if source.get('operations')}
     pieces=[]
     checked_audio_sources = set()
-    prep_spans = timeline.spans_overlapping(prep_start,end)
+    prep_spans = timeline.spans_overlapping(prep_start,prep_end)
     if len(prep_spans) > MAX_PREPARATION_SPANS:
         fail('ducking history exceeds the bounded native audio span budget')
     for span in prep_spans:
-        left,right=max(prep_start,span.start_s),min(end,span.end_s)
+        left,right=max(prep_start,span.start_s),min(prep_end,span.end_s)
         route=span.audio
         audible=not mix['source_audio']['muted'] and bool(metadata.get(route.source_id,{}).get('audio_codec'))
         if audible and route.source_id in operated:
@@ -119,20 +129,25 @@ def compile_audio(snapshot, timeline, start, end, fail):
     if len(pieces) != 1 and any(abs(p.get('speed',1)-1)>1e-8 for p in pieces):
         fail('retimed ducking history requires one resolved audio span')
     job={'kind':'audio_job','mix':mix,'source_pieces':pieces,'duration':end-start,
-        'result_duration':timeline.duration_s,'window_start':start,'preparation_start':prep_start}
+        'result_duration':timeline.duration_s,'window_start':start,'preparation_start':prep_start,
+        'preparation_end':prep_end}
     identity=sha256(json.dumps(job,sort_keys=True).encode()).hexdigest()[:24]
     plane={'job':identity,'duration':end-start,'sample_rate':AUDIO_MIX_SAMPLE_RATE,'channels':2,
         'result_duration':timeline.duration_s,'source_audio':mix['source_audio'],'tracks':selected,
-        'preparation_range':{'from':prep_start,'to':end},'history_s':start-prep_start,
+        'preparation_range':{'from':prep_start,'to':prep_end},'history_s':start-prep_start,
         'source_ranges':[{k:v for k,v in p.items() if k!='path'} for p in pieces]}
     return plane,(identity,job)
 
 
 def prepare_audio(job,directory):
-    """Prepare <=10s output plus bounded compressor history using export audio."""
+    """Prepare <=10s output plus bounded compressor history/limiter lookahead."""
     prep_start = job.get('preparation_start',job['window_start'])
-    prep_duration = job['window_start']+job['duration']-prep_start
-    if not 0 < job['duration'] <= 10 or not 0 <= prep_start <= job['window_start'] or prep_duration > MAX_PREPARATION_SECONDS:
+    end = job['window_start']+job['duration']
+    prep_end = job.get('preparation_end',end)
+    prep_duration = prep_end-prep_start
+    if (not 0 < job['duration'] <= 10 or not 0 <= prep_start <= job['window_start']
+            or prep_duration > MAX_PREPARATION_SECONDS or not end <= prep_end <= end+LIMITER_LOOKAHEAD_SECONDS
+            or prep_end > job['result_duration']+1e-7):
         raise ValueError('Native audio preparation exceeds its bounded budget; use --mode rendered.')
     directory=Path(directory);directory.mkdir()
     base=directory/'routed.wav';output=directory/'mix.wav'
@@ -165,8 +180,7 @@ def prepare_audio(job,directory):
         subprocess.run(args,check=True,capture_output=True,timeout=20)
         # Default export audio is passthrough-equivalent, without the edited
         # mix limiter. Keep its samples/peaks and avoid a second FFmpeg process.
-        from moviestar.audio_surface import default_audio_mix
-        if not job['mix']['tracks'] and job['mix']['source_audio']==default_audio_mix()['source_audio']:
+        if not _uses_limiter(job['mix']):
             base.replace(output)
             return output
         command=build_mix_audio_window_command(str(base),str(output),job['mix'],job['result_duration'],

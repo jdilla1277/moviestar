@@ -330,11 +330,13 @@ Ducked windows prepare five seconds of audio history per dependency stage,
 aligned to export audio blocks and placement delays. The history is discarded
 after compression and limiting, so seeking preserves attack/release behavior
 within the PCM fidelity gate instead of briefly playing an unducked bed.
-Preparation is capped at 20.064 result seconds and 32 routed audio spans;
+Edited mixes also prepare five milliseconds of limiter lookahead, clipped at
+project end and discarded after limiting, to preserve the final window samples.
+Preparation is capped at 20.069 result seconds and 32 routed audio spans;
 the visible window remains at most ten seconds. Non-48 kHz independent tracks
 decode at most another 2.05 source seconds for resampler lead-in/tail, then
 trim on the canonical sample grid. At most two audible independent
-tracks may overlap the window plus history. Retimed history must stay within one
+tracks may overlap the window plus history and lookahead. Retimed preparation must stay within one
 resolved source-audio span of at most ten seconds. Uncovered cases fail with the
 same explicit rendered fallback. Edits and undo prepare the saved mix anew;
 no compressor state is carried from a superseded edit.

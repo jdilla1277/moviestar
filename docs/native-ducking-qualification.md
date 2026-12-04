@@ -3,13 +3,14 @@
 Native review uses the existing authored mix and shared export layer graph for
 speech-preset ducking. The visible window remains at most ten seconds. Its
 bounded audio preparation includes five seconds of compressor history per
-nested dependency stage, then trims after the canonical limiter. Cuts share
+nested dependency stage and five milliseconds of limiter lookahead (clipped
+at project end), then trims after the canonical limiter. Cuts share
 one prepared PCM stream. Changes and undo build a fresh stream for saved intent.
 
 The admitted profile requires 48 kHz routed source audio and 44.1 or 48 kHz
-independent tracks. It retains two independent audible tracks, including history,
-and rejects looping. Preparation is capped at 20.064 result seconds and 32
-routed spans. Retimed source history requires one span of at most ten result
+independent tracks. It retains two independent audible tracks across history,
+window and lookahead, and rejects looping. Preparation is capped at 20.069
+result seconds and 32 routed spans. Retimed source preparation requires one span of at most ten result
 seconds. Independent resampling decodes at most 2.05 additional source seconds
 per track, preserving resampler phase before selecting the canonical sample grid.
 Uncovered cases retain the explicit `--mode rendered` fallback.
@@ -18,14 +19,16 @@ Uncovered cases retain the explicit `--mode rendered` fallback.
 
 ```sh
 bin/test tests/test_native_ducking.py tests/test_native_audio.py \
-  tests/test_native_audio_fades.py tests/test_native_audio_tracks.py -q
+  tests/test_native_audio_fades.py tests/test_native_audio_tracks.py \
+  tests/test_native_audio_lookahead.py -q
 bin/test tests/test_native_cuts_browser.py -k offsets3 -q
 bin/preflight
 ```
 
 The PCM cases compare opening windows, seeks within attacks/releases, late
-seeks, final fades, stereo signals and nested sidechains against slices of a
-full-duration export layer graph with the canonical limiter. Both 44.1 and
+seeks, final fades, stereo signals, limiter-active window ends and nested
+sidechains against slices of a full-duration export layer graph with the
+canonical limiter. Both 44.1 and
 48 kHz independent PCM and AAC inputs are exercised, including a positive
 AAC container timestamp origin; routed reference audio is 48 kHz.
 Maximum sample error remains below `1e-5`; no threshold is relaxed. Descriptor
