@@ -9,6 +9,8 @@ import sys
 import time
 
 
+EXPECTED_MEDIA = {'alice.mp4','bob.mp4','casey.mp4'}
+
 def run_pair(out, *, driver=None, timeout_s=240):
     out=Path(out).resolve();out.mkdir(parents=True,exist_ok=False)
     driver=driver or [sys.executable,str(Path(__file__).with_name('interview_benchmark.py'))]
@@ -29,16 +31,21 @@ def run_pair(out, *, driver=None, timeout_s=240):
             except OSError as exc:
                 record.update(exit_code=None,error=str(exc))
         record['elapsed_s']=time.monotonic()-started
-        project=out/label/'history-50/project'
+        project=out/label/'history-50/project/media'
         record['media_sha256']={p.name:sha256(p.read_bytes()).hexdigest()
                                for p in sorted(project.glob('*.mp4'))}
+        record['media_complete']=set(record['media_sha256'])==EXPECTED_MEDIA
+        if not record['media_complete']:
+            record['media_error']='Expected exactly alice.mp4, bob.mp4 and casey.mp4 in project/media'
         result['trials'].append(record)
-        if record['exit_code']!=0:
+        if record['exit_code']!=0 or not record['media_complete']:
             result['exit_code']=1
         # Persist the first outcome before the second trial, including failure.
         (out/'comparison.json').write_text(json.dumps(result,indent=2))
     media=[r['media_sha256']for r in result['trials']]
-    result['generated_media_identical']=media[0]==media[1] if all(media) else None
+    result['generated_media_identical']=all(r['media_complete']for r in result['trials']) and media[0]==media[1]
+    if not result['generated_media_identical']:
+        result['exit_code']=1
     (out/'comparison.json').write_text(json.dumps(result,indent=2))
     return result
 
