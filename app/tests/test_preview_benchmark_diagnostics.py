@@ -8,11 +8,12 @@ import subprocess
 import pytest
 
 
-def test_benchmark_diagnostics_preserve_command_and_preview_failures():
+@pytest.mark.parametrize("name", ["diagnostics", "playback_trace"])
+def test_benchmark_diagnostics_preserve_command_and_preview_failures(name):
     node = shutil.which('node')
     if node is None:
         pytest.skip('Node.js is required for the browser benchmark diagnostics')
-    suite = Path(__file__).parents[2] / 'experiments/live_browser_preview/tests/diagnostics.test.mjs'
+    suite = Path(__file__).parents[2] / f'experiments/live_browser_preview/tests/{name}.test.mjs'
     result = subprocess.run([node, '--test', str(suite)], capture_output=True, text=True, timeout=40)
     assert result.returncode == 0, result.stdout + result.stderr
 

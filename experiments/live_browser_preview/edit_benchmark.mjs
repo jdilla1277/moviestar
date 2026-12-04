@@ -1,11 +1,12 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {Browser} from './browser.mjs';
+import {withPlaybackTrace} from './playback_trace.mjs';
 import {startCommand,observeEdit,previewProbeExpression} from './diagnostics.mjs';
 import {describeAudioClocks} from './audio_clock_report.mjs';
 import {semanticPacket,checkSnapshot,completeVideoQuality}from './edit_semantics.mjs';
 const [url,root,out,python,chrome]=process.argv.slice(2),fixture=JSON.parse(await readFile(join(out,'case.json'),'utf8'));
-const result={edits:[],edit_attempts:[],problems:[],browser_exceptions:[]};
+const result={edits:[],edit_attempts:[],problems:[],browser_exceptions:[],media_events:[],omitted_media_events:0};
 const persist=()=>writeFile(join(out,'browser-report.json'),JSON.stringify(result,null,2));
 const browser=await Browser.launch(chrome,out);
 function probe(expected,at=.2){
@@ -57,12 +58,18 @@ function probe(expected,at=.2){
 async function checkPlayback(label,wanted){
   const report={label};
   for(const at of [0,1,2,3,4,0])await browser.evaluate('window.moviestarLive.stage.seek('+at+')');
-  await browser.click('#play');
-  await browser.wait('window.moviestarLive.stage.metrics.finished||window.moviestarLive.stage.error',12000);
+  const play=async()=>{
+    await browser.click('#play');
+    await browser.wait('window.moviestarLive.stage.metrics.finished||window.moviestarLive.stage.error',12000);
+  };
+  if(process.env.MOVIESTAR_PLAYBACK_TRACE==='1'){
+    report.trace=label+'-playback-trace.json.gz';
+    await withPlaybackTrace(browser,join(out,report.trace),play);
+  }else await play();
   const playback=await browser.evaluate('window.moviestarLive.stage.metrics');
   report.child_metrics=await browser.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.moviestarLiveStage.metrics)`);
   playback.video_quality=await browser.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].flatMap(f=>f.contentWindow.moviestarLiveStage.metrics.video_quality??[])`);
-  if(playback.error||playback.stalls||!completeVideoQuality(wanted,playback.video_quality))result.problems.push('Audio playback failed/stalled/dropped');
+  if(playback.error||playback.stalls||!completeVideoQuality(wanted,playback.video_quality))result.problems.push(label+': Audio playback failed/stalled/dropped: '+JSON.stringify({error:playback.error,stalls:playback.stalls,video_quality:playback.video_quality}));
   if(fixture.spatial_caption_playback){
     const packets=wanted.segments?wanted.segments.map(s=>s.packet):[wanted];
     const observed=wanted.segments?report.child_metrics:[playback];
@@ -102,7 +109,10 @@ async function checkPlayback(label,wanted){
 }
 
 try{
-  browser.socket.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.method==='Runtime.exceptionThrown')result.browser_exceptions.push(m.params.exceptionDetails);});
+  browser.socket.addEventListener('message',event=>{const m=JSON.parse(event.data);if(m.method==='Runtime.exceptionThrown')result.browser_exceptions.push(m.params.exceptionDetails);
+    if(m.method?.startsWith('Media.')){
+      if(result.media_events.length<2000)result.media_events.push(m);else result.omitted_media_events++;
+    }});
   await persist();await browser.send('Media.enable');await browser.send('Page.navigate',{url:url+'?audit=1'});
   await browser.wait('window.moviestarLive?.is_current',20000);
   await browser.send('Emulation.setDeviceMetricsOverride',{width:Math.max(1280,fixture.canvas.width+100),height:Math.max(1000,fixture.canvas.height+500),deviceScaleFactor:1,mobile:false});
