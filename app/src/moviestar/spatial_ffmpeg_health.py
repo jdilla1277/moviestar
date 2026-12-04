@@ -43,8 +43,16 @@ def probe_spatial_encoding(encoder, *, directory=None):
     An explicit directory is reserved for retaining diagnostic evidence in tests.
     """
     if directory is None:
-        with tempfile.TemporaryDirectory(prefix='moviestar-ffmpeg-check-') as folder:
-            return probe_spatial_encoding(encoder, directory=folder)
+        report = {'status': 'failed', 'encoder': encoder, 'stages': []}
+        try:
+            with tempfile.TemporaryDirectory(prefix='moviestar-ffmpeg-check-') as folder:
+                report = probe_spatial_encoding(encoder, directory=folder)
+        except OSError as exc:
+            report['status'] = 'failed'
+            # Preserve a primary encode/probe error if cleanup also failed.
+            report.setdefault('error', f'Could not use temporary storage for the frame check: {exc}')
+            report['temporary_storage_error'] = str(exc)
+        return report
     folder = Path(directory)
     scene, assembled = folder/'scene.mp4', folder/'assembled.mp4'
     report = {'status': 'failed', 'encoder': encoder, 'stages': []}
@@ -79,5 +87,6 @@ def check_spatial_encoding(encoder):
         raise FFmpegCapabilityError('ffmpeg_spatial_frame_check_failed',
             'FFmpeg failed the spatial frame-count/timing check: '+report.get('error', 'unknown failure'),
             "Run 'moviestar doctor' to inspect the encode/assembly evidence. "
-            'Use a build and encoder that pass the behavioral check; no version cutoff is assumed.')
+            'Ensure temporary storage is writable and has free space. Use a build and encoder '
+            'that pass the behavioral check; no version cutoff is assumed.')
     return report

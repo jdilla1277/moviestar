@@ -192,3 +192,35 @@ def test_stream_preserves_frames_and_authored_cadence(tmp_path, fps):
     assert len(timestamps) == 30
     assert duration == pytest.approx(30/fps, abs=1e-5)
     assert timestamps == pytest.approx([i/fps for i in range(30)], abs=1e-5)
+
+
+def test_unwritable_temporary_storage_is_a_structured_check_failure(monkeypatch):
+    from moviestar import spatial_ffmpeg_health as health
+    from tests.test_doctor import _report
+    def unavailable(*args, **kwargs):
+        raise PermissionError('temporary storage is not writable')
+    monkeypatch.setattr(health.tempfile, 'TemporaryDirectory', unavailable)
+    monkeypatch.setattr(cli_module, 'ffmpeg_capability_report', _report)
+    result = CliRunner().invoke(cli_module.cli, ['doctor'])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data['status'] == 'degraded'
+    assert data['spatial_encoding']['status'] == 'failed'
+    assert 'temporary storage' in data['spatial_encoding']['error']
+
+
+def test_temporary_cleanup_error_does_not_hide_encode_failure(monkeypatch, tmp_path):
+    from moviestar import spatial_ffmpeg_health as health
+    class Temporary:
+        def __enter__(self):
+            return tmp_path
+        def __exit__(self, *args):
+            raise OSError('cleanup failed')
+    monkeypatch.setattr(health.tempfile, 'TemporaryDirectory', lambda **kwargs: Temporary())
+    def fail(*args, **kwargs):
+        raise RuntimeError('primary encoder failure')
+    monkeypatch.setattr(health, '_run', fail)
+    result = health.probe_spatial_encoding('x264')
+    assert result['status'] == 'failed'
+    assert result['error'] == 'primary encoder failure'
+    assert result['temporary_storage_error'] == 'cleanup failed'
