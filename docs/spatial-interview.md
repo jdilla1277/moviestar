@@ -30,6 +30,11 @@ Bob through offset+3, Casey through offset+4. The helper indexes those files
 without modifying them or running transcription. The native profile still
 requires compatible MP4 media and matching frame rates.
 
+Model `frame`, `layout` and `preview` commands use `H:MM:SS.mmm` for `--at`
+(for example, `0:00:00.500`), matching saved spec timecodes. They do not accept
+bare seconds. Top-level `preview --from/--to` and `watch --from/--to` also accept
+seconds, as shown below.
+
 ## Make local and shared changes
 
 Start fast native review of the first scene, then leave that terminal running:
@@ -62,7 +67,7 @@ state; selecting a historical preview alone does not undo an edit.
 
 ```sh
 moviestar scenes set scenes-640x360.json
-moviestar composition model preview --at 0.5 --out landscape.png
+moviestar composition model preview --at 0:00:00.500 --out landscape.png
 moviestar undo
 ```
 
@@ -113,6 +118,22 @@ both portrait and landscape outputs. Generated bars/beeps verify clocks and
 routing; real interview speech, face framing and lip sync still need a human
 review with representative recordings.
 
+## Capture review output for agents
+
+`watch` writes one JSON response to stdout and render progress to stderr. Keep
+them separate when collecting machine-readable results; do not use `2>&1`:
+
+```sh
+moviestar watch --from 0 --to 1 --out review.mp4 --dry-run > review-plan.json 2> review-plan.log
+moviestar watch --from 0 --to 1 --out review.mp4 > review.json 2> review.log
+```
+
+The dry-run checks model, timing and audio without launching Chrome or decoding
+media. Actual rendering additionally checks per-frame assets and glyph bounds.
+`watch` has no `--quiet` switch; inspect the stderr log for progress or discard it
+with `2>/dev/null` when desired. This walkthrough covers local spatial editing,
+not Cloud admission or rendering parity.
+
 ## Change the cut after composing
 
 Scene edits preserve the arrangement by **scene ID**. Start from the helper's
@@ -131,7 +152,7 @@ Save a changed document and inspect the resulting scene before continuing:
 ```sh
 moviestar scenes set changed-scenes.json --dry-run
 moviestar scenes set changed-scenes.json
-moviestar composition model preview --at 0.5 --out changed.png
+moviestar composition model preview --at 0:00:00.500 --out changed.png
 moviestar undo
 ```
 

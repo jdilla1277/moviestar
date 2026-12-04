@@ -12,6 +12,11 @@ named composition scene ID. Older specs without `spatial` continue to work.
 The frame command also resolves the current scene and each video element's
 source position on the existing result clock. `model layout` measures a
 supported CSS layout subset in local Chrome and can draw a labeled layout PNG.
+
+Model `frame`, `layout` and `preview` require `--at` in `H:MM:SS.mmm` form
+(for example, `0:00:00.500`), matching saved spec timecodes; bare seconds are
+not accepted by these commands.
+
 `model preview` fills those positions with real video, images, text, and shapes.
 Standard `screenshot` and thumbnail `inspect` use that same spatial frame for
 scenes with a visual tree, including scenes without footage slots.
