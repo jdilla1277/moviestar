@@ -25598,6 +25598,11 @@ def undo(
                 )
         try:
             new_spec, popped = pop_revision(spec)
+            # A revision can restore the timeline independently of its derived
+            # cue cache. Refresh against the restored clock before persisting;
+            # readers should not have to repair an undo's saved caption state.
+            # Frozen tracks and manual cues are intentionally left untouched.
+            new_spec = _refresh_caption_tracks(project, new_spec)
         except SpecValidationError as exc:
             _error_exit("undo", str(exc))
         try:
