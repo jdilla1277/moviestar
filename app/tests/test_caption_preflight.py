@@ -206,6 +206,31 @@ def test_selected_early_window_ignores_bad_late_cues(caption_project, tmp_path, 
     assert caption_diagnostics(project,spec,0,10) == []
 
 
+@pytest.mark.parametrize('preset_incoming', [False, True])
+def test_transition_context_checks_both_participants_but_not_later_cues(caption_project, preset_incoming):
+    from moviestar.caption_preflight import caption_diagnostics
+    from moviestar.resolved import resolve_project
+    from moviestar.spatial_video import _context_range
+    spec,project=caption_project
+    spec['composition'][1]['transition_in']={'type':'dip-black','duration':1.0}
+    if preset_incoming:
+        spec['spatial']['scenes'].pop('second')
+    spec['overlays']=[
+        dict(bad_record(), id=identity, **{'from':left,'to':right})
+        for identity,left,right in [
+            ('outgoing','0:00:01.750','0:00:02.000'),
+            ('incoming','0:00:02.000','0:00:02.250'),
+            ('unrelated','0:00:03.500','0:00:04.000')]]
+    timeline=resolve_project(project,spec)
+    # Rendering a selected slice still prepares the complete transition.
+    assert caption_diagnostics(project,spec,1.5,1.6) == []
+    left,right=_context_range(spec,timeline,1.5,1.6)
+    assert (left,right)==(1.5,2.5)
+    diagnostics=caption_diagnostics(project,spec,left,right)
+    assert {d['overlay_id'] for d in diagnostics}=={'outgoing','incoming'}
+    assert {d['scene_id'] for d in diagnostics}=={'first','second'}
+
+
 def test_spec_only_draft_stays_authorable_but_explicit_bad_words_fail(caption_project,tmp_path,monkeypatch):
     spec,_=caption_project;save_spec(spec,cwd=tmp_path);monkeypatch.chdir(tmp_path)
     path=tmp_path/'design.json';path.write_text(json.dumps(spec['spatial']))
@@ -258,7 +283,14 @@ def test_corrected_long_project_exports_complete_frames_and_word_colors(
         {'text':'Two','from':'0:02:28.250','to':'0:02:28.600'},
         {'text':'words','from':'0:02:28.600','to':'0:02:29.000'}]
     spec['overlays'][2]['highlight']={'mode':'none'}
-    save_spec(spec,cwd=tmp_path)
+    replacement=tmp_path/'corrected-overlays.json'
+    replacement.write_text(json.dumps({'overlays':spec['overlays']}))
+    original=(tmp_path/'moviestar/spec.json').read_bytes()
+    for extra in [['--dry-run'], []]:
+        repaired=CliRunner().invoke(cli,['overlays','set',str(replacement),*extra])
+        assert repaired.exit_code==0,repaired.output
+        if extra:
+            assert (tmp_path/'moviestar/spec.json').read_bytes()==original
     before=(tmp_path/'moviestar/spec.json').read_bytes()
     output=tmp_path/'complete.mp4'
     result=CliRunner().invoke(cli,['export','--out',str(output),'--video-encoder','x264'])
