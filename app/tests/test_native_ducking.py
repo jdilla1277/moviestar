@@ -46,16 +46,17 @@ def test_ducking_admission_retains_history_and_identity(pip_project, monkeypatch
 @pytest.mark.parametrize('rate', [44100, 48000])
 @pytest.mark.parametrize('nested', [False, True])
 @pytest.mark.parametrize('start', [0, 1.125, 14.125, 16])
-def test_ducking_window_matches_full_export_pcm(tmp_path, nested, start, rate):
+def test_ducking_window_matches_full_export_pcm(tmp_path, nested, start, rate, codec="pcm_f32le"):
     duration = 18
-    source, voice, bed = [tmp_path/(n+'.wav') for n in ('source','voice','bed')]
+    source, voice, bed = [tmp_path/(n+('.m4a' if codec=='aac' and n!='source' else '.wav'))
+                          for n in ('source','voice','bed')]
     # Attacks, release tails, sustained speech at the seek point, and stereo
     # polarity expose reset compressors and omitted/duplicated source routing.
     for path, expression in [(source, '0.4*sin(2*PI*220*t)*lt(mod(t,3),2)|0.3*sin(2*PI*330*t)*lt(mod(t,3),2)'),
                              (voice, '0.3*sin(2*PI*440*t)|0.2*sin(2*PI*550*t)'),
                              (bed, '0.15*sin(2*PI*880*t)|-0.1*sin(2*PI*660*t)')]:
         subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i', f"aevalsrc='{expression}':s={48000 if path==source else rate}:d={duration}",
-                        '-c:a','pcm_f32le',str(path)], check=True, timeout=10)
+                        '-c:a','pcm_f32le' if path==source else codec,str(path)], check=True, timeout=10)
     intent = default_audio_mix()
     intent['source_audio'].update(gain_db=-3, fade_in=.2, fade_out=.5)
     intent['tracks'] = [{'id':'bed','kind':'music','path':str(bed), 'at':.25,
@@ -136,3 +137,9 @@ def test_late_seek_plans_bounded_source_history(live_project, monkeypatch):
     assert sum(p['duration'] for p in job['source_pieces']) < 7.1
     assert all(p['source_start'] > 95 for p in job['source_pieces'])
     assert plane['duration'] == 2
+
+
+@pytest.mark.parametrize('rate', [44100,48000])
+@pytest.mark.parametrize('nested', [False, True])
+def test_compressed_music_seek_matches_full_export_pcm(tmp_path, nested, rate):
+    test_ducking_window_matches_full_export_pcm(tmp_path,nested,14.125,rate,codec='aac')

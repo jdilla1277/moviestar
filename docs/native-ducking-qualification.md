@@ -26,7 +26,7 @@ bin/preflight
 The PCM cases compare opening windows, seeks within attacks/releases, late
 seeks, final fades, stereo signals and nested sidechains against slices of a
 full-duration export layer graph with the canonical limiter. Both 44.1 and
-48 kHz independent inputs are exercised; routed reference audio is 48 kHz.
+48 kHz independent PCM and AAC inputs are exercised; routed reference audio is 48 kHz.
 Maximum sample error remains below `1e-5`; no threshold is relaxed. Descriptor
 tests cover immutable saved intent, changed gain, restoration and explicit
 fallback. The browser case checks actual decoded frames, cut seeks, restart,
@@ -36,7 +36,7 @@ checks a real source-gain CLI edit and undo against the existing 3,000 ms gate.
 ## Local measurement, December 4, 2026
 
 The reference host used Apple M4, macOS 15.6, Python 3.12.12, FFmpeg 9.0.1,
-PyAV 18.1.1, NumPy 2.5.5 and Node 24.5.0.
+PyAV 18.1.1, NumPy 2.5.5, Node 24.5.0 and Chrome 158.0.8127.108.
 
 The first coordinated quiet three-scene browser run passed all gates. The
 source-gain edit took 1,787.054 ms; undo took 1,696.316 ms and restored the original

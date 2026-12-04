@@ -442,7 +442,11 @@ def _build_mix_layer_graph(
             track_windows.append({'start': seek_start, 'duration': decode_duration})
             # Input seeks bound decoding; select the exact normalized interval
             # before the shared placement and gain/fade expressions below.
-            chain = f"[{input_index}:a]{normalize}"
+            # Accurate codec seeks can leave a fractional first timestamp.
+            # Anchor to the selected input clock before resampling, preserving
+            # the same phase as decoding the full external file from zero.
+            chain = (f'[{input_index}:a]aresample={AUDIO_MIX_SAMPLE_RATE}:'
+                     f'async=1:first_pts=0,{sample_format}')
         else:
             local_trim_start = placed_offset
         chain += (
