@@ -277,6 +277,7 @@ from moviestar.camera import (
 from moviestar.timecodes import format_timecode, parse_timecode
 from moviestar.transcribe import (
     AVAILABLE_MODELS,
+    DEFAULT_CPU_THREADS,
     DEFAULT_MODEL,
     TRANSCRIPTION_CHANNELS,
     ModelNotCachedError,
@@ -1815,6 +1816,7 @@ def _offline_transcript(
     vocabulary: list[str],
     windows: list[tuple[float, float]],
     source_duration: float,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
 ) -> dict:
     """Finish a no-speech transcript before mutation, or fail offline safely.
 
@@ -1833,7 +1835,7 @@ def _offline_transcript(
             )
         options = dict(
             model=model, channel=channel, quiet=quiet,
-            vocabulary=vocabulary, allow_download=False,
+            vocabulary=vocabulary, allow_download=False, cpu_threads=cpu_threads,
         )
         if windows:
             return transcribe_ranges(
@@ -3266,7 +3268,17 @@ def probe(video: str, loudness: bool, from_tc: str | None, to_tc: str | None) ->
     "--model",
     type=click.Choice(AVAILABLE_MODELS),
     default=DEFAULT_MODEL,
-    help=f"Whisper model size (default {DEFAULT_MODEL}).",
+    help=f"Whisper model size (default {DEFAULT_MODEL}). Larger models need "
+    "more time and memory; evaluate a representative passage before a long run.",
+)
+@click.option(
+    "--transcribe-threads", "cpu_threads",
+    type=click.IntRange(min=1),
+    default=DEFAULT_CPU_THREADS,
+    show_default=True,
+    help="CPU threads used by local Whisper inference. More threads can be "
+    "slower; tune for your machine and other concurrent jobs. Does not change "
+    "the model or enable GPU execution.",
 )
 @click.option(
     "--vocabulary",
@@ -3376,6 +3388,7 @@ def load(
     add: bool,
     names: tuple[str, ...],
     model: str,
+    cpu_threads: int,
     vocabulary: tuple[str, ...],
     channel: str,
     no_speech_check: bool,
@@ -3658,6 +3671,7 @@ def load(
                     precomputed_transcripts[source_id] = _offline_transcript(
                         "load", abs_path, source_id, requirement=requirement,
                         model=model, channel=channel, speech_check=not no_speech_check,
+                        cpu_threads=cpu_threads,
                         quiet=quiet, vocabulary=_normalize_vocabulary(vocabulary),
                         windows=transcribe_windows,
                         source_duration=float(probe_data.get("format", {}).get("duration") or 0),
@@ -3731,6 +3745,7 @@ def load(
             vocabulary=_normalize_vocabulary(vocabulary),
             channel=channel,
             speech_check=not no_speech_check,
+            cpu_threads=cpu_threads,
             start_offsets=start_offset_values,
             allow_model_download=not no_download,
             thumb_width=thumb_width,
@@ -3918,7 +3933,17 @@ def load(
     "--model",
     type=click.Choice(AVAILABLE_MODELS),
     default=DEFAULT_MODEL,
-    help=f"Whisper model size (default {DEFAULT_MODEL}).",
+    help=f"Whisper model size (default {DEFAULT_MODEL}). Larger models need "
+    "more time and memory; evaluate a representative passage before a long run.",
+)
+@click.option(
+    "--transcribe-threads", "cpu_threads",
+    type=click.IntRange(min=1),
+    default=DEFAULT_CPU_THREADS,
+    show_default=True,
+    help="CPU threads used by local Whisper inference. More threads can be "
+    "slower; tune for your machine and other concurrent jobs. Does not change "
+    "the model or enable GPU execution.",
 )
 @click.option(
     "--vocabulary",
@@ -3972,6 +3997,7 @@ def load(
 @_quiet_option
 def retranscribe(
     model: str,
+    cpu_threads: int,
     vocabulary: tuple[str, ...],
     channel: str,
     no_speech_check: bool,
@@ -4054,6 +4080,7 @@ def retranscribe(
         precomputed_transcript = _offline_transcript(
             "retranscribe", source_path, source_id, requirement=requirement,
             model=model, channel=channel, speech_check=not no_speech_check,
+            cpu_threads=cpu_threads,
             quiet=quiet, vocabulary=_normalize_vocabulary(vocabulary),
             windows=windows, source_duration=float(source["duration"]["seconds"]),
         )
@@ -4086,6 +4113,7 @@ def retranscribe(
         "quiet": quiet,
         "channel": channel,
         "speech_check": not no_speech_check,
+        "cpu_threads": cpu_threads,
     }
     try:
         if caption_path:

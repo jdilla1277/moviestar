@@ -96,6 +96,7 @@ def _log(msg: str, *, quiet: bool) -> None:
 
 AVAILABLE_MODELS = ["tiny", "base", "small", "medium", "large-v3"]
 DEFAULT_MODEL = "base"
+DEFAULT_CPU_THREADS = 4
 
 # Transcript coverage QA intentionally targets large holes, not ordinary
 # pauses or timestamp jitter. Audio pauses shorter than two seconds are kept
@@ -544,6 +545,60 @@ def _announce_download_if_needed(model: str, *, quiet: bool = False) -> None:
     )
 
 
+def _validate_cpu_threads(cpu_threads: int) -> None:
+    if type(cpu_threads) is not int or cpu_threads < 1:
+        raise TranscriptionError("CPU threads must be a positive integer.")
+
+
+class _WhisperSession:
+    """Lazy model weights owned by one job, never shared across jobs.
+
+    Decode options stay on each transcribe call: reusing weights must not
+    propagate prompts, inferred language or previous text between sources.
+    """
+
+    def __init__(self, model: str, allow_download: bool, cpu_threads: int):
+        self.model = model
+        self.allow_download = allow_download
+        self.cpu_threads = cpu_threads
+        self._loaded = None
+
+    def get(self, *, quiet: bool):
+        if self._loaded is not None:
+            return self._loaded
+        from faster_whisper import WhisperModel
+
+        model, allow_download = self.model, self.allow_download
+        cached_model = resolve_cached_model(model)
+        if not allow_download and cached_model is None:
+            raise ModelNotCachedError(
+                f"Whisper model {model!r} is not cached. Run "
+                f"'moviestar models pull {model}' before retrying."
+            )
+        if cached_model is None:
+            _announce_download_if_needed(model, quiet=quiet)
+
+        # Print BEFORE model instantiation so the user sees activity during the
+        # 3-5s model-load gap. Without this, the CLI is silent for that whole
+        # window and agents can't tell they're making progress.
+        _log(f"  Loading Whisper {model!r} model...", quiet=quiet)
+
+        try:
+            model_source = str(cached_model) if cached_model is not None else model
+            whisper_model = WhisperModel(
+                model_source,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=self.cpu_threads,
+                download_root=str(_hf_cache_root()),
+                local_files_only=(cached_model is not None or not allow_download),
+            )
+        except Exception as exc:  # noqa: BLE001 — surface whisper's error verbatim
+            raise TranscriptionError(f"Failed to load whisper model {model!r}: {exc}") from exc
+        self._loaded = whisper_model
+        return whisper_model
+
+
 def transcribe_file(
     source_path: str,
     source_id: str,
@@ -555,6 +610,9 @@ def transcribe_file(
     channel: str = "auto",
     speech_check: bool = True,
     offset_seconds: float = 0.0,
+    *,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
+    _session: _WhisperSession | None = None,
 ) -> dict:
     """Transcribe an audio or video file with faster-whisper.
 
@@ -578,6 +636,9 @@ def transcribe_file(
     ``offset_seconds`` adds to every word, segment, and warning time, for
     audio cut out of a longer source (see ``transcribe_ranges``).
 
+    ``cpu_threads`` bounds inference threads (default 4). It does not change
+    the selected model, precision or decoding options.
+
     Progress is reported on stderr (plain prose, one line per segment,
     with elapsed time). Pass quiet=True to suppress.
 
@@ -586,6 +647,8 @@ def transcribe_file(
     """
     if not os.path.exists(source_path):
         raise FileNotFoundError(f"File not found: {source_path}")
+
+    _validate_cpu_threads(cpu_threads)
 
     if model not in AVAILABLE_MODELS:
         raise TranscriptionError(
@@ -598,7 +661,7 @@ def transcribe_file(
         )
 
     try:
-        from faster_whisper import WhisperModel
+        import faster_whisper  # noqa: F401 — check the optional extra before decoding
     except ImportError as exc:
         raise TranscriptionDependencyError() from exc
 
@@ -674,31 +737,12 @@ def transcribe_file(
                 ],
             }
 
-    cached_model = resolve_cached_model(model)
-    if not allow_download and cached_model is None:
-        raise ModelNotCachedError(
-            f"Whisper model {model!r} is not cached. Run "
-            f"'moviestar models pull {model}' before retrying."
-        )
-    if cached_model is None:
-        _announce_download_if_needed(model, quiet=quiet)
-
-    # Print BEFORE model instantiation so the user sees activity during the
-    # 3-5s model-load gap. Without this, the CLI is silent for that whole
-    # window and agents can't tell they're making progress.
-    _log(f"  Loading Whisper {model!r} model...", quiet=quiet)
-
-    try:
-        model_source = str(cached_model) if cached_model is not None else model
-        whisper_model = WhisperModel(
-            model_source,
-            device="cpu",
-            compute_type="int8",
-            download_root=str(_hf_cache_root()),
-            local_files_only=(cached_model is not None or not allow_download),
-        )
-    except Exception as exc:  # noqa: BLE001 — surface whisper's error verbatim
-        raise TranscriptionError(f"Failed to load whisper model {model!r}: {exc}") from exc
+    session = _session or _WhisperSession(model, allow_download, cpu_threads)
+    if (session.model, session.allow_download, session.cpu_threads) != (
+        model, allow_download, cpu_threads
+    ):
+        raise TranscriptionError("Transcription session settings do not match the job.")
+    whisper_model = session.get(quiet=quiet)
 
     vocab = _normalize_vocabulary(vocabulary)
     initial_prompt = _build_vocabulary_prompt(vocab)
@@ -893,20 +937,25 @@ def transcribe_ranges(
     allow_download: bool = True,
     channel: str = "auto",
     speech_check: bool = True,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
 ) -> dict:
     """Transcribe only the given windows of a source (issue #29).
 
     Each window is cut to a temporary WAV and transcribed alone, so the
     cost tracks the windows, not the source. Times are on the source clock.
+    Model weights are loaded lazily once for this call and reused across
+    speech-containing windows; decoder context remains local to each window.
     The result has ``coverage: "ranges"`` and one ``transcribed_ranges``
     entry per window carrying its model and audio checks; everything
     outside the windows has no words. ``duration`` is the whole source.
     """
     if not os.path.exists(source_path):
         raise FileNotFoundError(f"File not found: {source_path}")
+    _validate_cpu_threads(cpu_threads)
     windows = normalize_transcribe_ranges(ranges, source_duration=source_duration)
 
     parts: list[tuple[float, float, dict]] = []
+    session = _WhisperSession(model, allow_download, cpu_threads)
     with tempfile.TemporaryDirectory(prefix="moviestar-range-") as tmp:
         for index, (start, end) in enumerate(windows):
             _log(f"  Transcribing range {_range_label(start, end)} only.", quiet=quiet)
@@ -928,6 +977,8 @@ def transcribe_ranges(
                 channel=channel,
                 speech_check=speech_check,
                 offset_seconds=start,
+                cpu_threads=cpu_threads,
+                _session=session,
             )
             parts.append((start, end, part))
 
