@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 
@@ -136,3 +137,60 @@ def test_inspection_dry_run_never_processes_or_fabricates_measurements():
         assert value["response"]["measurements"] is None
         assert "report" not in value["response"]
         assert not any(value["effects"].values())
+
+
+@pytest.mark.parametrize("command,args", [
+    ("show", []), ("validate", []), ("apply", []), ("undo", []),
+    ("inspect", ["--from", "12", "--to", "14"]),
+    ("inspect", ["--from", "12", "--to", "14", "--dry-run"]),
+])
+def test_local_envelopes_use_current_fingerprint_without_cloud_lifecycle(command, args):
+    value = invoke("--surface", "local", command, *args)
+    forbidden = {"revision_id", "current_revision", "revision", "expected_base_revision",
+                 "replayed", "job", "idempotency_key", "method", "body"}
+    def keys(node):
+        if isinstance(node, dict):
+            return set(node).union(*(keys(v) for v in node.values()))
+        if isinstance(node, list):
+            return set().union(*(keys(v) for v in node))
+        return set()
+    # A track's local media path is valid; transport.path/HTTP are Cloud-only.
+    assert not keys(value) & forbidden
+    assert "path" not in value["transport"]
+    if command in ("show", "apply", "undo"):
+        assert len(value["response"]["state"]["spec_sha256"]) == 64
+    if command in ("apply", "undo"):
+        assert value["effects"]["local_spec_writes"] == 1
+        assert value["effects"]["saved_revisions"] == 0
+
+
+@pytest.mark.parametrize("command,args", [
+    ("apply", []), ("inspect", ["--from", "12", "--to", "14"]),
+])
+@pytest.mark.parametrize("scenario", ["retry", "stale", "revoked"])
+def test_local_cloud_scenarios_do_not_promise_retained_replay(command, args, scenario):
+    value = invoke("--surface", "local", "--scenario", scenario, command, *args, code=1)
+    assert value["response"]["error"]["code"] == "unsupported_local_scenario"
+    assert not any(value["effects"].values())
+
+
+@pytest.mark.parametrize("args", [
+    ["inspect-show", "--state", "running"],
+    ["inspect-show", "--state", "succeeded"],
+    ["show", "--snapshot", "baseline", "--current-snapshot", "undone"],
+    ["apply", "--idempotency-key", "retained-add"],
+])
+def test_local_cloud_job_history_and_key_combinations_are_explicit_errors(args):
+    value = invoke("--surface", "local", *args, code=1)
+    assert value["response"]["error"]["code"] == "cloud_only_fixture"
+    assert not any(value["effects"].values())
+
+
+def test_local_inspection_is_an_execution_each_time_and_remote_still_replays():
+    for _ in range(2):
+        local = invoke("--surface", "local", "inspect", "--from", "12", "--to", "14")
+        assert local["effects"]["local_executions"] == 1
+        assert local["effects"]["processing_jobs"] == 0
+    remote = invoke("--scenario", "retry", "apply")["response"]
+    assert remote["replayed"] is True
+    assert remote["revision"]["revision_id"] != remote["current_revision"]

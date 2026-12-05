@@ -29,7 +29,7 @@ app/.venv/bin/python experiments/audio_inspection_surface/surface.py undo
 ```
 
 `--snapshot`, `--current-snapshot`, `--scenario` and `inspect-show --state` select mock fixtures;
-they are not proposed installed flags. `--scenario retry|stale|revoked|unsupported`
+they are not proposed installed flags. In remote mode, `--scenario retry|stale|revoked|unsupported`
 exposes canned recovery/failure cases. Revoked rejects writes, reads and job
 reopening. Unsupported rejects track validation/save and audio execution while
 retaining saved-intent reads. Stale exercises apply; retry exercises apply and
@@ -86,6 +86,28 @@ the existing Cloud probe pattern: repeating an identical unresolved command
 recovers its job; if a job ID is known, use inspect-show instead. A completed
 inspection deliberately requested again is new work; reuse its existing job to
 avoid that work. Recovery must never silently rebase or adopt the latest revision.
+
+These recovery semantics apply to Cloud only. Existing local `audio add` has no
+retained-key replay: repeating it with the same track ID fails as a duplicate.
+After an uncertain local write, inspect the current spec before choosing another
+write. Local `audio inspect` executes synchronously each time; no output reuse
+or durable job lookup is promised. Read a previously saved report/file by its
+fingerprint without treating it as evidence for a later edited spec.
+
+The local mock uses `response.state` with current spec/input fingerprints for
+show/apply/undo/inspect, and `effects.local_spec_writes` for a journaled spec write.
+It omits Cloud revision/current-pointer, retained-replay and job fields. Local
+`--snapshot baseline|added|undone` selects a canned **current-state** example,
+never a historical read. Local `--current-snapshot`, `--idempotency-key`,
+`inspect-show` and retry/stale/revoked scenarios fail explicitly with zero effects.
+Audio report parity does not imply lifecycle parity; only Cloud offers the
+immutable revision/job/recovery flow in this design.
+
+For a local-only fixture walkthrough, use `--surface local` before each command:
+`show --snapshot baseline`, `validate`, `apply`, `show --snapshot added`,
+`inspect --from 12 --to 14`, then `undo` and `show --snapshot undone`. These
+select independent current-state examples; they do not simulate stored history.
+Skip inspect-show locally and read the synchronous report/output instead.
 
 Track mutation fields are in the fixture `normalized_request`: stable track ID,
 kind, authorized asset/reference IDs, result placement, audio source trim,
