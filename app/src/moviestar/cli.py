@@ -1360,6 +1360,35 @@ def _review_report_option(f):
     )(f)
 
 
+def _output_canvas_option(f):
+    return click.option(
+        "--canvas", default=None,
+        help="Render a scene composition at WIDTHxHEIGHT or short/square/landscape. "
+        "Evaluates responsive layout without saving a canvas change or undo revision. "
+        "Not available with --source or raw source extraction.",
+    )(f)
+
+
+def _render_canvas_spec(spec: dict, canvas: str | None, source_arg: str | None, command: str) -> dict:
+    if canvas is None:
+        return spec
+    try:
+        resolved = _parse_canvas_arg(canvas)
+    except ValueError as exc:
+        _error_exit(command, str(exc))
+    if source_arg is not None or not ((spec.get("spatial") or {}).get("scenes")
+                                       or _is_scene_layout_composition(spec.get("composition"))):
+        _error_exit(command, "--canvas requires a scene composition without --source.")
+    # Reuse inspection's temporary preset-role mapping (left/right <->
+    # top/bottom), retaining stable slot IDs and motion references.
+    from moviestar.spatial_preset import _canvas_spec
+    rendered, _identities = _canvas_spec(spec, resolved)
+    rendered["composition_canvas"] = resolved
+    for scene in rendered["composition"]:
+        scene["layout"]["orientation"] = _layout_orientation(resolved)
+    return rendered
+
+
 def _configure_review_report(enabled: bool, dry_run: bool) -> None:
     if enabled:
         ctx = click.get_current_context()
@@ -1387,6 +1416,7 @@ def _attach_review_report(ctx: click.Context, result: dict) -> None:
     try:
         facts = {key: result[key] for key in (
             "status", "video_encoder", "render_profile", "range", "loudness_normalization",
+            "composition_canvas", "output_fps",
         ) if key in result}
         facts["command"] = ctx.command.name
         if "size_budget" in result:
@@ -5347,6 +5377,7 @@ def inspect(
 @_review_option
 @_max_bytes_option
 @_review_report_option
+@_output_canvas_option
 @_video_encoder_option
 def watch(
     from_tc: str,
@@ -5360,6 +5391,7 @@ def watch(
     review: bool = False,
     max_bytes: int | None = None,
     review_report: bool = False,
+    canvas: str | None = None,
 ) -> None:
     """Extract a video segment from the loaded project as MP4.
 
@@ -5433,6 +5465,8 @@ def watch(
         spec = _load_or_init_spec(project)
     except SpecValidationError as exc:
         _error_exit("watch", str(exc))
+
+    spec = _render_canvas_spec(spec, canvas, source_arg, "watch")
 
     if loudness_report and source_arg is not None:
         _error_exit_with_hint(
@@ -27646,6 +27680,7 @@ def _export_composition(
 @_review_option
 @_max_bytes_option
 @_review_report_option
+@_output_canvas_option
 @_video_encoder_option
 def export_cmd(
     output: str | None,
@@ -27661,6 +27696,7 @@ def export_cmd(
     review: bool = False,
     max_bytes: int | None = None,
     review_report: bool = False,
+    canvas: str | None = None,
 ) -> None:
     """Render the current edit spec to a final MP4.
 
@@ -27741,6 +27777,8 @@ def export_cmd(
         spec = _load_or_init_spec(project)
     except SpecValidationError as exc:
         _error_exit("export", str(exc))
+
+    spec = _render_canvas_spec(spec, canvas, source_arg, "export")
 
     composition = spec.get("composition")
 

@@ -44,20 +44,28 @@ def review():
     """
 
 
+def _scope_option(function):
+    return click.option("--scope", type=click.Choice(["project", "artifact"]), default="project",
+                        show_default=True, help="Project checks the current composition. Artifact checks only "
+                        "the exact exported file, allowing historical review without approving the current composition.")(function)
+
+
 @review.command("show")
 @_report_option
+@_scope_option
 @_guard
-def show(report: Path):
+def show(report: Path, scope: str):
     """Show historical evidence, current validity, coverage, and next steps.
 
     Read-only. Checks the exact artifact bytes and recorded project state, even
     outside the original cwd. Changed/missing content is stale; old judgments
     remain in history. Sampled instants never establish continuous coverage.
     """
-    click.echo(json.dumps(view_report(load_report(report)), indent=2, allow_nan=False))
+    click.echo(json.dumps(view_report(load_report(report), scope=scope), indent=2, allow_nan=False))
 
 
 @review.command("record")
+@_scope_option
 @_report_option
 @click.option("--dimension", type=click.Choice(DIMENSIONS), required=True)
 @click.option("--status", type=click.Choice(STATUSES), required=True)
@@ -75,7 +83,7 @@ def show(report: Path):
 @click.option("--dry-run", is_flag=True, help="Validate without changing the report or creating locks/temp files.")
 @_guard
 def record(report, dimension, status, actor, method, full, from_tc, to_tc, at,
-           note, limitations, evidence, supersedes, dry_run):
+           note, limitations, evidence, supersedes, dry_run, scope):
     """Append evidence without changing media or the edit spec.
 
     For passed/rejected judgments choose --full, a --from/--to range, or repeated
@@ -86,11 +94,12 @@ def record(report, dimension, status, actor, method, full, from_tc, to_tc, at,
 
     Explicit --supersedes keeps earlier judgments in history. A pass never
     silently overrides an active rejection. Changed media/project state refuses
-    new entries; render a new report. Full review of one dimension never approves
+    project-scoped entries; render a new report or use --scope artifact to
+    review only the retained file. Full review of one dimension never approves
     another. Judgments and actor names are caller assertions, not verification.
     """
     entry, view = record_entry(
-        report, dry_run=dry_run, dimension=dimension, status=status, actor=actor, method=method,
+        report, dry_run=dry_run, scope=scope, dimension=dimension, status=status, actor=actor, method=method,
         full=full, start=parse_timecode(from_tc) if from_tc is not None else None,
         end=parse_timecode(to_tc) if to_tc is not None else None,
         at=tuple(parse_timecode(value) for value in at), note=note, limitations=limitations,
@@ -102,6 +111,7 @@ def record(report, dimension, status, actor, method, full, from_tc, to_tc, at,
                   "would_record": planned}
     else:
         result = {"status": "recorded", "out": str(report), "entry": entry,
+                  "scope": view["scope"], "scope_note": view["scope_note"], "currency": view["currency"],
                   "dimensions": view["dimensions"], "next_steps": view["next_steps"],
-                  "hint": f"Inspect all dimensions with 'moviestar review show --report {report}'."}
+                  "hint": f"Inspect all dimensions with 'moviestar review show --report {report} --scope {scope}'."}
     click.echo(json.dumps(result, indent=2, allow_nan=False))

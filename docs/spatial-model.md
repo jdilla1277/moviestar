@@ -866,7 +866,11 @@ unchanged.
 Author rules through the existing `model dump` → edit → `model apply` file loop.
 They survive save/reload and participate in the normal revision and undo path.
 `model layout --canvas WIDTHxHEIGHT` and `model preview --canvas WIDTHxHEIGHT`
-select rules without modifying the saved document. Both views expose
+select rules without modifying the saved document. Local `export --canvas` and
+composition `watch --canvas` select the same output canvas without saving a
+revision. Use separate output paths and `--review-report` to retain independent
+portrait/landscape evidence; see [review evidence](review-evidence.md).
+Both inspection views expose
 `scene_layout` for the scene, and each measured box includes `matched_format_rules`
 and a per-property `rule_sources` map identifying `base`, `format_rule`, or
 `local_customization`. `model frame` remains the temporal tree before canvas

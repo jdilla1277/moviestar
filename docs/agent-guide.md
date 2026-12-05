@@ -310,3 +310,16 @@ Packet endpoints establish a metadata range, not full-decode or audiovisual
 quality approval. Existing finite positive container durations use the normal
 fast probe without this scan. Other formats, including timeless image metadata,
 keep their existing probe behavior.
+
+
+For portrait/landscape delivery from one local scene composition, use separate
+`export --canvas 1080x1920 --review-report --out portrait.mp4` and
+`export --canvas 1920x1080 --review-report --out landscape.mp4` calls. The canvas
+is evaluated without changing the saved project or undo history; spatial layouts
+use the existing responsive rules. Retain and review each actual output and its
+returned report separately. Content edits still invalidate current-project
+assessment. To record findings about an unchanged older export, explicitly use
+`review record --scope artifact` and inspect with `review show --scope artifact`.
+That scope never approves the current composition; default project review still
+refuses stale reports. Changed/missing artifact bytes or proof remain invalid.
+These additions are local; Cloud spatial parity is outside the 0.9.0 scope.
