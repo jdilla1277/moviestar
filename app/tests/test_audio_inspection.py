@@ -215,6 +215,22 @@ def test_changed_input_does_not_publish_partial_result(project, monkeypatch):
     assert not list(project.glob(".moviestar-audio-*"))
 
 
+def test_changed_runtime_does_not_publish_misidentified_result(project, monkeypatch):
+    import moviestar.audio_inspection as inspection
+    original, calls = inspection.inspection_runtime, []
+    def changed():
+        result = original()
+        calls.append(True)
+        if len(calls) > 1:
+            result["runtime_sha256"] = "0" * 64
+        return result
+    monkeypatch.setattr(inspection, "inspection_runtime", changed)
+    with pytest.raises(RuntimeError, match="runtime changed"):
+        inspection.inspect_audio(load_project(project), load_spec(project), project,
+                                 12, 14, project / "runtime-changed.wav")
+    assert not (project / "runtime-changed.wav").exists()
+
+
 def test_inspection_never_invokes_picture_rendering(project, monkeypatch):
     actual, commands = subprocess.run, []
     def observed(command, *args, **kwargs):

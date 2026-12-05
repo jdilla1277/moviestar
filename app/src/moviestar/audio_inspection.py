@@ -148,6 +148,7 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False):
             processing_context=context, measurements=None, estimated_cost=None,
             effects=dict(saved_revisions=0, video_renders=0, local_executions=0))
     before = _manifest(inputs)
+    measured_runtime = inspection_runtime()
     state["input_manifest_sha256"] = digest_json(before)
     with tempfile.TemporaryDirectory(prefix=".moviestar-audio-", dir=output.parent) as temp:
         temp = Path(temp)
@@ -229,11 +230,13 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False):
                 limiter_applied=limiter, limiter_ceiling_dbfs=AUDIO_MIX_LIMITER_CEILING_DBFS if limiter else None,
                 loudness=_metrics(values), final_encoded_acceptance=None,
                 note="Section PCM before final mastering and AAC encoding; this is not whole-program LUFS or delivered encoded-peak acceptance."),
-            artifact=artifact, execution=inspection_runtime(),
+            artifact=artifact, execution=measured_runtime,
             cost=dict(actual_cost=None, processing_ms=None,
                       note="Observed local processing time, not a Cloud charge. Each local invocation executes anew."))
         if _manifest(inputs) != before:
             raise RuntimeError("Audio inspection inputs changed during execution")
+        if inspection_runtime() != measured_runtime:
+            raise RuntimeError("Audio inspection runtime changed during execution")
         # Same-filesystem exclusive hard link makes publication atomic and never
         # overwrites an existing output, even if it appears during execution.
         os.link(selected, output)

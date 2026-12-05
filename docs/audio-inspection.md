@@ -29,7 +29,8 @@ audio; it does not establish intelligibility, subjective quality or approval.
 Inspection leaves the spec/journal/originals unchanged. The WAV must be a new
 `.wav` path in an existing directory. An existing output is never overwritten,
 including one created by another writer while inspection runs. Inputs are hashed
-before and after execution; a changed input or failed measurement prevents WAV
+before and after execution; runtime fingerprints are rechecked too. A changed
+input/runtime or failed measurement prevents WAV
 publication. Successful output includes its size/hash and verified sample count.
 Save stdout as above to retain the report alongside the audio.
 
