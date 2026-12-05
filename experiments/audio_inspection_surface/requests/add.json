@@ -1,0 +1,20 @@
+{
+  "contract_version": "cloud-editing-v1",
+  "expected_base_revision": "00000000-0000-4000-8000-000000000101",
+  "operation": {
+    "type": "audio_track_add",
+    "track": {
+      "id": "narration",
+      "kind": "voiceover",
+      "asset_id": "00000000-0000-4000-8000-000000000020",
+      "reference_id": "00000000-0000-4000-8000-000000000021",
+      "at_ms": 10000,
+      "source_from_ms": 2000,
+      "source_to_ms": 8000,
+      "gain_db": -6,
+      "muted": false,
+      "fade_in_ms": 250,
+      "fade_out_ms": 250
+    }
+  }
+}
