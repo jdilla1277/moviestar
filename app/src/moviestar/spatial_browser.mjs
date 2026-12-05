@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {render} from './spatial_dom.mjs';
 import {createInterface} from 'node:readline';
 import {stopBrowser} from './spatial_browser_lifecycle.mjs';
-import {mkdtempSync, readFileSync, writeFileSync, existsSync} from 'node:fs';
+import {mkdtempSync, readFileSync, writeFileSync, existsSync, renameSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -24,18 +24,65 @@ const args = [
 if (process.getuid?.() === 0 || process.env.MOVIESTAR_CHROME_NO_SANDBOX === '1') {
   args.unshift('--no-sandbox');
 }
+// Only startup metadata is recorded: no scene requests, HTML, or CDP payloads.
+const diagnosticsPath = process.argv.find(arg => arg.startsWith('--startup-diagnostics='))?.split('=').slice(1).join('=');
+const started = performance.now();
+const startup = {phase: 'debugging_port', started_at: new Date().toISOString(),
+  chrome_path: chromePath, flags: args, node: process.version, platform: process.platform,
+  milestones: [], discovery: {attempts: 0, connection_errors: 0, http_errors: 0,
+    invalid_responses: 0, empty_targets: 0, last_error: null}};
+let chromeError = '';
+let spawnError;
+let startupFinished = false;
 const chrome = spawn(chromePath, args, {stdio: ['ignore', 'ignore', 'pipe']});
+function snapshot() {
+  if (!diagnosticsPath) return;
+  Object.assign(startup, {elapsed_ms: Math.round(performance.now() - started),
+    pid: chrome.pid ?? null, exit_code: chrome.exitCode, signal_code: chrome.signalCode,
+    spawn_error: spawnError?.code ?? null, stderr_tail: chromeError});
+  try {
+    // A parent watchdog may kill Node at any instruction. Atomic replacement
+    // leaves the previous complete snapshot readable in that case.
+    let encoded = JSON.stringify(startup);
+    // Escaping arbitrary stderr can expand it substantially. Bound bytes on
+    // disk, not just JavaScript character count, while retaining the tail.
+    while (Buffer.byteLength(encoded) > 32768 && startup.stderr_tail.length) {
+      startup.stderr_tail = startup.stderr_tail.length < 2 ? ''
+        : startup.stderr_tail.slice(-Math.floor(startup.stderr_tail.length / 2));
+      encoded = JSON.stringify(startup);
+    }
+    if (Buffer.byteLength(encoded) > 32768) return;
+    writeFileSync(diagnosticsPath + '.tmp', encoded, {mode: 0o600});
+    renameSync(diagnosticsPath + '.tmp', diagnosticsPath);
+  } catch {} // Diagnostics cannot change rendering or cleanup outcomes.
+}
+function phase(name) {
+  startup.phase = name;
+  startup.milestones.push({phase: name, at_ms: Math.round(performance.now() - started)});
+  snapshot();
+}
+chrome.once('error', error => { spawnError = error; snapshot(); });
+phase('debugging_port');
 // A helper may inherit Chrome's stderr after the browser parent exits. The
 // ChildProcess close event waits for that pipe and is not an exit signal.
-const chromeExited = new Promise(resolve => chrome.once('exit', resolve));
-let chromeError = '';
-chrome.stderr.on('data', chunk => { chromeError = (chromeError + chunk.toString()).slice(-8192); });
+const chromeExited = new Promise(resolve => {
+  chrome.once('exit', resolve);
+  // A failed spawn has no exit event and owns no process to terminate.
+  chrome.once('error', resolve);
+});
+chrome.stderr.on('data', chunk => {
+  chromeError = (chromeError + chunk.toString()).slice(-8192);
+});
+// Heartbeats retain current elapsed time/stderr if the outer caller expires.
+const startupHeartbeat = setInterval(() => { if (!startupFinished) snapshot(); }, 250);
+startupHeartbeat.unref();
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket;
 let nextId = 0;
 const pending = new Map();
 
 function startupError(reason) {
+  snapshot();
   const detail = chromeError.trim().split('\n').filter(Boolean).slice(-2).join(' | ');
   return new Error(detail ? `${reason}: ${detail}` : reason);
 }
@@ -48,7 +95,10 @@ async function waitForPort() {
       const port = Number(readFileSync(path, 'utf8').split('\n')[0]);
       if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
     }
-    if (chrome.exitCode !== null) throw startupError('Chrome exited before opening a debugging port');
+    if (spawnError) throw startupError(`Chrome failed to spawn (${spawnError.code ?? spawnError.message})`);
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      throw startupError(`Chrome exited before opening a debugging port (exit=${chrome.exitCode}, signal=${chrome.signalCode})`);
+    }
     await pause(50);
   }
   throw startupError('Chrome did not open a debugging port within 30 seconds');
@@ -59,24 +109,32 @@ async function waitForTarget(port) {
   // accepting requests. Retry only this startup handshake, never a render.
   const deadline = Date.now() + 5000;
   let lastError = 'no page target yet';
+  const discovery = startup.discovery;
   while (Date.now() < deadline) {
     if (chrome.exitCode !== null || chrome.signalCode !== null) {
-      throw startupError('Chrome exited before opening a page target');
+      throw startupError(`Chrome exited before opening a page target (exit=${chrome.exitCode}, signal=${chrome.signalCode})`);
     }
+    discovery.attempts++;
+    let category = 'connection_errors';
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(Math.max(1, Math.min(500, deadline - Date.now()))),
       });
+      category = response.ok ? 'invalid_responses' : 'http_errors';
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const pages = await response.json();
       if (!Array.isArray(pages)) throw new Error('invalid page target list');
       const target = pages.find(page => page?.type === 'page'
         && typeof page.webSocketDebuggerUrl === 'string' && page.webSocketDebuggerUrl);
       if (target) return target;
+      discovery.empty_targets++;
       lastError = 'no page target yet';
     } catch (error) {
+      discovery[category]++;
       lastError = error.cause?.code ? `${error.message} (${error.cause.code})` : error.message;
     }
+    discovery.last_error = lastError.slice(0, 256);
+    snapshot();
     const remaining = deadline - Date.now();
     if (remaining > 0) await pause(Math.min(50, remaining));
   }
@@ -168,7 +226,9 @@ try {
       throw new Error('Node.js 22 or newer is required');
     }
     const port = await waitForPort();
+    phase('page_discovery');
     const target = await waitForTarget(port);
+    phase('websocket');
     socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
       socket.addEventListener('open', resolve, {once: true});
@@ -188,8 +248,13 @@ try {
     };
     socket.addEventListener('close', rejectPending);
     socket.addEventListener('error', rejectPending);
+    phase('page_enable');
     await send('Page.enable');
+    phase('runtime_enable');
     await send('Runtime.enable');
+    phase('ready');
+    startupFinished = true;
+    clearInterval(startupHeartbeat);
   });
   if (sessionMode) {
     for await (const line of requestIterator) {
@@ -209,12 +274,15 @@ try {
     process.stdout.write(JSON.stringify(await withDeadline(() => renderRequest(request))));
   }
 } catch (error) {
+  if (!startupFinished) snapshot();
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
 } finally {
+  clearInterval(startupHeartbeat);
   requests?.close();
   if (sessionMode) process.stdin.pause();
-  const cleanupError = await stopBrowser(chrome, chromeExited, profile, undefined,
+  const cleanupChild = spawnError ? {pid: null, exitCode: 1, signalCode: null, stderr: chrome.stderr} : chrome;
+  const cleanupError = await stopBrowser(cleanupChild, chromeExited, profile, undefined,
     socket?.readyState === WebSocket.OPEN ? () => send('Browser.close') : undefined);
   try { socket?.close(); } catch {}
   if (cleanupError && !process.exitCode) {

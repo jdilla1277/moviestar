@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 
 from moviestar.spatial_layout import SpatialLayoutError, _chrome_path
+from moviestar.spatial_startup import StartupDiagnostics
 from moviestar.spatial_paint import PaintCache
 
 _REQUEST_TIMEOUT = 60
@@ -32,6 +33,7 @@ class BrowserSession:
         self._profile = None
         self._closed = False
         self._stderr = b''
+        self._startup = None
         self._messages = Queue(maxsize=1)
         self._stopping = Event()
         self._lock = Lock()
@@ -85,7 +87,8 @@ class BrowserSession:
             raise SpatialLayoutError('Node.js 22 or newer is required for browser layout measurement')
         self._profile = TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True)
         script = str(files('moviestar').joinpath('spatial_browser.mjs'))
-        self._process = subprocess.Popen([node, script, chrome, self._profile.name, '--session'],
+        self._startup = StartupDiagnostics()
+        self._process = subprocess.Popen([node, script, chrome, self._profile.name, '--session', self._startup.argument],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=os.name == 'posix' and self._own_process_group)
         for read in (self._read_stdout, self._read_stderr):
@@ -152,7 +155,10 @@ class BrowserSession:
             if self._profile is not None:
                 self._profile.cleanup()
         if shutdown_error:
-            raise SpatialLayoutError(shutdown_error)
+            detail = self._startup.failure_detail() if self._startup else ''
+            raise SpatialLayoutError(shutdown_error + detail)
+        if not abort and self._startup:
+            self._startup.discard()
 
     def run(self, request: dict) -> dict:
         if self._closed:
@@ -208,6 +214,8 @@ class BrowserSession:
             if isinstance(exc, (SpatialLayoutError, OSError)):
                 detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
                 suffix = f': {detail[-1]}' if detail and 'closed its output' in str(exc) else ''
+                if self._startup:
+                    suffix += self._startup.failure_detail()
                 raise SpatialLayoutError(f'{exc}{suffix}') from exc
             raise
         finally:

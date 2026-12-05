@@ -18,6 +18,7 @@ import subprocess
 from importlib.resources import files
 from tempfile import TemporaryDirectory
 
+from moviestar.spatial_startup import StartupDiagnostics
 from moviestar.spatial_motion import SpatialMotionError, sample_motion
 from moviestar.spatial_format import SpatialFormatError, expand_properties, matches_canvas, validate_format_rules
 from moviestar.spatial_regions import SpatialRegionError, inspect_reserved_regions, validate_reserved_regions
@@ -377,11 +378,12 @@ def _run_browser(request: dict) -> dict:
             if process.poll() is None:
                 process.kill()
 
+    startup = StartupDiagnostics()
     try:
         # The parent owns both the profile and a separate process group, so a
         # timed-out/crashed Node driver cannot strand Chrome or its profile.
         with TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True) as profile:
-            process = subprocess.Popen([node, str(script), chrome, profile], stdin=subprocess.PIPE,
+            process = subprocess.Popen([node, str(script), chrome, profile, startup.argument], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 start_new_session=os.name == 'posix')
             try:
@@ -394,11 +396,13 @@ def _run_browser(request: dict) -> dict:
             # pipes. Reap the owned group before releasing the profile.
             kill_owned_browser(process)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SpatialLayoutError(f"browser layout failed: {exc}") from exc
+        raise SpatialLayoutError(f"browser layout failed: {exc}{startup.failure_detail()}") from exc
     if process.returncode:
         detail = stderr.strip().splitlines()[-1] if stderr.strip() else 'unknown browser error'
-        raise SpatialLayoutError(f"browser layout failed: {detail}")
+        raise SpatialLayoutError(f"browser layout failed: {detail}{startup.failure_detail()}")
     try:
-        return json.loads(stdout)
+        result = json.loads(stdout)
     except ValueError as exc:
-        raise SpatialLayoutError("browser layout returned invalid JSON") from exc
+        raise SpatialLayoutError("browser layout returned invalid JSON" + startup.failure_detail()) from exc
+    startup.discard()
+    return result

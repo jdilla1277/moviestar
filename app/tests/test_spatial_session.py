@@ -63,12 +63,15 @@ def test_session_reuses_one_worker_and_drains_stderr(fake_worker):
     with BrowserSession() as session:
         first = session.run({'value': 1})
         profile = Path(session._profile.name)
+        startup_path = session._startup.path
+        assert startup_path.exists()
         second = session.run({'value': 2})
         assert first['pid'] == second['pid']
         assert [first['value'], second['value']] == [1, 2]
         assert len(session._stderr) <= 8192
     assert session._process.poll() == 0
     assert not profile.exists()
+    assert not startup_path.parent.exists()
     with pytest.raises(SpatialLayoutError, match='closed'):
         session.run({})
 
