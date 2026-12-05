@@ -37,6 +37,18 @@ fallback. The browser case checks actual decoded frames, cut seeks, restart,
 final output PCM, zero drops/stalls and the existing 50 ms timing gates. It also
 checks a real source-gain CLI edit and undo against the existing 3,000 ms gate.
 
+PiP picture acceptance checks prepared first pixels, held final pixels,
+presentation-counter progress, complete per-picture presentation coverage and
+pixel/source-clock agreement. It retains the 50 ms synchronization and
+one-frame pixel limits; callback counts are not used as presentation counts.
+Synchronization compares the two pictures at corresponding source positions;
+a shared display-clock shift is checked separately by audio/cue acceptance.
+Pure controls reject frozen pixels, clock drift, missing presentations and
+incorrect boundary pictures. Live controls pause or seek the actual inset to
+create frozen, delayed and wrong-frame playback; correct playback with sparse
+callbacks and suppressed final callbacks must still pass. These checks do not
+replace the separate audio, cut-timing, raster or edit/undo assertions.
+
 ## Local measurement, December 4, 2026
 
 The reference host used Apple M4, macOS 15.6, Python 3.12.12, FFmpeg 9.0.1,
