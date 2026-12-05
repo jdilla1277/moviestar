@@ -1934,9 +1934,10 @@ def _ffmpeg_capability_error_exit(
 
 
 def _author_time_ass_preflight(command: str) -> None:
-    """Issue #358: refuse to persist a spoken-word highlight plan the
-    current FFmpeg build cannot export. The render preflights from
-    #242 stay in place as defense in depth."""
+    """Check ASS only after authoring has selected a legacy highlight path.
+
+    Real render preflights remain the authority for later layout changes.
+    """
     try:
         check_ffmpeg_ass_filter_available()
     except FFmpegCapabilityError as exc:
@@ -1946,6 +1947,36 @@ def _author_time_ass_preflight(command: str) -> None:
         # that actually need the binary; don't block plan authoring on
         # a failed probe.
         return
+
+
+def _author_overlay_capabilities(command: str, project: dict, spec: dict) -> list[dict]:
+    """Check only filters used by currently placed legacy overlay records.
+
+    Spatial scenes paint their own captions in Chrome. Unplaced tracks and
+    incomplete drafts select no renderer yet; saving them certifies neither
+    rendering nor capability availability for a later layout.
+    """
+    try:
+        timeline = resolve_project(project, spec)
+    except ResolvedProjectError:
+        return []
+    records = resolve_overlays(timeline, spec.get("overlays", [])).records
+    structured = (spec.get("spatial") or {}).get("scenes", {})
+    legacy = [record for record in records if any(
+        span.scene_id not in structured
+        and parse_timecode(record["from"]) < span.scene_end_s
+        and parse_timecode(record["to"]) > span.scene_start_s
+        for span in timeline.spans
+    )]
+    if any((record.get("highlight") or {}).get("mode") == "spoken-word"
+           for record in legacy):
+        _author_time_ass_preflight(command)
+    if any((record.get("highlight") or {}).get("mode") != "spoken-word"
+           for record in legacy):
+        warning = _missing_drawtext_author_warning()
+        if warning is not None:
+            return [warning]
+    return []
 
 
 def _missing_drawtext_author_warning() -> dict | None:
@@ -23737,6 +23768,10 @@ def captions_generate(
     'moviestar captions materialize' (it stops following timeline
     edits). Re-running generate replaces the track and its recipe but
     keeps its placement (pass --reset-placement to start fresh).
+
+    ASS is required only for highlighted cues currently placed on the legacy
+    renderer. Chrome caption elements do not need ASS. Unplaced drafts remain
+    authorable; later layout changes are checked again when rendering.
     """
     if highlight_color is not None and highlight != "spoken-word":
         _error_exit(
@@ -23747,10 +23782,6 @@ def captions_generate(
     active_color = (
         (highlight_color or "#ffe94a") if highlight == "spoken-word" else None
     )
-    # Issue #358: a spoken-word plan that this FFmpeg build cannot
-    # export must fail here, before any transcript work or spec write.
-    if highlight == "spoken-word":
-        _author_time_ass_preflight("captions generate")
     range_from = range_to = None
     try:
         if from_tc is not None:
@@ -23849,9 +23880,6 @@ def captions_generate(
     windows = meta["windows"]
     notes = meta["notes"]
     warnings = meta["warnings"]
-    drawtext_warning = _missing_drawtext_author_warning()
-    if drawtext_warning is not None:
-        warnings.append(drawtext_warning)
     source_rule = meta["source_rule"]
     needed_sources = meta["needed_sources"]
     cues = meta["cues"]
@@ -23867,8 +23895,14 @@ def captions_generate(
     )
     spec = upsert_caption_recipe(spec, recipe)
     new_spec, replaced = _replace_caption_track(
-        spec, track, records, "captions generate"
+        spec, track, records, "captions generate", dry_run=True
     )
+    _validate_placed_caption_tokens("captions generate", project, new_spec, authoring=True)
+    warnings.extend(_author_overlay_capabilities("captions generate", project, new_spec))
+    try:
+        save_spec(new_spec, command="captions generate")
+    except SpecValidationError as exc:
+        _error_exit("captions generate", str(exc))
 
     for span in unmapped:
         message = (
@@ -24630,6 +24664,7 @@ def overlays_add(
         record["timing"] = timing
 
     new_spec = append_overlay(spec, record)
+    warnings.extend(_author_overlay_capabilities("overlays add", project, new_spec))
     try:
         save_spec(new_spec, command="overlays add")
     except SpecValidationError as exc:
@@ -24648,9 +24683,6 @@ def overlays_add(
     )
     if timing_view is not None:
         result["overlays"] = [_scene_timed_overlay_view(record, timing_view)]
-    drawtext_warning = _missing_drawtext_author_warning()
-    if drawtext_warning is not None:
-        warnings.append(drawtext_warning)
     _add_warnings(result, warnings)
     click.echo(json.dumps(result, indent=2))
 
@@ -24749,6 +24781,9 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     tokens remain gaps; tokens outside a cue keep the renderer's clipping.
     All highlighted cue text/word tokens are validated before saving, including
     highlighting enabled by the current spatial layout's inherited styles.
+    Filter checks follow current placement: Chrome caption elements need no
+    ASS, while legacy spoken-word captions do. Unplaced drafts can be saved;
+    authoring does not certify a render or capabilities for later layouts.
 
     \b
       {"overlays": [
@@ -24788,13 +24823,6 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
         )
 
     raw_overlays = data["overlays"]
-
-    # Issue #358: a highlight plan this FFmpeg build cannot export must
-    # not be persisted (or validated as persistable on --dry-run).
-    if any(
-        isinstance(raw, dict) and raw.get("highlight") for raw in raw_overlays
-    ):
-        _author_time_ass_preflight("overlays set")
 
     # Derived caption tracks are recipe-owned: their cues must survive this
     # complete-state replacement unchanged, and hand edits would be silently
@@ -24933,6 +24961,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
 
         candidate_spec = _validated_overlay_candidate(spec, canonical)
         _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
+        warnings.extend(_author_overlay_capabilities("overlays set", project, candidate_spec))
         result = {
             "status": "validated_overlays" if dry_run else "set_overlays",
             "dry_run": dry_run,
@@ -24959,10 +24988,6 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
                 "style.resolved is derived from preset + css and is "
                 "recomputed on 'overlays set'."
             )
-        if canonical:
-            drawtext_warning = _missing_drawtext_author_warning()
-            if drawtext_warning is not None:
-                warnings.append(drawtext_warning)
         _add_warnings(result, warnings)
         if dry_run:
             result["resolved_geometry"] = _overlay_geometry_preview(
@@ -25041,6 +25066,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
 
     candidate_spec = _validated_overlay_candidate(spec, normalized)
     _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
+    capability_warnings = _author_overlay_capabilities("overlays set", project, candidate_spec)
     replaced_count = len(spec.get("overlays", []))
     result = {
         "status": "validated_overlays" if dry_run else "set_overlays",
@@ -25066,10 +25092,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     _add_warnings(
         result, _caption_content_warning_objects(normalized, source="overlays")
     )
-    if normalized:
-        drawtext_warning = _missing_drawtext_author_warning()
-        if drawtext_warning is not None:
-            _add_warnings(result, [drawtext_warning])
+    _add_warnings(result, capability_warnings)
     if dry_run:
         result["overlays"] = [_overlay_view(record) for record in normalized]
         result["resolved_geometry"] = _overlay_geometry_preview(

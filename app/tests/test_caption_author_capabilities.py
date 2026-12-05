@@ -1,0 +1,163 @@
+"""Authoring capability admission follows placement, without rendering media."""
+import json
+
+import pytest
+from click.testing import CliRunner
+
+import moviestar.cli as cli_mod
+from moviestar.cli import cli
+from moviestar.ffmpeg import missing_capability_error
+from moviestar.project import save_project
+from moviestar.spec import load_spec, save_spec
+from tests.conftest import inject_synthetic_transcript, make_segment, make_word
+from tests.test_spatial_captions import caption_project
+
+
+@pytest.fixture
+def author_project(caption_project, tmp_path, monkeypatch):
+    spec, project = caption_project
+    spec['overlays'] = []
+    project['sources'][0]['has_audio'] = True
+    for scene in spec['composition']:
+        scene['audio_from'] = 'camera'
+    spec['composition'][1]['slots'][0].update(source_from='0:00:02.000', source_to='0:00:04.000')
+    save_spec(spec, cwd=tmp_path)
+    save_project(project, cwd=tmp_path)
+    inject_synthetic_transcript(tmp_path,
+        [make_word('Hello', .2, .8), make_word('World', 2.2, 2.8)],
+        [make_segment('Hello', .2, .8), make_segment('World', 2.2, 2.8)])
+    monkeypatch.chdir(tmp_path)
+    def missing_ass():
+        raise missing_capability_error('ass')
+    monkeypatch.setattr(cli_mod, 'check_ffmpeg_ass_filter_available', missing_ass)
+    def missing_drawtext():
+        raise missing_capability_error('drawtext')
+    monkeypatch.setattr(cli_mod, 'check_ffmpeg_drawtext_filter_available', missing_drawtext)
+    return tmp_path / 'moviestar/spec.json'
+
+
+def layout(kind):
+    spec = load_spec()
+    if kind == 'preset':
+        spec['spatial']['scenes'] = {}
+    elif kind == 'mixed':
+        del spec['spatial']['scenes']['second']
+    save_spec(spec)
+
+
+@pytest.mark.parametrize('kind', ['structured', 'preset', 'mixed'])
+@pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+@pytest.mark.parametrize('timed', [False, True])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_overlay_admission(author_project, tmp_path, kind, mode, timed, dry_run):
+    layout(kind)
+    before = author_project.read_bytes()
+    cue = {'id':'test', 'kind':'caption', 'track':'captions', 'text':'Hello',
+           'from':'0', 'to':'3', 'highlight':{'mode':mode},
+           'tokens':[{'text':'Hello', 'from':'0', 'to':'1'}]}
+    if timed:
+        cue['timing'] = {'space':'result', 'from':'0', 'to':'3'}
+    path = tmp_path / 'overlays.json'
+    path.write_text(json.dumps({'overlays':[cue]}))
+    result = CliRunner().invoke(cli, ['overlays','set', str(path)] + (['--dry-run'] if dry_run else []))
+    blocked = kind != 'structured' and mode == 'spoken-word'
+    assert result.exit_code == int(blocked), result.output
+    data = json.loads(result.stdout)
+    if blocked:
+        assert data['code'] == 'ffmpeg_missing_ass_filter'
+    else:
+        codes = {w['code'] for w in data.get('warnings', [])}
+        assert ('ffmpeg_missing_drawtext_filter' in codes) == (kind != 'structured')
+    if blocked or dry_run:
+        assert author_project.read_bytes() == before
+    else:
+        assert len(load_spec()['overlays']) == 1
+
+
+@pytest.mark.parametrize('kind', ['structured', 'preset', 'mixed'])
+@pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+def test_generate_admission(author_project, kind, mode):
+    layout(kind)
+    before = author_project.read_bytes()
+    result = CliRunner().invoke(cli, ['captions','generate','--highlight',mode])
+    blocked = kind != 'structured' and mode == 'spoken-word'
+    assert result.exit_code == int(blocked), result.output
+    data = json.loads(result.stdout)
+    if blocked:
+        assert data['code'] == 'ffmpeg_missing_ass_filter'
+        assert author_project.read_bytes() == before
+    else:
+        assert data['status'] == 'generated_captions'
+        codes = {w['code'] for w in data.get('warnings', [])}
+        assert ('ffmpeg_missing_drawtext_filter' in codes) == (kind != 'structured' and mode == 'none')
+
+
+@pytest.mark.parametrize('placement', ['structured-window', 'unused-track', 'beyond-timeline', 'detached'])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_drafts_and_window_selection(author_project, tmp_path, placement, dry_run):
+    layout('mixed')
+    cue = {'id':'draft', 'kind':'caption', 'track':'captions', 'text':'Hello',
+           'from':'0', 'to':'2', 'highlight':{'mode':'spoken-word'},
+           'tokens':[{'text':'Hello', 'from':'0', 'to':'1'}]}
+    if placement == 'unused-track':
+        # Unbound tracks in structured scenes are drafts, even if highlighted.
+        layout('structured')
+        cue['track'] = 'unused'
+    elif placement == 'beyond-timeline':
+        cue.update({'from':'8', 'to':'9', 'tokens':[{'text':'Hello', 'from':'8', 'to':'9'}]})
+    elif placement == 'detached':
+        cue['scene'] = 'removed-scene'
+    path = tmp_path / 'draft.json'
+    path.write_text(json.dumps({'overlays':[cue]}))
+    before = author_project.read_bytes()
+    result = CliRunner().invoke(cli, ['overlays','set',str(path)] + (['--dry-run'] if dry_run else []))
+    assert result.exit_code == 0, result.output
+    assert not json.loads(result.stdout).get('burned_in', False)
+    if dry_run:
+        assert author_project.read_bytes() == before
+
+
+def test_later_preset_layout_still_requires_ass_at_render(author_project, monkeypatch):
+    result = CliRunner().invoke(cli, ['captions','generate','--highlight','spoken-word'])
+    assert result.exit_code == 0, result.output
+    layout('preset')
+    # Use the real render planner and capability guard, without decoding or
+    # encoding the synthetic source. Authoring success is no render receipt.
+    from moviestar.ffmpeg import FFmpegCapabilityError, preflight_overlay_render_capabilities
+    from moviestar.project import load_project
+    monkeypatch.setattr('moviestar.ffmpeg.ffmpeg_filter_available', lambda name: name != 'ass')
+    spec = load_spec()
+    context = cli_mod._overlay_render_context(load_project(), spec, (640, 360), 0, 4, 'export')
+    with pytest.raises(FFmpegCapabilityError) as error:
+        preflight_overlay_render_capabilities(context['plans'])
+    assert error.value.code == 'ffmpeg_missing_ass_filter'
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_invalid_spatial_tokens_still_fail_atomically(author_project, tmp_path, dry_run):
+    path = tmp_path / 'invalid.json'
+    path.write_text(json.dumps({'overlays':[{
+        'text':'Hello', 'kind':'caption', 'from':'0', 'to':'1',
+        'highlight':{'mode':'spoken-word'},
+        'tokens':[{'text':'Wrong', 'from':'0', 'to':'1'}]}]}))
+    before = author_project.read_bytes()
+    result = CliRunner().invoke(cli, ['overlays','set',str(path)] + (['--dry-run'] if dry_run else []))
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)['reason'] == 'invalid_caption_tokens'
+    assert author_project.read_bytes() == before
+
+
+def test_spatial_overlay_add_does_not_advise_drawtext(author_project):
+    result = CliRunner().invoke(cli, ['overlays','add','--text','Draft title','--from','0','--to','1'])
+    assert result.exit_code == 0, result.output
+    assert 'ffmpeg_missing_drawtext_filter' not in {
+        w['code'] for w in json.loads(result.stdout).get('warnings', [])}
+
+
+def test_generate_unplaced_track_can_be_saved_without_ass(author_project):
+    result = CliRunner().invoke(cli, [
+        'captions','generate','--track','draft','--highlight','spoken-word'])
+    assert result.exit_code == 0, result.output
+    assert all(cue['track'] == 'draft' for cue in load_spec()['overlays'])
+    assert not any(w['code'].startswith('ffmpeg_missing_')
+                   for w in json.loads(result.stdout).get('warnings', []))
