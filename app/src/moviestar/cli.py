@@ -1962,11 +1962,29 @@ def _author_overlay_capabilities(command: str, project: dict, spec: dict) -> lis
         return []
     records = resolve_overlays(timeline, spec.get("overlays", [])).records
     structured = (spec.get("spatial") or {}).get("scenes", {})
+    windows = [(span.scene_start_s, span.scene_end_s) for span in timeline.spans
+               if span.scene_id not in structured]
+    if structured and windows and any(
+        scene.get("transition_in") for scene in spec.get("composition") or []
+    ):
+        # Mixed-renderer exports sample legacy overlays through dissolve
+        # handles as well as nominal scene time. Use the real planner without
+        # probing footage or materializing shape assets during authoring.
+        _, plans = _scene_render_plans_for_range(
+            project=project, spec=spec, composition=spec["composition"],
+            start_s=0.0, end_s=timeline.duration_s, command=command,
+            prepare_assets=False,
+        )
+        plans, _ = _apply_internal_transition_rendering(
+            command=command, project=project, spec=spec, render_plans=plans,
+            render_transitions=True,
+        )
+        windows = [_scene_overlay_window(plan, global_frame_grid=True)
+                   for plan in plans if plan["scene"].get("id") not in structured]
     legacy = [record for record in records if any(
-        span.scene_id not in structured
-        and parse_timecode(record["from"]) < span.scene_end_s
-        and parse_timecode(record["to"]) > span.scene_start_s
-        for span in timeline.spans
+        parse_timecode(record["from"]) < end
+        and parse_timecode(record["to"]) > start
+        for start, end in windows
     )]
     if any((record.get("highlight") or {}).get("mode") == "spoken-word"
            for record in legacy):
@@ -6237,6 +6255,24 @@ def _watch_scene_layout_composition(
     _echo_render_result(result)
 
 
+def _scene_overlay_window(render_plan: dict, *, global_frame_grid: bool) -> tuple[float, float]:
+    """Result-time overlay selection shared by rendering and authoring.
+
+    Mixed spatial/preset exports include dissolve handles and start at the
+    first sampled output frame. Non-grid legacy clips retain nominal windows.
+    """
+    window = render_plan["scene_window"]["result_range"]
+    if not global_frame_grid:
+        return window["from"]["seconds"], window["to"]["seconds"]
+    from moviestar.spatial_video import _frame_window
+    first, _ = _frame_window(render_plan)
+    start = render_plan["result_start_s"] - render_plan.get("transition_preroll", 0)
+    return (
+        start + max(0.0, first / render_plan["output_fps"] - start),
+        render_plan["result_end_s"] + render_plan.get("transition_postroll", 0),
+    )
+
+
 def _scene_video_render_artifacts(
     *,
     command: str,
@@ -6300,12 +6336,9 @@ def _scene_video_render_artifacts(
             render_plan['overlay_context'] = None
             render_plan['overlay_plans'] = None
             continue
-        window = render_plan["scene_window"]["result_range"]
-        window_from, window_to = window["from"]["seconds"], window["to"]["seconds"]
-        if global_frame_grid:
-            window_from = (render_plan['result_start_s'] - render_plan.get('transition_preroll', 0)
-                           + render_plan['preset_sample_offset'])
-            window_to = render_plan['result_end_s'] + render_plan.get('transition_postroll', 0)
+        window_from, window_to = _scene_overlay_window(
+            render_plan, global_frame_grid=global_frame_grid
+        )
         scene_planned = _overlay_render_context(
             project,
             spec,

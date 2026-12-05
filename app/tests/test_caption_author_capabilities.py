@@ -161,3 +161,132 @@ def test_generate_unplaced_track_can_be_saved_without_ass(author_project):
     assert all(cue['track'] == 'draft' for cue in load_spec()['overlays'])
     assert not any(w['code'].startswith('ffmpeg_missing_')
                    for w in json.loads(result.stdout).get('warnings', []))
+
+
+@pytest.fixture(params=['preroll', 'postroll'])
+def mixed_dissolve(author_project, request):
+    """Each cue lives outside the preset's nominal scene, inside its handle."""
+    spec = load_spec()
+    preset = 'second' if request.param == 'preroll' else 'first'
+    del spec['spatial']['scenes'][preset]
+    spec['composition'][1]['transition_in'] = {'type': 'dissolve', 'duration': 1.0}
+    save_spec(spec)
+    return (1.6, 1.9) if request.param == 'preroll' else (2.1, 2.4)
+
+
+@pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+@pytest.mark.parametrize('timed', [False, True])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_dissolve_handle_admission(author_project, mixed_dissolve, tmp_path, mode, timed, dry_run):
+    start, end = mixed_dissolve
+    cue = {'id': 'handle', 'kind': 'caption', 'track': 'captions', 'text': 'Hello',
+           'from': str(start), 'to': str(end), 'highlight': {'mode': mode},
+           'tokens': [{'text': 'Hello', 'from': str(start), 'to': str(end)}]}
+    if timed:
+        cue['timing'] = {'space': 'result', 'from': str(start), 'to': str(end)}
+    path = tmp_path / 'handle.json'
+    path.write_text(json.dumps({'overlays': [cue]}))
+    before = author_project.read_bytes()
+    result = CliRunner().invoke(cli, ['overlays', 'set', str(path)] + (['--dry-run'] if dry_run else []))
+    assert result.exit_code == (1 if mode == 'spoken-word' else 0), result.output
+    data = json.loads(result.stdout)
+    if mode == 'spoken-word':
+        assert data['code'] == 'ffmpeg_missing_ass_filter'
+    else:
+        assert 'ffmpeg_missing_drawtext_filter' in {w['code'] for w in data.get('warnings', [])}
+    if dry_run or mode == 'spoken-word':
+        assert author_project.read_bytes() == before
+
+
+@pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+def test_generate_dissolve_handle_admission(author_project, mixed_dissolve, tmp_path, mode):
+    start, end = mixed_dissolve
+    inject_synthetic_transcript(tmp_path, [make_word('Hello', start, end)],
+                                [make_segment('Hello', start, end)])
+    before = author_project.read_bytes()
+    result = CliRunner().invoke(cli, ['captions', 'generate', '--highlight', mode,
+                                    '--from', str(start), '--to', str(end)])
+    assert result.exit_code == (1 if mode == 'spoken-word' else 0), result.output
+    data = json.loads(result.stdout)
+    if mode == 'spoken-word':
+        assert data['code'] == 'ffmpeg_missing_ass_filter'
+        assert author_project.read_bytes() == before
+    else:
+        assert 'ffmpeg_missing_drawtext_filter' in {w['code'] for w in data.get('warnings', [])}
+
+
+@pytest.mark.parametrize('transition', ['dissolve', 'dip-black', 'dip-white'])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_spatial_cues_outside_legacy_handles_need_no_filters(
+        author_project, mixed_dissolve, tmp_path, transition, dry_run, monkeypatch):
+    start, _ = mixed_dissolve
+    # Preroll begins at 1.5, postroll ends at 2.5 (half-open).
+    start, end = (1.2, 1.5) if start < 2 else (2.5, 2.8)
+    spec = load_spec()
+    spec['composition'][1]['transition_in']['type'] = transition
+    save_spec(spec)
+    def no_probe():
+        pytest.fail('a spatial-only cue must not probe legacy filters')
+    monkeypatch.setattr(cli_mod, 'check_ffmpeg_ass_filter_available', no_probe)
+    monkeypatch.setattr(cli_mod, 'check_ffmpeg_drawtext_filter_available', no_probe)
+    path = tmp_path / 'outside.json'
+    path.write_text(json.dumps({'overlays': [{
+        'text': 'Hello', 'kind': 'caption', 'from': str(start), 'to': str(end),
+        'highlight': {'mode': 'spoken-word'},
+        'tokens': [{'text': 'Hello', 'from': str(start), 'to': str(end)}]}]}))
+    result = CliRunner().invoke(cli, ['overlays', 'set', str(path)] + (['--dry-run'] if dry_run else []))
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize('transition', ['dip-black', 'dip-white'])
+def test_dips_do_not_add_legacy_overlay_handles(author_project, mixed_dissolve, tmp_path, transition):
+    start, end = mixed_dissolve
+    spec = load_spec()
+    spec['composition'][1]['transition_in']['type'] = transition
+    save_spec(spec)
+    path = tmp_path / 'dip.json'
+    path.write_text(json.dumps({'overlays': [{
+        'text': 'Hello', 'kind': 'caption', 'from': str(start), 'to': str(end),
+        'highlight': {'mode': 'spoken-word'},
+        'tokens': [{'text': 'Hello', 'from': str(start), 'to': str(end)}]}]}))
+    result = CliRunner().invoke(cli, ['overlays', 'set', str(path), '--dry-run'])
+    assert result.exit_code == 0, result.output
+    assert not json.loads(result.stdout).get('warnings')
+
+
+def test_dissolve_windows_match_real_transition_and_overlay_plans(author_project, mixed_dissolve):
+    from moviestar.project import load_project
+    spec, project = load_spec(), load_project()
+    _, plans = cli_mod._scene_render_plans_for_range(
+        project=project, spec=spec, composition=spec['composition'],
+        start_s=0, end_s=4, command='export', prepare_assets=False)
+    plans, _ = cli_mod._apply_internal_transition_rendering(
+        command='export', project=project, spec=spec, render_plans=plans)
+    legacy = next(plan for plan in plans if plan['scene']['id'] not in spec['spatial']['scenes'])
+    expected = (1.5, 4.0) if mixed_dissolve[0] < 2 else (0.0, 2.5)
+    window = cli_mod._scene_overlay_window(legacy, global_frame_grid=True)
+    assert window == expected
+    start, end = mixed_dissolve
+    cue = cli_mod._normalized_overlay({
+        'id': 'handle', 'text': 'Hello', 'kind': 'caption', 'from': str(start), 'to': str(end),
+        'highlight': {'mode': 'spoken-word'},
+        'tokens': [{'text': 'Hello', 'from': str(start), 'to': str(end)}]}, existing_ids=set())
+    spec['overlays'] = [cue]
+    context = cli_mod._overlay_render_context(project, spec, (640, 360), *window, 'export')
+    assert [plan['id'] for plan in context['plans']] == ['handle']
+    assert context['plans'][0]['highlight']
+
+
+def test_preroll_selection_uses_first_output_sample(author_project, tmp_path):
+    spec = load_spec()
+    del spec['spatial']['scenes']['second']
+    # At 10 fps, a 1.55 s preroll starts painting at 1.6 s.
+    spec['composition'][1]['transition_in'] = {'type': 'dissolve', 'duration': .9}
+    save_spec(spec)
+    path = tmp_path / 'between-frames.json'
+    path.write_text(json.dumps({'overlays': [{
+        'text': 'Hello', 'kind': 'caption', 'from': '1.56', 'to': '1.59',
+        'highlight': {'mode': 'spoken-word'},
+        'tokens': [{'text': 'Hello', 'from': '1.56', 'to': '1.59'}]}]}))
+    result = CliRunner().invoke(cli, ['overlays', 'set', str(path), '--dry-run'])
+    assert result.exit_code == 0, result.output
