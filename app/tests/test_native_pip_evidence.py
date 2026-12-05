@@ -27,10 +27,18 @@ assert.equal(assertPipPlayback(fixture()).length,2);
 const sparse=fixture();sparse[0].frames=sparse[0].frames.filter(f=>(f.number%30)%3!==2);
 assert.equal(sparse[0].frames.filter(f=>f.path[0]==='inset').length,19);
 assert.equal(assertPipPlayback(sparse).length,2,'Correct playback must survive sparse callbacks, including an absent final callback');
+const shared=fixture();shared[0].frames.forEach(f=>{if(f.number%30>15)f.display_time+=100;});
+assert.equal(assertPipPlayback(shared).length,2,'Shared clock movement is not a difference between the two pictures');
+const interleaved=fixture();interleaved[0].frames=interleaved[0].frames.filter(f=>(f.number%2)===(f.path[0]==='inset'?1:0));
+interleaved[0].frames.forEach(f=>f.display_time+=(f.number%30)*4);
+assert.equal(assertPipPlayback(interleaved).length,2,'Compare sparse disjoint callbacks at corresponding source positions');
+const inside=fixture();inside[0].frames.forEach(f=>{if(f.path[0]==='inset')f.display_time+=49.9;});
+assert.equal(assertPipPlayback(inside).length,2,'The existing 50ms picture synchronization limit is unchanged');
 function rejects(change,pattern){const evidence=fixture();change(evidence[0]);assert.throws(()=>assertPipPlayback(evidence),pattern);}
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.number=60;}),/pixel/);
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.number-=2;}),/pixel/);
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.display_time+=100;}),/synchron/);
+rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.display_time+=50.1;}),/synchron/);
 rejects(s=>s.frames.forEach(f=>{if(f.number%30>15)f.display_time+=f.path[0]==='inset'?40:-40;}),/synchron/);
 rejects(s=>s.quality[1].total_frames=12,/presentation coverage/);
 rejects(s=>s.quality[1].dropped_frames=1,/dropped/);
@@ -45,6 +53,7 @@ rejects(s=>s.quality.pop(),/quality/);
 rejects(s=>s.frames[2].display_time+=100,/display clock/);
 rejects(s=>s.frames[2].media_time=NaN,/finite/);
 rejects(s=>s.frames.push({...s.frames[0],path:['unknown']}),/unknown/);
+rejects(s=>s.frames=s.frames.filter(f=>f.path[0]==='inset'?f.number%30>27:f.number%30<3),/overlapping/i);
 '''.replace('MODULE', repr(module))
     result = subprocess.run(['node', '--input-type=module', '-e', script],
                             capture_output=True, text=True, timeout=10)

@@ -28,7 +28,7 @@ export function assertPipPlayback(segments){
       assert.deepEqual(new Set(list.map(v=>key(v.path))),expected,'Complete boundary/quality paths are required');
     }
     assert.ok(frames.every(f=>expected.has(key(f.path))),'No unknown picture observations');
-    const origins=[];
+    const clocks=[];
     for(const item of media){
       const path=key(item.path),start=item.source_start,end=item.source_end;
       assert.ok(Number.isFinite(start)&&Number.isFinite(end)&&end>start,'Finite source boundaries are required');
@@ -48,7 +48,7 @@ export function assertPipPlayback(segments){
       const samples=frames.filter(f=>key(f.path)===path);
       assert.ok(samples.length>=2,'Advancing pixel observations are required');
       let previous=-1,anchor;
-      const displayOrigins=[];
+      const clock=[];
       for(const frame of samples){
         assert.ok([frame.media_time,frame.number,frame.presented_frames,frame.display_time].every(Number.isFinite),
           'Observation values must be finite');
@@ -60,14 +60,29 @@ export function assertPipPlayback(segments){
         assert.ok(Number.isInteger(frame.presented_frames),'Integer presentation counter required');
         anchor??={index,counter:frame.presented_frames};
         assert.equal(frame.presented_frames-anchor.counter,index-anchor.index,'Complete presentation progression between observations');
-        displayOrigins.push(frame.display_time-(frame.media_time-start)*1000);
+        clock.push({index,origin:frame.display_time-(frame.media_time-start)*1000});
         previous=index;
       }
-      assert.ok(Math.max(...displayOrigins)-Math.min(...displayOrigins)<=50+1e-6,'Stable display clock within 50ms');
-      origins.push(...displayOrigins);
+      clocks.push(clock);
       report.push({path:item.path,expected_frames:count,presented_frames:q.total_frames,observations:samples.length});
     }
-    assert.ok(Math.max(...origins)-Math.min(...origins)<=50+1e-6,'Both picture clocks remain synchronized within 50ms throughout playback');
+    // Compare the pictures at corresponding source positions. A shared shift
+    // of both display clocks is not a difference between the two pictures;
+    // the separate audio/cue assertion retains the AV timing limit.
+    const [left,right]=clocks,from=Math.max(left[0].index,right[0].index),
+      to=Math.min(left.at(-1).index,right.at(-1).index);
+    assert.ok(to>from,'Overlapping advancing picture-clock observations are required');
+    const positions=[...new Set(clocks.flatMap(clock=>clock.map(s=>s.index)))].filter(i=>i>=from&&i<=to);
+    function originAt(clock,index){
+      // Interpolate only between observed source positions, so the two
+      // callback streams need not sample identical frames. Never extrapolate.
+      const upper=clock.findIndex(s=>s.index>=index),b=clock[upper];
+      if(b.index===index)return b.origin;
+      const a=clock[upper-1],fraction=(index-a.index)/(b.index-a.index);
+      return a.origin+(b.origin-a.origin)*fraction;
+    }
+    assert.ok(positions.every(index=>Math.abs(originAt(left,index)-originAt(right,index))<=50+1e-6),
+      'Both picture display clocks remain synchronized within 50ms throughout playback');
   }
   return report;
 }

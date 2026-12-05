@@ -41,6 +41,8 @@ PiP picture acceptance checks prepared first pixels, held final pixels,
 presentation-counter progress, complete per-picture presentation coverage and
 pixel/source-clock agreement. It retains the 50 ms synchronization and
 one-frame pixel limits; callback counts are not used as presentation counts.
+Synchronization compares the two pictures at corresponding source positions;
+a shared display-clock shift is checked separately by audio/cue acceptance.
 Pure controls reject frozen pixels, clock drift, missing presentations and
 incorrect boundary pictures. Live controls pause or seek the actual inset to
 create frozen, delayed and wrong-frame playback; correct playback with sparse
