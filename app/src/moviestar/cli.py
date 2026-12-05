@@ -2838,7 +2838,8 @@ def _checked_transcribe_windows(
 
 def _transcript_summary(transcript: dict) -> dict:
     """Backend and range coverage for load / retranscribe / status output."""
-    summary: dict = {"backend": transcript.get("backend")}
+    from moviestar.word_captions import timing_provenance
+    summary: dict = {"backend": transcript.get("backend"), "timing_provenance": timing_provenance(transcript)}
     captions = transcript.get("captions")
     if captions:
         summary["captions"] = captions.get("path")
@@ -4024,8 +4025,12 @@ def load(
     "Repeatable. Words inside the window are replaced; the rest of the "
     "existing transcript is kept.",
 )
+@click.option("--source", "source_arg", default=None, help="Source ID; omitted selects the first source, including in multi-source projects.")
+@click.option("--dry-run", is_flag=True, help="Resolve source, ranges, method and model cache without transcription or writes.")
 @_quiet_option
 def retranscribe(
+    source_arg: str | None,
+    dry_run: bool,
     model: str,
     cpu_threads: int,
     vocabulary: tuple[str, ...],
@@ -4037,6 +4042,10 @@ def retranscribe(
     quiet: bool,
 ) -> None:
     """Re-run transcription against the loaded source. Keeps frames + spec.
+
+    --source selects that exact camera; omission selects the first source,
+    including in multi-source projects. --dry-run resolves the plan without
+    running transcription, fetching URL captions, or changing state.
 
     The non-destructive alternative to ``load --force`` when you want
     a higher-quality transcript (e.g. switching from ``base`` to
@@ -4078,7 +4087,11 @@ def retranscribe(
     except (json.JSONDecodeError, FileNotFoundError) as exc:
         _error_exit("retranscribe", f"Could not read project.json: {exc}")
 
-    source = project["sources"][0]
+    source = project["sources"][0] if source_arg is None else next(
+        (item for item in project["sources"] if item["id"] == source_arg), None
+    )
+    if source is None:
+        _error_exit("retranscribe", f"Unknown source ID {source_arg!r}; available: {[s['id'] for s in project['sources']]}")
     source_id = source["id"]
     source_path = source["path"]
 
@@ -4105,6 +4118,21 @@ def retranscribe(
 
     start_time = time.time()
     requirement = _model_download_requirement("retranscribe", model) if whisper_runs else None
+    if dry_run:
+        if caption_path and not is_caption_url(caption_path):
+            try:
+                import_caption_transcript(caption_path, source_id, source_duration=float(source["duration"]["seconds"]), source_path=source_path)
+            except CaptionImportError as exc:
+                _error_exit_with_hint("retranscribe", str(exc), CAPTIONS_HINT)
+        click.echo(json.dumps({"status": "dry_run", "writes_project": False,
+            "source": {"id": source_id, "path": source_path},
+            "ranges": windows or [[0.0, float(source["duration"]["seconds"])]],
+            "coverage": "ranges" if windows else "full",
+            "method": "caption-import+whisper-ranges" if caption_path and windows else "whisper" if whisper_runs else "caption-import",
+            "captions": caption_path, "model": model if whisper_runs else None,
+            "requires_download": requirement,
+            "download_condition": "only if speech needs transcription" if requirement else None}, indent=2))
+        return
     precomputed_transcript = None
     if no_download and requirement is not None:
         precomputed_transcript = _offline_transcript(
@@ -23310,7 +23338,7 @@ def _transcript_items_for_source(
 
 
 def _replace_caption_track(
-    spec: dict, track: str, records: list[dict], command: str
+    spec: dict, track: str, records: list[dict], command: str, *, dry_run: bool = False
 ) -> tuple[dict, int]:
     """Atomically replace one track's overlays with new records.
     Returns (new_spec, replaced_count)."""
@@ -23318,7 +23346,10 @@ def _replace_caption_track(
     replaced = len(spec.get("overlays", [])) - len(kept)
     new_spec = set_overlays(spec, kept + records)
     try:
-        save_spec(new_spec, command=command)
+        if dry_run:
+            validate_spec(new_spec)
+        else:
+            save_spec(new_spec, command=command)
     except SpecValidationError as exc:
         _error_exit(command, str(exc))
     return new_spec, replaced
@@ -23871,6 +23902,11 @@ def captions_generate(
             "(boundaries), 'suppress' (spans), and 'placement' (position)."
         ),
     )
+    from moviestar.word_captions import timing_provenance
+    result["timing_provenance_by_source"] = {
+        sid: timing_provenance(load_transcript(next(item for item in project["sources"] if item["id"] == sid)))
+        for sid in needed_sources
+    }
     result["caption_model"] = "derived"
     result["follows_timeline_edits"] = True
     result["caption_source"] = {
@@ -23983,15 +24019,27 @@ def captions_generate(
 )
 @click.option("--style", default="caption-default", help="Caption style preset.")
 @click.option("--css", default=None, help="CSS-like declaration subset.")
+@click.option("--dry-run", is_flag=True, help="Validate the full replacement without writing.")
+@click.option("--highlight", type=click.Choice(["none", "spoken-word"]), default="none", help="Word highlighting requires JSON word timings.")
 def captions_import(
     caption_file: str,
+    dry_run: bool,
+    highlight: str,
     scene: str | None,
     track: str,
     position: str,
     style: str,
     css: str | None,
 ) -> None:
-    """Import SRT/VTT cues as a frozen caption track.
+    """Import SRT/VTT phrase cues or lossless word-timed JSON as editable captions.
+
+    JSON v1 uses version, clock (scene with --scene, result otherwise),
+    timing_provenance (user-supplied, recognized, aligned, sentence-estimated),
+    and cues: [{text, start, end, words: [{text, start, end}]}].
+    Times are numeric seconds at millisecond precision. Zero-length words
+    are rejected with diagnostics. Native retranscribe transcript JSON is
+    also accepted with --scene (one matching normal-speed source slot).
+    See docs/word-captions.md for validation, corrections and a walkthrough.
 
     Cue timing is composition result-time, or scene-local result-time with
     --scene. Attached cues follow that stable scene ID and clip at its end. Line breaks
@@ -24007,44 +24055,47 @@ def captions_import(
     captions generate'.
     """
     suffix = Path(caption_file).suffix.lower()
-    if suffix not in {".srt", ".vtt"}:
+    if suffix not in {".srt", ".vtt", ".json"}:
         _error_exit(
             "captions import",
-            "Caption import accepts .srt or .vtt files.",
+            "Caption import accepts .srt, .vtt or word-timed .json files.",
         )
     _project, spec = _overlay_project_spec("captions import")
     if scene is not None and not any(item.get("id") == scene for item in spec.get("composition") or []):
         _error_exit_with_hint("captions import", f"Unknown scene ID {scene!r}.", "Use 'moviestar scenes list' to choose a stable scene ID.")
     abs_file = os.path.realpath(caption_file)
     try:
-        content = Path(abs_file).read_text(encoding="utf-8", errors="replace")
-    except (FileNotFoundError, IsADirectoryError, OSError) as exc:
+        content = Path(abs_file).read_text(encoding="utf-8", errors="strict" if suffix == ".json" else "replace")
+    except (OSError, UnicodeDecodeError) as exc:
         _error_exit_with_hint(
             "captions import",
             f"Could not read caption file {abs_file}: {exc}",
             "Check the path; caption import expects an existing .srt or "
-            ".vtt file.",
+            ".vtt or word-timed .json file.",
         )
-    try:
-        cues = parse_srt(content) if suffix == ".srt" else parse_vtt(content)
-        cues, notes = normalize_cues(cues)
-    except CaptionParseError as exc:
-        _error_exit_with_hint(
-            "captions import",
-            f"Could not parse {suffix.lstrip('.')} file: {exc}",
-            "Cues need 'HH:MM:SS,mmm --> HH:MM:SS,mmm' timing lines (SRT) "
-            "or a WEBVTT header with 'HH:MM:SS.mmm' timing (VTT).",
-        )
+    provenance = "phrase-only"
+    if suffix == ".json":
+        from moviestar.word_captions import parse_word_captions
+        try:
+            cue_records, provenance = parse_word_captions(json.loads(content), scene=scene, spec=spec)
+        except (ValueError, TypeError, KeyError) as exc:
+            _error_exit_with_hint("captions import", f"Invalid word caption cues: {exc}", "See docs/word-captions.md; correct text/times and retry --dry-run.")
+        cues, notes = cue_records, []
+    else:
+        if highlight != "none":
+            _error_exit("captions import", "SRT/VTT phrase cues have no observed word timings. Supply word-timed JSON for highlighting.")
+        try:
+            cues = parse_srt(content) if suffix == ".srt" else parse_vtt(content)
+            cues, notes = normalize_cues(cues)
+        except CaptionParseError as exc:
+            _error_exit_with_hint(
+                "captions import",
+                f"Could not parse {suffix.lstrip('.')} file: {exc}",
+                "Cues need 'HH:MM:SS,mmm --> HH:MM:SS,mmm' timing lines (SRT) "
+                "or a WEBVTT header with 'HH:MM:SS.mmm' timing (VTT).",
+            )
 
-    cue_records = [
-        {
-            "text": cue["text"],
-            "from_s": cue["from_s"],
-            "to_s": cue["to_s"],
-            "tokens": None,
-        }
-        for cue in cues
-    ]
+        cue_records = [dict(text=c["text"], from_s=c["from_s"], to_s=c["to_s"], tokens=None) for c in cues]
     records = _caption_records_from_cues(
         cues=cue_records,
         spec=spec,
@@ -24052,7 +24103,7 @@ def captions_import(
         position=position,
         style=style,
         css=css,
-        highlight_mode="none",
+        highlight_mode=highlight,
         highlight_color=None,
         command="captions import",
     )
@@ -24065,18 +24116,18 @@ def captions_import(
     spec = upsert_caption_recipe(
         spec,
         _freeze_caption_recipe(
-            _project, spec, {"track": track, "imported": True, "edits": []}
+            _project, spec, {"track": track, "imported": True, "import_file": abs_file, "timing_provenance": provenance, "edits": []}
         ),
     )
     new_spec, replaced = _replace_caption_track(
-        spec, track, records, "captions import"
+        spec, track, records, "captions import", dry_run=dry_run
     )
 
     result = _overlay_result(
-        status="imported_captions",
+        status="dry_run" if dry_run else "imported_captions",
         spec_overlays=new_spec["overlays"],
         shown_overlays=records,
-        writes_spec=True,
+        writes_spec=not dry_run,
         hint=(
             "Verify with 'moviestar screenshot --at <t>' or 'moviestar "
             "watch', then edit text/timing via 'moviestar overlays dump' "
@@ -24084,16 +24135,19 @@ def captions_import(
             "replaces this track."
         ),
     )
+    if dry_run:
+        result["hint"] = "Validation passed. Omit --dry-run to replace this caption track."
     result["caption_import"] = {
         "file": abs_file,
         "format": suffix.lstrip("."),
+        "timing_provenance": provenance,
         "timing": "result_time",
     }
     result["cues_count"] = len(records)
     # Overlapping cues can end after the last-starting cue, so coverage.to
     # is the max cue end, not the last cue's end.
     result["coverage"] = {
-        "from": format_timecode(cues[0]["from_s"]),
+        "from": format_timecode(min(cue["from_s"] for cue in cues)),
         "to": format_timecode(max(cue["to_s"] for cue in cues)),
     }
     result["replaced_overlays"] = replaced
