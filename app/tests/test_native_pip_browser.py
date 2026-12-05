@@ -113,13 +113,13 @@ try{
   assert.ok(s.videos.every(v=>v.ready_state>=2&&!v.seeking&&v.paused));
  }
  await b.evaluate('window.movieStarPreview.stage.seek(0)');
- const pictureBefore=await b.evaluate(`(()=>{
+ const pictureBefore=PIXEL_AUDIT?await b.evaluate(`(()=>{
   const parent=window.movieStarPreview.stage;
   const apis=parent.packet.segments
    ? [...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.moviestarLiveStage)
    : [parent];
   return apis.map(api=>({fps:api.packet.fps,media:api.packet.media.filter(m=>m.kind==='video'),before:api.snapshot()}));
- })()`);
+ })()`):[];
  await b.click('#play');
  await b.wait('window.movieStarPreview.stage.metrics.finished||window.movieStarPreview.stage.error',12000);
  const injected=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.injectedPictureFault).filter(Boolean)`);
@@ -154,15 +154,15 @@ try{
  const qualityEvents=CUTS?(await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].flatMap(frame=>frame.contentWindow.moviestarLiveStage.metrics.quality_events??[])`)):m.quality_events;
  const firstSamples=Object.fromEntries([...new Set(videoFrames.map(f=>JSON.stringify(f.path)))].map(path=>[path,videoFrames.filter(f=>JSON.stringify(f.path)===path).slice(0,25)]));
  await writeFile(OUT+'/video-frames.json',JSON.stringify({videoFrames,qualities,qualityEvents,firstSamples},null,2));
- const pictureAfter=await b.evaluate(`(()=>{
+ const pictureAfter=PIXEL_AUDIT?await b.evaluate(`(()=>{
   const parent=window.movieStarPreview.stage;
   const apis=parent.packet.segments
    ? [...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.moviestarLiveStage)
    : [parent];
   return apis.map(api=>({after:api.snapshot(),quality:api.metrics.video_quality,frames:api.metrics.video_frames??[]}));
- })()`);
+ })()`):[];
  const pictureEvidence=pictureBefore.map((segment,i)=>({...segment,...pictureAfter[i]}));
- await writeFile(OUT+'/picture-evidence.json',JSON.stringify(pictureEvidence,null,2));
+ if(PIXEL_AUDIT)await writeFile(OUT+'/picture-evidence.json',JSON.stringify(pictureEvidence,null,2));
  let pictureCoverage;
  if(PIXEL_AUDIT&&!m.error){
   try{pictureCoverage=assertPipPlayback(pictureEvidence);await writeFile(OUT+'/picture-verdict.json',JSON.stringify({passed:true}));}
