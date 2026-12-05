@@ -36,8 +36,9 @@ time-mapping, rendering, and structured verification data.
 - Inspect before cutting: use `status`, `find`, `skim`, `storyboard`,
   `inspect`, `screenshot`, or `watch` according to the evidence needed.
 - Treat stdout as structured JSON. Read paths and ranges from response fields;
-  progress narration is on stderr. Use `--quiet` only when a harness combines
-  both streams and requires pure JSON.
+  progress narration is on stderr. Retain progress for long transcription jobs.
+  Use `--quiet` when silence is intentional or a harness combines both streams
+  and requires pure JSON.
 - Developer guides from `cloud docs show PAGE` use Markdown by default; read
   them directly. Use `--json` for page metadata and Markdown in a JSON object.
   `cloud docs list` and service errors remain JSON. Version 0.8.3 instead needs

@@ -55,6 +55,26 @@ requirements. Upgrades do not enable spatial scenes on the Cloud service.
 Run `moviestar doctor` to check local media requirements. Its FFmpeg diagnostics
 do not determine whether account and Cloud metadata commands can run.
 
+## CPU transcription tuning
+
+Local transcription uses faster-whisper on CPU with INT8 computation. Both
+`load` and `retranscribe` accept `--transcribe-threads N`, a positive integer
+with a default of 4. This controls inference threads, not FFmpeg threads or the
+number of independent transcription jobs. For example:
+
+```sh
+moviestar load recording.mp4 --transcribe-threads 2
+moviestar retranscribe --range 00:10:00 00:12:00 --transcribe-threads 2
+```
+
+More threads can be slower, especially with other jobs running. Compare the
+same model and input on your machine; omitting the option restores the default.
+The option does not select a smaller model, enable a GPU, or upload audio.
+For each source, multiple requested windows in one command reuse one lazily
+loaded model; each window keeps its own decoding context and original-source
+timestamps.
+Jobs with no detected speech still skip model loading.
+
 ## Existing installations
 
 Starting with v0.8.1, local transcription is an optional extra; see the

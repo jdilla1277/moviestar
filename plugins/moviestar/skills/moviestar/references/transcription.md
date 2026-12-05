@@ -25,6 +25,46 @@ installs follow the user's existing authorization. No model is always best.
 Whisper itself does not consume language-model tokens. Agent review, repeated
 commands and repairs may use additional tokens on the user's agent plan.
 
+## Plan a long local run
+
+Before starting, retain the exact command, selected model, source count and
+per-source durations. Use installed `load --help`, `retranscribe --help` and
+`load --dry-run` to discover the available choices and planned work. Current
+load dry-run accepts one input; inspect multi-source inputs one at a time. Record
+the package/runtime versions when investigating performance. Separate first-use
+downloads and model loading from inference, caption generation and rendering.
+
+- Use existing timed captions when they already meet the user's need. For one
+  bad passage, retry a source-time range with context instead of the whole video.
+- `base` is the current local default. Larger models such as `medium` and
+  `large-v3` need more resources; evaluate a representative passage before
+  choosing them for a long multi-source job. Do not silently downgrade a
+  user-selected model or remove word timestamps to meet a speed target.
+- Keep stderr progress for long jobs. JSON is already isolated on stdout;
+  parsing JSON does not require `--quiet` when the harness separates streams.
+  Respect an explicit request for silence. When streams are merged, prefer
+  separate capture if supported, or explain that quiet mode removes progress.
+- Identify whether a delay is in download, model loading or inference from
+  the last progress message. Segment progress can be sparse while the engine
+  works; silence alone does not establish a hang. Retain the process/job and
+  inspect it before starting a duplicate transcription.
+- If installed help exposes `--transcribe-threads N`, compare the same model,
+  input and settings with different positive thread budgets. The default is
+  four. More threads can be slower, and other running jobs affect timings.
+  Repeat promising configurations on a longer passage before recommending one.
+  This option controls Whisper CPU inference, not all preparation/rendering.
+- Keep ordinary decoding unless an alternative is qualified. Speech filtering
+  and batching can change words and timing even when the model is unchanged.
+  Compare omissions, names, quiet speech and caption timing as well as speed.
+
+Local inference currently uses CPU/INT8. An upstream warning suggesting MPS
+does not establish a supported Moviestar device option. Do not invent a device
+flag, switch providers, upload media or add a backend as an automatic remedy.
+Report observations with their model, input, machine and workload conditions;
+do not promise one universal transcription speed.
+
+## Preserve edited projects
+
 **Back up a captioned project before replacing source words.** After import,
 `captions dump` should refresh derived captions from the new words and timing,
 keeping the stored recipe and cue edits. Inspect those edits when the new words
@@ -59,7 +99,8 @@ missing transcription rather than missing speech. Flag uncertain wording.
 
 Speech recognition needs `moviestar[transcribe]`; supplied captions work with
 the base installation. Use the installation reference if the extra is missing.
-For a new recording, choose a model at load:
+For a new recording, choose a model at load. The examples below explicitly
+choose `medium`; use the model selected for this task:
 
 ```bash
 moviestar load recording.mp4 --model medium --vocabulary 'Holden,Kubernetes'
@@ -74,8 +115,11 @@ moviestar retranscribe --model medium --range 00:01:10 00:01:30 --vocabulary 'Ho
 ```
 
 This replaces only that original-source window; words outside it remain.
-Use enough surrounding speech for context. `small`, `medium` and `large-v3`
-are local options. `models pull MODEL` prepares a cache; `--no-download` avoids
+For several passages using the same settings, repeat `--range START END` in
+one invocation. Current versions reuse model weights across that source's
+windows; each window still needs enough surrounding speech for context.
+`small`, `medium` and `large-v3` are local options. `models pull MODEL`
+prepares a cache; `--no-download` avoids
 an unexpected fetch. Ranges here are source time, not the shortened edit clock.
 
 ## 3. Correct captions or replace source words

@@ -7,8 +7,9 @@ evidence.
 
 If transcription is slow or inaccurate, follow
 [transcription and repair](../plugins/moviestar/skills/moviestar/references/transcription.md).
-It covers model costs, vocabulary, partial retries, supplied transcripts and
-caption-only corrections. The same guide ships inside the agent skill.
+It covers model choice, long-job progress, CPU-thread tuning, vocabulary,
+partial retries, supplied transcripts and caption-only corrections. The same
+guide ships inside the agent skill.
 
 ## Project model
 
