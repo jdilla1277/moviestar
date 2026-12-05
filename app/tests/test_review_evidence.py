@@ -365,3 +365,98 @@ def test_corrupt_persisted_entries_cannot_appear_approved(test_video, loaded_pro
     report.write_text(json.dumps(data))
     response = invoke("review", "show", "--report", str(report), expected=1)
     assert response["error"] and response["hint"]
+
+
+def test_historical_artifact_scope_never_approves_current_project(test_video, loaded_project, tmp_path):
+    loaded_project(test_video, frames=False)
+    _, report = export_report(tmp_path)
+    spec_path = tmp_path / 'moviestar' / 'project.json'
+    original = spec_path.read_bytes()
+    spec = json.loads(original)
+    spec['historical_review_test'] = True
+    spec_path.write_text(json.dumps(spec))
+    record(report, 'visual', 'passed', '--full', expected=1)
+    result = record(report, 'visual', 'passed', '--full', '--scope', 'artifact')
+    assert result['scope'] == 'artifact'
+    assert json.loads(report.read_text())['version'] == 2
+    assert result['currency']['current'] is False
+    historical = invoke('review', 'show', '--report', str(report), '--scope', 'artifact')
+    assert historical['dimensions']['visual']['status'] == 'passed'
+    assert historical['scope'] == 'artifact'
+    assert historical['currency']['project_current'] is False
+    assert show(report)['dimensions']['visual']['status'] == 'stale'
+    # Undo restores project currency, but artifact-only assertions never become project passes.
+    spec_path.write_bytes(original)
+    assert show(report)['currency']['current'] is True
+    assert show(report)['dimensions']['visual']['status'] == 'unreviewed'
+    assert show(report)['entries'][0]['scope'] == 'artifact'
+    # Artifact mode does not excuse changed or missing bytes.
+    artifact = Path(historical['artifact']['path'])
+    artifact.write_bytes(b'replaced')
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', expected=1)
+    assert invoke('review', 'show', '--report', str(report), '--scope', 'artifact')['dimensions']['visual']['status'] == 'stale'
+    artifact.unlink()
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', expected=1)
+
+
+def test_artifact_scope_supersession_cannot_hide_project_rejection(test_video, loaded_project, tmp_path):
+    loaded_project(test_video, frames=False)
+    _, report = export_report(tmp_path)
+    rejected = record(report, 'visual', 'rejected', '--full')['entry']['id']
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', '--supersedes', rejected)
+    assert invoke('review', 'show', '--report', str(report), '--scope', 'artifact')['dimensions']['visual']['status'] == 'passed'
+    assert show(report)['dimensions']['visual']['status'] == 'rejected'
+
+
+def test_artifact_scope_preserves_proof_checks_and_dry_run(test_video, loaded_project, tmp_path):
+    loaded_project(test_video, frames=False)
+    _, report = export_report(tmp_path)
+    evidence = tmp_path / 'proof.png'
+    evidence.write_bytes(b'proof')
+    before = report.read_bytes()
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', '--dry-run')
+    assert report.read_bytes() == before
+    assert not report.with_suffix('.json.lock').exists()
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', '--evidence', str(evidence))
+    evidence.unlink()
+    assert invoke('review', 'show', '--report', str(report), '--scope', 'artifact')['dimensions']['visual']['status'] == 'unknown'
+
+
+def test_moved_artifact_requires_original_path_even_for_historical_review(test_video, loaded_project, tmp_path):
+    loaded_project(test_video, frames=False)
+    data, report = export_report(tmp_path)
+    original = Path(data['out'])
+    moved = original.with_name('moved.mp4')
+    original.rename(moved)
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact', expected=1)
+    moved.rename(original)
+    record(report, 'visual', 'passed', '--full', '--scope', 'artifact')
+
+
+def test_artifact_rejection_scope_safety_cannot_be_hidden_by_project_pass(monkeypatch):
+    import moviestar.review_evidence as review
+    monkeypatch.setattr(review, 'currency', lambda _: {
+        'current': True, 'artifact_current': True, 'project_current': True, 'reasons': []})
+    report = {'artifact': {'duration_seconds': 1}, 'entries': []}
+    for status, scope in [('passed', 'project'), ('rejected', 'artifact')]:
+        entry = review.make_entry(report, dimension='visual', status=status, actor='test',
+                                  method='protocol assertion', full=True)
+        entry['scope'] = scope
+        report['entries'].append(entry)
+    assert review.view_report(report)['dimensions']['visual']['status'] == 'rejected'
+
+
+def test_current_project_scope_safety_can_explicitly_resolve_artifact_rejection(monkeypatch, tmp_path):
+    import moviestar.review_evidence as review
+    monkeypatch.setattr(review, 'currency', lambda _: {
+        'current': True, 'artifact_current': True, 'project_current': True, 'reasons': []})
+    report = {'version': 2, 'clock': 'artifact_seconds', 'artifact': {'duration_seconds': 1}, 'entries': []}
+    rejected = review.make_entry(report, dimension='visual', status='rejected', actor='test',
+                                 method='protocol assertion', full=True)
+    rejected['scope'] = 'artifact'
+    report['entries'].append(rejected)
+    path = tmp_path / 'review.json'
+    path.write_text(json.dumps(report))
+    _, view = review.record_entry(path, scope='project', dimension='visual', status='passed', actor='test',
+                                  method='explicit re-review', full=True, supersedes=(rejected['id'],))
+    assert view['dimensions']['visual']['status'] == 'passed'

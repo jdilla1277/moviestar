@@ -16,6 +16,7 @@ from click.testing import CliRunner
 
 from moviestar.cli import cli
 from moviestar.transcribe import (
+    ModelNotCachedError,
     TranscriptionError,
     merge_range_transcript,
     normalize_transcribe_ranges,
@@ -38,13 +39,17 @@ class _FakeWhisper:
 
     words: list[tuple[str, float, float]] = []
     windows: list[float] = []
+    instances: list = []
+    options: list[dict] = []
 
     def __init__(self, *args, **kwargs):
-        pass
+        type(self).instances.append(self)
+        self.init_options = kwargs
 
     def transcribe(self, audio, **kwargs):
         seconds = len(audio) / 16000
         type(self).windows.append(seconds)
+        type(self).options.append(kwargs)
 
         class _Word:
             def __init__(self, text, start, end):
@@ -70,6 +75,8 @@ def fake_whisper(monkeypatch):
 
     _FakeWhisper.words = [("hello", 0.5, 0.9), ("there", 1.0, 1.4)]
     _FakeWhisper.windows = []
+    _FakeWhisper.instances = []
+    _FakeWhisper.options = []
     monkeypatch.setattr(faster_whisper, "WhisperModel", _FakeWhisper)
     monkeypatch.setattr("moviestar.transcribe.resolve_cached_model", lambda m: None)
     monkeypatch.setattr("moviestar.transcribe.is_model_cached", lambda m: True)
@@ -112,6 +119,90 @@ class TestNormalizeRanges:
 
 
 class TestTranscribeRanges:
+    def test_cpu_thread_budget_reaches_reused_model(self, tone, fake_whisper):
+        transcribe_ranges(
+            tone, "src_0", [(1, 3), (9, 11)], source_duration=12,
+            model="tiny", quiet=True, speech_check=False, cpu_threads=2,
+        )
+        assert len(fake_whisper.instances) == 1
+        assert fake_whisper.instances[0].init_options["cpu_threads"] == 2
+
+    @pytest.mark.parametrize("cpu_threads", [0, -1, True, 1.5])
+    def test_invalid_cpu_thread_budget(self, tone, fake_whisper, cpu_threads):
+        with pytest.raises(TranscriptionError, match="positive integer"):
+            transcribe_ranges(
+                tone, "src_0", [(1, 3)], source_duration=12,
+                model="tiny", quiet=True, cpu_threads=cpu_threads,
+            )
+        assert fake_whisper.instances == []
+
+    def test_reuses_weights_within_job_but_not_between_jobs(self, tone, fake_whisper):
+        options = dict(
+            source_duration=12.0, model="tiny", quiet=True,
+            speech_check=False, language="en", vocabulary=["Moviestar"],
+        )
+        first = transcribe_ranges(tone, "src_0", [(1, 3), (9, 11)], **options)
+        assert len(fake_whisper.instances) == 1
+        assert len(fake_whisper.options) == 2
+        assert fake_whisper.instances[0].init_options["cpu_threads"] == 4
+        assert fake_whisper.options[0] == fake_whisper.options[1]
+        assert fake_whisper.options[0]["language"] == "en"
+        assert "Moviestar" in fake_whisper.options[0]["initial_prompt"]
+        second = transcribe_ranges(tone, "src_0", [(1, 3), (9, 11)], **options)
+        assert len(fake_whisper.instances) == 2
+        assert first == second
+
+    def test_speech_free_ranges_do_not_load_model(self, tone, fake_whisper, monkeypatch):
+        monkeypatch.setattr("moviestar.transcribe._detect_speech", lambda audio: [])
+        result = transcribe_ranges(
+            tone, "src_0", [(1, 3), (9, 11)], source_duration=12,
+            model="tiny", quiet=True,
+        )
+        assert fake_whisper.instances == []
+        assert result["words"] == []
+        assert result["duration"]["seconds"] == 12
+
+    def test_first_speech_range_loads_lazily(self, tone, fake_whisper, monkeypatch):
+        checks = iter([[], [(0, 2)], [(0, 2)]])
+        monkeypatch.setattr(
+            "moviestar.transcribe._detect_speech", lambda audio: next(checks)
+        )
+        result = transcribe_ranges(
+            tone, "src_0", [(1, 3), (5, 7), (9, 11)], source_duration=12,
+            model="tiny", quiet=True,
+        )
+        assert len(fake_whisper.instances) == 1
+        assert len(fake_whisper.windows) == 2
+        assert _words(result) == [
+            ("hello", 5.5), ("there", 6), ("hello", 9.5), ("there", 10),
+        ]
+
+    def test_uncached_no_download_fails_before_loading(self, tone, fake_whisper):
+        with pytest.raises(ModelNotCachedError):
+            transcribe_ranges(
+                tone, "src_0", [(1, 3), (9, 11)], source_duration=12,
+                model="tiny", quiet=True, speech_check=False, allow_download=False,
+            )
+        assert fake_whisper.instances == []
+
+    def test_later_range_failure_does_not_return_a_partial_transcript(
+        self, tone, fake_whisper, monkeypatch
+    ):
+        original = fake_whisper.transcribe
+
+        def fail_second(model, audio, **options):
+            if fake_whisper.windows:
+                raise RuntimeError("inference failed")
+            return original(model, audio, **options)
+
+        monkeypatch.setattr(fake_whisper, "transcribe", fail_second)
+        with pytest.raises(TranscriptionError, match="inference failed"):
+            transcribe_ranges(
+                tone, "src_0", [(1, 3), (9, 11)], source_duration=12,
+                model="tiny", quiet=True, speech_check=False,
+            )
+        assert len(fake_whisper.instances) == 1
+
     def test_whisper_sees_only_the_window_and_times_are_on_the_source_clock(
         self, tone, fake_whisper
     ):
@@ -424,6 +515,36 @@ class TestCli:
             (tmp_path / "moviestar" / "transcripts" / "src_0.json").read_text()
         )
         assert _words(on_disk) == [("keep", 0.1), ("new", pytest.approx(1.1))]
+
+
+@pytest.mark.parametrize("command", ["load", "retranscribe"])
+@pytest.mark.parametrize("ranged", [False, True])
+def test_cli_thread_budget_reaches_inference(
+    command, ranged, test_video, loaded_project, tmp_path, monkeypatch, fake_whisper
+):
+    monkeypatch.chdir(tmp_path)
+    args = [command]
+    if command == "load":
+        args += [test_video, "--no-frames"]
+    else:
+        loaded_project(test_video, frames=False)
+    if ranged:
+        args += ["--transcribe-range" if command == "load" else "--range", "0", "1"]
+    args += ["--model", "tiny", "--no-speech-check", "--transcribe-threads", "2", "--quiet"]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert fake_whisper.instances[-1].init_options["cpu_threads"] == 2
+    json.loads(result.stdout)  # progress and option handling preserve JSON stdout
+
+
+@pytest.mark.parametrize("command", ["load", "retranscribe"])
+def test_cli_rejects_invalid_thread_budget_before_mutation(command, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    args = [command] + (["missing.mp4"] if command == "load" else [])
+    result = CliRunner().invoke(cli, args + ["--transcribe-threads", "0"])
+    assert result.exit_code != 0
+    assert "range" in result.output.lower()
+    assert not (tmp_path / "moviestar").exists()
 
 
 class TestRealWhisper:
