@@ -327,12 +327,13 @@ class TestSpokenWordHighlightPlanning:
         assert "no word tokens" in str(exc.value)
         assert "captions generate" in str(exc.value)
 
-    def test_token_text_drift_falls_back_with_warning(self):
-        record = _caption_record(text="edited text no longer matching")
-        planned = plan_overlays([record], CANVAS, 0.0, 2.0)
-        [plan] = planned["plans"]
-        assert plan["highlight"] is None
-        assert any("token(s)" in w for w in planned["warnings"])
+    @pytest.mark.parametrize('text', ['edited text no longer matching', 'hello stale again'])
+    def test_token_text_drift_rejects_instead_of_silently_losing_highlights(self, text):
+        # #370: both count drift and same-count stale text now fail the shared
+        # contract, rather than producing an apparently successful plain cue.
+        record = _caption_record(text=text)
+        with pytest.raises(ValueError, match='correct the cue text and tokens together'):
+            plan_overlays([record], CANVAS, 0.0, 2.0)
 
     def test_zero_duration_tokens_become_gaps(self):
         record = _caption_record()

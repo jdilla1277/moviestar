@@ -337,13 +337,10 @@ def _anchor_point(
 
 def _plan_highlight(
     record: dict,
-    text: str,
     window_from: float,
     window_to: float,
-    warnings: list[str],
-) -> dict | None:
-    """Build the spoken-word highlight plan for one overlay, or None
-    when highlighting can't render (with a warning explaining why).
+) -> dict:
+    """Build the spoken-word highlight plan for one validated overlay.
 
     Missing tokens are an error, not a warning: spoken-word highlighting
     without word timing fails with a fix, never
@@ -359,15 +356,8 @@ def _plan_highlight(
             f"the overlay's highlight mode to 'none' via 'moviestar overlays "
             f"dump' -> 'moviestar overlays set'."
         )
-    words = text.split()
-    if len(words) != len(tokens):
-        warnings.append(
-            f"{oid}: text has {len(words)} word(s) but {len(tokens)} "
-            f"token(s) — the text was likely edited without updating "
-            f"tokens. Rendering without highlight; regenerate captions or "
-            f"fix tokens via overlays dump/set."
-        )
-        return None
+    from moviestar.spatial_caption import require_caption_tokens
+    require_caption_tokens(record)
     color = record.get("highlight", {}).get("color") or "#ffe94a"
     token_plans = []
     for index, token in enumerate(tokens):
@@ -665,7 +655,7 @@ def plan_overlays(
         highlight_plan = None
         if record.get("highlight", {}).get("mode") == "spoken-word":
             highlight_plan = _plan_highlight(
-                record, text, window_from, window_to, warnings
+                record, window_from, window_to
             )
         if highlight_plan is not None:
             if box is not None:

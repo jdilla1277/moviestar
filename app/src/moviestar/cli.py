@@ -5403,7 +5403,8 @@ def watch(
     Scene compositions use the same ``would_extract`` status and include
     a multi-step ``scene_render_commands`` + ``concat_command`` plan.
     Spatial scenes additionally report ``spatial_render_plan``. Their dry-run
-    checks model/timing/audio without starting Chrome or decoding media;
+    checks model/timing/audio and all placed highlighted captions in the range
+    without starting Chrome or decoding media;
     per-frame asset and glyph-overflow checks run during actual rendering.
 
     Stdout contains the JSON response; render progress goes to stderr.
@@ -6137,6 +6138,12 @@ def _scene_video_render_artifacts(
         render_plans=render_plans,
         **({'render_transitions': True} if render_transitions else {}),
     )
+    if render_plans and spec.get('overlays') and not (spec.get('spatial') or {}).get('scenes'):
+        _validate_placed_caption_tokens(command, project, spec,
+            min(item['scene_window']['result_range']['from']['seconds'] - item.get('transition_preroll', 0)
+                for item in render_plans),
+            max(item['scene_window']['result_range']['to']['seconds'] + item.get('transition_postroll', 0)
+                for item in render_plans))
     # Both renderers must own the same global samples before concat can
     # preserve every frame. Precise scene cuts also need this path when their
     # pictures use presets: per-clip CFR rounding can repeat a final frame.
@@ -20046,6 +20053,10 @@ def _overlay_render_context(
             records = [record for record in records
                        if parse_timecode(record["from"]) <= window_from
                        < parse_timecode(record["to"])]
+        from moviestar.caption_preflight import CaptionPreflightError, caption_record_diagnostics
+        caption_errors = caption_record_diagnostics(records, window_from, window_to)
+        if caption_errors:
+            raise CaptionPreflightError(caption_errors)
         planned = plan_overlays(records, canvas_tuple, window_from, window_to)
         planned["highlight_ass"] = _highlight_ass_assets(planned, canvas_tuple)
     except FontResolutionError as exc:
@@ -20057,7 +20068,7 @@ def _overlay_render_context(
             "for the CSS subset and style presets.",
         )
     except ValueError as exc:
-        _error_exit(command, str(exc))
+        _error_exit(command, str(exc), **({'diagnostics': exc.diagnostics} if hasattr(exc, 'diagnostics') else {}))
     planned["total_count"] = len(stored_overlays)
     planned["detached"] = list(overlay_state.detached)
     planned["clipped"] = [
@@ -24114,6 +24125,18 @@ def _validated_overlay_candidate(spec: dict, records: list[dict]) -> dict:
     return candidate
 
 
+def _validate_placed_caption_tokens(command, project, spec, start=0.0, end=None, *, authoring=False):
+    from moviestar.caption_preflight import CaptionPreflightError, validate_caption_range
+    try:
+        validate_caption_range(project, spec, start, end, authoring=authoring)
+    except CaptionPreflightError as exc:
+        _error_exit_with_hint(command, str(exc),
+            'Correct the listed cue text and word tokens together, regenerate word timings, or disable spoken-word highlighting.',
+            reason='invalid_caption_tokens', diagnostics=exc.diagnostics)
+    except (ValueError, SpecValidationError) as exc:
+        _error_exit(command, str(exc))
+
+
 def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
     """Rebuild one overlay from an overlays.json entry through the same
     validators `overlays add` uses. Inputs (preset, css, timing, text,
@@ -24608,6 +24631,8 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     Word token clocks accept seconds or timecode strings and are stored as
     H:MM:SS.mmm. Times must be finite, non-negative, and ordered. Zero-length
     tokens remain gaps; tokens outside a cue keep the renderer's clipping.
+    All highlighted cue text/word tokens are validated before saving, including
+    highlighting enabled by the current spatial layout's inherited styles.
 
     \b
       {"overlays": [
@@ -24791,6 +24816,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
             )
 
         candidate_spec = _validated_overlay_candidate(spec, canonical)
+        _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
         result = {
             "status": "validated_overlays" if dry_run else "set_overlays",
             "dry_run": dry_run,
@@ -24898,6 +24924,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
         )
 
     candidate_spec = _validated_overlay_candidate(spec, normalized)
+    _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
     replaced_count = len(spec.get("overlays", []))
     result = {
         "status": "validated_overlays" if dry_run else "set_overlays",
@@ -25929,6 +25956,7 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
     # identically — the load-bearing property of dry-run is that
     # validation fires the same way. Below is the side-effect
     # boundary; dry-run stops short.
+    _validate_placed_caption_tokens('spec', project, new_spec, authoring=True)
     new_timeline = resolve_source(new_spec, source_id, source_duration)
     _validate_audio_timeline_mutation("spec", project, current_spec, new_spec)
     if dry_run:
@@ -27696,7 +27724,8 @@ def export_cmd(
 
     Spatial scenes use the same measured visual tree as composition model
     preview and report spatial_render_plan. Dry-run validates model, timing,
-    and audio without starting Chrome or decoding media; runtime per-frame
+    audio and all placed highlighted captions without starting Chrome or
+    decoding media; runtime per-frame
     asset and glyph-overflow checks can still reject a render. Existing output
     is preserved if spatial rendering or audio processing fails.
 
