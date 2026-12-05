@@ -28,9 +28,15 @@ app/.venv/bin/python experiments/animation_joins/audit.py \
   --out ../.context/animation-joins-audit.json
 ```
 
-Use a fresh output directory for every attempt. The runner retains the candidate
-SHA, tracked diff, its own source, every subprocess command/cwd/exit status and
-stdout/stderr, plus the first exception. Media, editable projects, boundary PNGs,
+Use a fresh output directory for every attempt. The runner requires a clean
+source repository: staged edits, unstaged edits and untracked files are rejected
+before creating output. Git-ignored environments and scratch are allowed. The
+candidate SHA is read from the runner's repository, regardless of the launch
+directory. Keep that source tree unchanged for the duration of qualification.
+The runner retains the candidate SHA, its own source, every subprocess
+command/cwd/exit status and stdout/stderr, plus the first exception. Commands are
+recorded before launch; timeouts preserve partial stdout/stderr and record a
+timeout outcome before propagating the exception. Media, editable projects, boundary PNGs,
 native browser snapshots and MP4s stay outside version control. The fixture uses
 OS-generated speech and an explicitly synthetic source transcript; caption cues
 are derived through `captions generate`, not imported result-time subtitles.

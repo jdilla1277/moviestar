@@ -44,26 +44,45 @@ def authored_state(spec):
 
 class Qualification:
     def __init__(self, out):
+        source = Path(__file__).resolve()
+        repo = source.parents[2]
+        status = subprocess.check_output(
+            ['git', 'status', '--porcelain', '--untracked-files=all'], cwd=repo, text=True)
+        if status:
+            raise RuntimeError('Qualification requires a clean source tree; commit or remove '
+                               'tracked edits and untracked files first:\n' + status)
         self.out = out.resolve()
         self.out.mkdir(parents=True, exist_ok=False)
         self.commands = []
-        (self.out / 'runner.py').write_bytes(Path(__file__).read_bytes())
+        (self.out / 'runner.py').write_bytes(source.read_bytes())
         self.report = {
-            'candidate_sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
-            'dirty_diff': subprocess.check_output(['git', 'diff'], text=True),
+            'candidate_sha': subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
+            'dirty_diff': '',  # Dirty tracked and untracked source is rejected above.
             'human_viewing': 'unverified', 'human_listening': 'unverified',
             'cloud_deployment': 'not exercised; local qualification only',
             'checks': [],
         }
 
     def run(self, args, cwd=None, binary=False):
-        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=180)
         index = len(self.commands)
-        self.commands.append({'argv': list(map(str, args)), 'cwd': str(cwd or Path.cwd()),
-                              'returncode': p.returncode})
-        (self.out / f'{index:04d}.stdout').write_bytes(p.stdout)
-        (self.out / f'{index:04d}.stderr').write_bytes(p.stderr)
+        command = {'argv': list(map(str, args)), 'cwd': str(cwd or Path.cwd()),
+                   'returncode': None, 'outcome': 'running', 'timeout_s': 180}
+        self.commands.append(command)
         (self.out / 'commands.json').write_text(json.dumps(self.commands, indent=2))
+        try:
+            p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=180)
+        except subprocess.TimeoutExpired as error:
+            command['outcome'] = 'timeout'
+            (self.out / f'{index:04d}.stdout').write_bytes(error.stdout or b'')
+            (self.out / f'{index:04d}.stderr').write_bytes(error.stderr or b'')
+            raise
+        else:
+            command.update(returncode=p.returncode, outcome='exited')
+            (self.out / f'{index:04d}.stdout').write_bytes(p.stdout)
+            (self.out / f'{index:04d}.stderr').write_bytes(p.stderr)
+        finally:
+            (self.out / 'commands.json').write_text(json.dumps(self.commands, indent=2))
         assert p.returncode == 0, (args, p.stdout[-2000:], p.stderr[-2000:])
         return p.stdout if binary else p.stdout.decode()
 
