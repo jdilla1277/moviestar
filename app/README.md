@@ -94,6 +94,7 @@ not provide an exhaustive per-source search.
 
 **Audio mix:**
 - `moviestar audio source` — inspect, mute, or adjust the gain of routed source audio.
+- `moviestar audio inspect --from 12 --to 14 --out section.wav` — audition and measure a one-source mix with at most one fixed-time track, without rendering pictures. Processes full audio before cropping; PCM evidence is before final mastering/AAC. See [audio inspection](../docs/audio-inspection.md).
 - `moviestar audio add` — place voiceover or music against result time with source trimming, gain, fades, optional looping, and signal-driven ducking.
 - `moviestar audio dump` / `moviestar audio set` — round-trip the complete mix as editable JSON and validate it with `--dry-run` before rendering.
 - `watch` and `export` render the same resolved mix. `watch --from ... --to ... --loudness-report` measures every routed layer and the final mix over one result-time window. Non-default mixes use a final clipping-protection limiter, with optional loudness normalization applied after the complete mix.

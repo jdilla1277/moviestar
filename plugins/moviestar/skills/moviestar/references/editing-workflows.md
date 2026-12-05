@@ -152,6 +152,14 @@ audio cannot be judged from still frames.
   and ducking only when the request calls for them.
 - For complex mixes, use `audio dump`, edit the JSON, then run `audio set
   audio.json --dry-run` before applying.
+- For a one-source mix with at most one fixed-time track, use local `audio inspect
+  --from 12 --to 14 --out section.wav` to audition/measure without rendering
+  pictures; save stdout to retain the report. Full audio is processed before
+  cropping, so its observed cost covers more than the selected window. This
+  profile rejects compositions, looping/ducking and unqualified pacing. Every
+  local invocation executes anew against current spec/input fingerprints.
+  Its PCM measurements do not certify final AAC loudness or peak compliance;
+  no new hosted inspection availability is implied.
 - Use `watch --loudness-report` on a representative result-time window or
   `export --loudness-report` for the complete deliverable. Loudness metrics do
   not replace listening when subjective balance matters.
