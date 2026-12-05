@@ -1,11 +1,13 @@
 """In-process composition of browser masks and decoded video pixels.
 
-Chrome still owns layout, clipping and paint order. Placement retains FFmpeg's
-8-bit bilinear/overlay boundary; mask math retains the old 16-bit intermediates.
+Chrome still owns layout, clipping and paint order. Integer placement retains
+FFmpeg's 8-bit bilinear/overlay boundary; fractional preview placement samples
+the exact scaled rectangle. Mask math retains the old 16-bit intermediates.
 Placement and row-sized arithmetic buffers cover only visible media rectangles.
 """
 
 from fractions import Fraction
+from math import ceil, floor
 from pathlib import Path
 
 import av
@@ -30,6 +32,9 @@ def _channels(frame):
 
 def _place_video(path, rect: dict, width: int, height: int):
     source = path if isinstance(path, av.VideoFrame) else _read_png(path)
+    if any(not float(value).is_integer() for value in rect.values()):
+        return _place_fractional_video(source, rect, width, height)
+    rect = {key: int(value) for key, value in rect.items()}
     media = source.reformat(width=rect['width'], height=rect['height'],
                                     format='rgb24', interpolation='BILINEAR')
     x, y = rect['x'], rect['y']
@@ -46,6 +51,43 @@ def _place_video(path, rect: dict, width: int, height: int):
     source = np.frombuffer(media.planes[0], dtype=np.uint8).reshape(media.height, media.planes[0].line_size)
     target[:, :placed.width*3] = source[top-y:bottom-y, (left-x)*3:(right-x)*3]
     return placed.reformat(format='gbrp16le'), (left,top,right,bottom)
+
+
+def _place_fractional_video(source, rect, width, height):
+    """Sample the exact media rectangle; Chrome's mask supplies edge coverage.
+
+    Include every intersected pixel, but do not stretch the source to that
+    integer bounding box. Map pixel centers through the original rectangle,
+    clamping outside centers to the edge texel as Chrome does. Cropping to the
+    canvas therefore cannot change sampling phase. Intermediate arrays remain
+    bounded to a row block of the visible rectangle.
+    """
+    x, y = rect['x'], rect['y']
+    left, top = max(0, floor(x)), max(0, floor(y))
+    right, bottom = min(width, ceil(x + rect['width'])), min(height, ceil(y + rect['height']))
+    if right <= left or bottom <= top:
+        return None
+    pixels = source.to_ndarray(format='rgb24')
+    sx = np.clip((np.arange(left, right) + .5 - x) * source.width / rect['width'] - .5,
+                 0, source.width - 1)
+    x0 = np.floor(sx).astype(np.intp)
+    x1 = np.minimum(x0 + 1, source.width - 1)
+    wx = (sx - x0)[None, :, None]
+    placed = av.VideoFrame(right-left, bottom-top, format='rgb24')
+    target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(placed.height, placed.planes[0].line_size)
+    target.fill(0)
+    for start in range(top, bottom, _ROWS):
+        end = min(start + _ROWS, bottom)
+        sy = np.clip((np.arange(start, end) + .5 - y) * source.height / rect['height'] - .5,
+                     0, source.height - 1)
+        y0 = np.floor(sy).astype(np.intp)
+        y1 = np.minimum(y0 + 1, source.height - 1)
+        wy = (sy - y0)[:, None, None]
+        upper = pixels[y0[:, None], x0] * (1-wx) + pixels[y0[:, None], x1] * wx
+        lower = pixels[y1[:, None], x0] * (1-wx) + pixels[y1[:, None], x1] * wx
+        sampled = np.rint(upper * (1-wy) + lower * wy).astype(np.uint8)
+        target[start-top:end-top, :placed.width*3] = sampled.reshape(end-start, -1)
+    return placed.reformat(format='gbrp16le'), (left, top, right, bottom)
 
 
 def _accumulate(accumulators, base_channels, white_channels, media_channels):

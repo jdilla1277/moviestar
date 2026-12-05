@@ -417,11 +417,13 @@ saved layout. The ready response reports `mode: "native"`, `transport:
 playback descriptor, not a downloadable rendered artifact.
 
 In rendered mode, the authored logical canvas, layout rules, timing and frame rate are preserved.
-The existing spatial renderer first generates at the authored raster, then the
-review encode fits within a 1280-pixel long edge and 720-pixel short edge without
-upscaling. Output is H.264, yuv420p, x264 `fast`/CRF 23, optional AAC audio at
-48 kHz, with MP4 fast-start metadata. This preserves geometry but does not yet
-reduce the authored pixel workload. Video composition now uses PyAV scaling
+The review fits within a 1280-pixel long edge and 720-pixel short edge without
+upscaling. Projects made entirely of structured spatial scenes lay out text and
+media at the authored dimensions, then paint, composite and encode at the review
+size. This reduces pixel work without changing caption wrapping or crop geometry.
+Projects containing preset scenes retain the authored-resolution render followed
+by a review downscale. Output is H.264, yuv420p, x264 `fast`/CRF 23, optional AAC
+audio at 48 kHz, with MP4 fast-start metadata. Video composition uses PyAV scaling
 and bounded NumPy mask arithmetic instead of per-plane FFmpeg subprocesses.
 Chrome still supplies the layout, clips and visibility masks. NumPy is a direct
 local-render dependency, with its redistribution terms recorded in the

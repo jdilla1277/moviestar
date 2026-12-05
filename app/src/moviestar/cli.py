@@ -6219,6 +6219,7 @@ def _scene_video_render_artifacts(
     video_encoder: str = "auto",
     review: bool = False,
     render_transitions: bool = False,
+    render_size: tuple[int, int] | None = None,
 ) -> dict:
     video_encoder = _resolve_video_encoder(command, video_encoder)
     render_plans, transition_render_plan = _apply_internal_transition_rendering(
@@ -6228,6 +6229,17 @@ def _scene_video_render_artifacts(
         render_plans=render_plans,
         **({'render_transitions': True} if render_transitions else {}),
     )
+    if render_size is not None:
+        width, height = render_size
+        logical = resolve_project(project, spec).canvas
+        if any(type(n) is not int or n <= 0 or n % 2 for n in render_size) or width > logical['width'] or height > logical['height']:
+            raise ValueError('preview raster must have even positive dimensions within the logical canvas')
+        structured = (spec.get('spatial') or {}).get('scenes', {})
+        if any(p['scene'].get('id') not in structured for p in render_plans):
+            raise ValueError('direct preview raster requires structured spatial scenes')
+        for p in render_plans:
+            p['canvas_tuple'] = (width, height)
+            p['raster_canvas'] = (width, height)
     if render_plans and spec.get('overlays') and not (spec.get('spatial') or {}).get('scenes'):
         _validate_placed_caption_tokens(command, project, spec,
             min(item['scene_window']['result_range']['from']['seconds'] - item.get('transition_preroll', 0)

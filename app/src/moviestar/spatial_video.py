@@ -78,7 +78,7 @@ def iter_spatial_frames(spec, project, plan, *, project_root, progress_cb=None,
                                                      source_durations=durations)
                 if stream:
                     yield render_spatial_pixels(spec, frame, timeline.canvas, project_root=project_root,
-                        browser_session=browser, media_session=media)
+                        browser_session=browser, media_session=media, render_size=plan.get('raster_canvas'))
                 else:
                     render_spatial_frame(spec, frame, timeline.canvas, output_path=directory / f'frame{index:08d}.png',
                         project_root=project_root, browser_session=browser, media_session=media)
@@ -120,7 +120,7 @@ def _context_range(spec, timeline, start, end):
     return max(0, start), min(timeline.duration_s, end)
 
 
-def _finish_command(spec, timeline, source, output, *, render_start, start, end, has_audio, video_encoder):
+def _finish_command(spec, timeline, source, output, *, render_start, start, end, has_audio, video_encoder, review=False):
     from moviestar.ffmpeg import _h264_video_args
 
     filters = []
@@ -142,14 +142,14 @@ def _finish_command(spec, timeline, source, output, *, render_start, start, end,
     command = ['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-map', '0:v:0', '-vf', ','.join(filters)]
     if has_audio:
         command += ['-map', '0:a:0', '-af', f'atrim=start={offset}:duration={duration},asetpts=PTS-STARTPTS', '-c:a', 'aac']
-    command += _h264_video_args(False, video_encoder)
+    command += _h264_video_args(False, video_encoder, review=review)
     return command + ['-t', str(duration), str(output)]
 
 
 def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=None,
                           dry_run=False, preview=False, fast=False, quiet=False,
                           loudness_target=None, audio_join_fade=None,
-                          loudness_report=False, video_encoder='auto', review=False):
+                          loudness_report=False, video_encoder='auto', review=False, render_size=None):
     # Import command adapters lazily: this module also serves the clip worker.
     from moviestar import cli as c
 
@@ -229,7 +229,8 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
             artifacts = c._scene_video_render_artifacts(
                 command=command, project=project, spec=spec, render_plans=render_plans,
                 abs_output=str(staged), work_dir=Path(temporary) / 'scenes', preview=preview,
-                audio_join_fade=audio_join_fade, video_encoder=video_encoder, render_transitions=True, review=review)
+                audio_join_fade=audio_join_fade, video_encoder=video_encoder, render_transitions=True, review=review,
+                **({'render_size': render_size} if render_size is not None else {}))
             c._validate_audio_join_fade_durations(audio_join_fade,
                 [item['duration'] for item in render_plans], command, noun='scene')
             has_audio = any(artifacts['segment_has_audio'])
@@ -243,7 +244,7 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                             or spec.get('opening_transition') or spec.get('closing_transition'))
             finish_command = (_finish_command(spec, timeline, staged, Path(temporary) / 'finished.mp4',
                 render_start=render_start, start=from_s, end=end, has_audio=has_audio,
-                video_encoder=artifacts['video_encoder']) if needs_finish else None)
+                video_encoder=artifacts['video_encoder'], review=render_size is not None) if needs_finish else None)
             result = {
                 'mode': 'spatial_composition', 'composition_type': 'scenes', 'clock': 'result',
                 'output_fps': timeline.output_fps, 'composition_canvas': timeline.canvas,

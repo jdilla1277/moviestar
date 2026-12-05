@@ -286,11 +286,24 @@ def _validate_frame_destinations(spec, root, output_path, layout_output_path, re
             raise SpatialRenderError('preview output cannot overwrite a project asset')
 
 
+def _raster_planes(planes, logical, raster):
+    """Convert placement only; layout reports and authored geometry stay logical."""
+    scale = {key: raster[axis]/logical[axis] for axis, keys in
+             [('width', ('x', 'width')), ('height', ('y', 'height'))] for key in keys}
+    result = []
+    for plane in planes:
+        # Chrome scales the mask at these exact coordinates. Rounding each
+        # field can exclude partially covered edge pixels and shift sampling.
+        rect = {key: value*scale[key] for key, value in plane['rect'].items()}
+        result.append({**plane, 'rect': rect})
+    return result
+
+
 def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
                          output_path: Path, project_root: Path | None = None,
                          layout_output_path: Path | None = None,
                          reference_path: Path | None = None, browser_session=None, media_session=None,
-                         _pixel_sink=None) -> dict:
+                         _pixel_sink=None, _render_size=None) -> dict:
     """Render a single PNG; the optional browser reference supports parity tests."""
     from moviestar.spatial_dependencies import require_spatial_dependencies
     require_spatial_dependencies()
@@ -298,6 +311,8 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
     for diagnostic in frame.get('diagnostics', []):
         if diagnostic.get('severity') != 'warning':
             raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}")
+    if _render_size is not None and frame.get('kind') in {'transition', 'preset'}:
+        raise SpatialRenderError('direct preview raster requires a structured scene frame')
     if frame.get('kind') == 'transition':
         from moviestar.spatial_transition import render_transition_frame
         return render_transition_frame(spec, frame, canvas, output_path=output_path, project_root=root,
@@ -309,6 +324,12 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
             layout_output_path=layout_output_path, reference_path=reference_path, browser_session=browser_session)
     _validate_frame_destinations(spec, root, output_path, layout_output_path, reference_path)
     prepared = prepare_layout_frame(frame, canvas, project_root=root)
+    raster_canvas = prepared['canvas']
+    if _render_size is not None:
+        width, height = _render_size
+        if any(type(n) is not int or n <= 0 for n in (width, height)) or width > canvas['width'] or height > canvas['height']:
+            raise SpatialRenderError('preview raster must have positive integer dimensions within the logical canvas')
+        raster_canvas = {'width': width, 'height': height}
     for diagnostic in prepared['diagnostics']:
         if diagnostic.get('severity') == 'error':
             raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}")
@@ -320,6 +341,8 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
         request = {**prepared, 'paint_dir': str(temporary),
                    'reference_path': str(temporary / 'reference.png') if reference_path else None,
                    'layout_output_path': str(temporary / 'layout.png') if layout_output_path else None}
+        if _render_size is not None:
+            request['raster_canvas'] = raster_canvas
         measured = browser_session.run(request) if browser_session is not None else _run_browser(request)
         regions = inspect_reserved_regions(frame, prepared['canvas'], measured['boxes'])
         measured['diagnostics'].extend(regions['diagnostics'])
@@ -333,7 +356,10 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
         staged = temporary / 'rendered.png'
         paint_cache = getattr(browser_session, '_paint_cache', None)
         try:
-            picture = _compose(temporary, prepared['canvas'], measured['video_planes'], videos,
+            planes = measured['video_planes']
+            if _render_size is not None:
+                planes = _raster_planes(planes, canvas, raster_canvas)
+            picture = _compose(temporary, raster_canvas, planes, videos,
                                None if _pixel_sink is not None else staged, paint_cache=paint_cache)
         except BaseException:
             if paint_cache is not None:
@@ -357,9 +383,11 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
             'layout_artifact': str(layout_output_path.resolve()) if layout_output_path else None}
 
 
-def render_spatial_pixels(spec, frame, canvas, *, project_root, browser_session, media_session):
+def render_spatial_pixels(spec, frame, canvas, *, project_root, browser_session, media_session, render_size=None):
     """Internal streaming adapter; still/reference commands retain PNG output."""
     if frame.get('kind') in {'transition', 'preset'}:
+        if render_size is not None:
+            raise SpatialRenderError('direct preview raster requires a structured scene frame')
         # Preserve the established blend/preset algorithms with bounded scratch
         # images for this frame, never a sequence proportional to movie length.
         from moviestar.spatial_composite import _read_png
@@ -370,5 +398,5 @@ def render_spatial_pixels(spec, frame, canvas, *, project_root, browser_session,
             return _read_png(path).reformat(format='rgb24')
     pictures = []
     render_spatial_frame(spec, frame, canvas, output_path=None, project_root=project_root,
-        browser_session=browser_session, media_session=media_session, _pixel_sink=pictures.append)
+        browser_session=browser_session, media_session=media_session, _pixel_sink=pictures.append, _render_size=render_size)
     return pictures[0]
