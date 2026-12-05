@@ -288,14 +288,13 @@ def _validate_frame_destinations(spec, root, output_path, layout_output_path, re
 
 def _raster_planes(planes, logical, raster):
     """Convert placement only; layout reports and authored geometry stay logical."""
-    from math import floor
     scale = {key: raster[axis]/logical[axis] for axis, keys in
              [('width', ('x', 'width')), ('height', ('y', 'height'))] for key in keys}
     result = []
     for plane in planes:
-        rect = {key: floor(value*scale[key]+.5) for key, value in plane['rect'].items()}
-        for dimension in ('width', 'height'):
-            rect[dimension] = max(1, rect[dimension])
+        # Chrome scales the mask at these exact coordinates. Rounding each
+        # field can exclude partially covered edge pixels and shift sampling.
+        rect = {key: value*scale[key] for key, value in plane['rect'].items()}
         result.append({**plane, 'rect': rect})
     return result
 

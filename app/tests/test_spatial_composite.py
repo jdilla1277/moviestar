@@ -88,6 +88,23 @@ def test_small_placement_allocates_only_its_visible_rectangle():
     assert (placed.width,placed.height)==(17,11)
 
 
+def test_fractional_placement_preserves_sampling_phase_after_canvas_clip():
+    from moviestar.spatial_composite import _place_video
+    # Linear color ramps give an analytic oracle independent of the sampler.
+    pixels = np.zeros((3, 4, 3), dtype=np.uint8)
+    pixels[:, :, 0] = [0, 40, 80, 120]
+    pixels[:, :, 1] = np.array([0, 60, 120])[:, None]
+    source = av.VideoFrame.from_ndarray(pixels, format='rgb24')
+    placed, bounds = _place_video(source,
+        {'x': 1/3, 'y': -2/3, 'width': 8/3, 'height': 2}, 320, 180)
+    assert bounds == (0, 0, 3, 2)
+    # Visible centers map to source x=(-.25,1.25,2.75), y=(1.25,2.75).
+    # Clamp the first column and final row to the source edge, not black.
+    expected = np.array([[[0,75,0], [50,75,0], [110,75,0]],
+                         [[0,120,0], [50,120,0], [110,120,0]]])
+    assert np.abs(placed.to_ndarray(format='rgb24').astype(int) - expected).max() <= 1
+
+
 def test_mask_arithmetic_is_bounded_by_visible_media_area(tmp_path,composition,monkeypatch):
     import moviestar.spatial_composite as compositor
     canvas,planes,videos=composition((37,29),[(3,2,10,7),(-4,25,12,10),(50,50,5,5)])

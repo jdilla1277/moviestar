@@ -14,6 +14,41 @@ from tests.test_spatial_video import video_project
 
 
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
+@pytest.mark.parametrize('rect', [(2, 0, 500, 1080), (0, 2, 1920, 500),
+                                 (-2, -2, 500, 500), (2, 2, 1, 1)])
+def test_fractional_preview_edges_match_chrome_white_capture(project, tmp_path, rect):
+    import subprocess
+    spec, metadata = project
+    # A white source makes Chrome's reference capture an independent mask-edge
+    # oracle: every covered pixel must receive video, including partial pixels.
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo',
+                    '-pixel_format', 'rgb24', '-video_size', '160x90', '-framerate', '1',
+                    '-i', 'pipe:0', '-c:v', 'ffv1', '-pix_fmt', 'bgr0',
+                    spec['sources'][0]['path']], input=bytes([255]) * 160 * 90 * 3, check=True)
+    x, y, width, height = rect
+    spec['spatial']['scenes']['interview']['layout'] = {
+        'background_color': '#ff0000', 'children': [{
+            'id': 'footage', 'type': 'video',
+            'content': {'asset_id': 'camera', 'source': {'start': 0, 'end': 1}},
+            'layout': {'position': 'absolute', 'left': x, 'top': y,
+                       'width': width, 'height': height},
+            'style': {'object_fit': 'fill'},
+        }]}
+    canvas = {'width': 1920, 'height': 1080}
+    with BrowserSession() as browser, MediaSession() as media:
+        for size in [(1920, 1080), (1280, 720)]:
+            output, reference = tmp_path/'actual.png', tmp_path/'chrome.png'
+            render_spatial_frame(spec, _frame(spec, metadata, 0), canvas,
+                output_path=output, reference_path=reference, project_root=tmp_path,
+                browser_session=browser, media_session=media, _render_size=size)
+            def pixels(path):
+                with av.open(str(path)) as source:
+                    return next(source.decode(video=0)).to_ndarray(format='rgb24').astype(int)
+            error = np.abs(pixels(output) - pixels(reference))
+            assert error.max() <= 1, (size, rect, error.max(), np.count_nonzero(error > 1))
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
 @pytest.mark.parametrize('canvas,size', [({'width': 320, 'height': 180}, (160, 90)),
                                        ({'width': 321, 'height': 181}, (160, 90)),
                                        ({'width': 180, 'height': 320}, (90, 160))])
