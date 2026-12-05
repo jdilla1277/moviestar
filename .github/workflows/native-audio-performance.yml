@@ -29,6 +29,9 @@ jobs:
         include:
           - {scenario: interview-cuts, canvas: '640x360'}
           - {scenario: interview-cuts, canvas: '1920x1080'}
+          # Separate evidence only: one strict control, then one traced trial.
+          # The ordinary acceptance matrix above remains unchanged.
+          - {scenario: interview-cuts-diagnostic, canvas: '1920x1080'}
     env:
       MOVIESTAR_CHROME_NO_SANDBOX: '1'
     steps:
@@ -99,6 +102,9 @@ jobs:
           elif [ '${{ matrix.scenario }}' = interview-cuts ]; then
             "$RUNNER_TEMP/native-env/bin/python" experiments/live_browser_preview/interview_benchmark.py \
               --scene all --capture-pcm --canvas '${{ matrix.canvas }}' --out "$RUNNER_TEMP/native-audio-evidence/cuts"
+          elif [ '${{ matrix.scenario }}' = interview-cuts-diagnostic ]; then
+            "$RUNNER_TEMP/native-env/bin/python" experiments/live_browser_preview/interview_timing_diagnostic.py \
+              --out "$RUNNER_TEMP/native-audio-evidence/cuts-diagnostic"
           elif [ '${{ matrix.scenario }}' = speed ]; then
             "$RUNNER_TEMP/native-env/bin/python" experiments/live_browser_preview/speed_benchmark.py \
               --canvas '${{ matrix.canvas }}' --out "$RUNNER_TEMP/native-audio-evidence/matrix"
