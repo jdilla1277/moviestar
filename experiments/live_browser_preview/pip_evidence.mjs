@@ -1,0 +1,65 @@
+// Generated-fixture picture acceptance. rVFC callbacks are samples, not a
+// presentation count: https://wicg.github.io/video-rvfc/
+import assert from 'node:assert/strict';
+
+const key=path=>JSON.stringify(path);
+const barcode=frame=>((frame%240)+240)%240;
+const pixelDistance=(a,b)=>Math.min(Math.abs(a-b),240-Math.abs(a-b));
+
+export function assertPipPlayback(segments){
+  assert.ok(segments.length>0,'Playback segments are required');
+  const report=[];
+  for(const segment of segments){
+    const {fps,media,before,after,quality,frames}=segment;
+    assert.ok(Number.isFinite(fps)&&fps>0,'A finite source frame rate is required');
+    assert.equal(media.length,2,'Both PiP pictures are required');
+    const expected=new Set(media.map(m=>key(m.path)));
+    assert.equal(expected.size,2,'Distinct PiP paths are required');
+    for(const list of [before.videos,after.videos,quality]){
+      assert.equal(list.length,2,'Complete boundary/quality evidence is required');
+      assert.deepEqual(new Set(list.map(v=>key(v.path))),expected,'Complete boundary/quality paths are required');
+    }
+    assert.ok(frames.every(f=>expected.has(key(f.path))),'No unknown picture observations');
+    const origins=[];
+    for(const item of media){
+      const path=key(item.path),start=item.source_start,end=item.source_end;
+      assert.ok(Number.isFinite(start)&&Number.isFinite(end)&&end>start,'Finite source boundaries are required');
+      const count=Math.round((end-start)*fps),first=Math.round(start*fps);
+      assert.ok(count>=2,'Moving-picture evidence requires at least two frames');
+      const initial=before.videos.find(v=>key(v.path)===path),final=after.videos.find(v=>key(v.path)===path);
+      assert.equal(initial.source.number,barcode(first),'Correct prepared first picture');
+      assert.ok(Math.abs(initial.media_time-start)<1e-3&&initial.paused&&!initial.seeking&&initial.ready_state>=2,
+        'The first picture must be prepared at its source start');
+      assert.equal(final.source.number,barcode(first+count-1),'Correct held final picture');
+      assert.ok(final.paused&&!final.seeking&&final.ready_state>=2,'The final picture must be held');
+      const q=quality.find(v=>key(v.path)===path);
+      assert.equal(q.dropped_frames,0,'No dropped picture frames');
+      // The first source frame is already displayed before play(). Require
+      // coverage of all remaining presentations, independent of callback loss.
+      assert.ok(Number.isInteger(q.total_frames)&&q.total_frames>=count-1,'Complete presentation coverage');
+      const samples=frames.filter(f=>key(f.path)===path);
+      assert.ok(samples.length>=2,'Advancing pixel observations are required');
+      let previous=-1,anchor;
+      const displayOrigins=[];
+      for(const frame of samples){
+        assert.ok([frame.media_time,frame.number,frame.presented_frames,frame.display_time].every(Number.isFinite),
+          'Observation values must be finite');
+        const at=(frame.media_time-start)*fps,index=Math.round(at);
+        assert.ok(Math.abs(at-index)<1e-4&&index>=0&&index<count,'Observation lies on the selected source frame grid');
+        assert.ok(index>previous,'Pixel observations advance monotonically');
+        assert.ok(Number.isInteger(frame.number)&&frame.number>=0&&frame.number<240,'Valid source pixel number');
+        assert.ok(pixelDistance(frame.number,barcode(first+index))<=1,'Sampled pixel matches its source clock within one frame');
+        assert.ok(Number.isInteger(frame.presented_frames),'Integer presentation counter required');
+        anchor??={index,counter:frame.presented_frames};
+        assert.equal(frame.presented_frames-anchor.counter,index-anchor.index,'Complete presentation progression between observations');
+        displayOrigins.push(frame.display_time-(frame.media_time-start)*1000);
+        previous=index;
+      }
+      assert.ok(Math.max(...displayOrigins)-Math.min(...displayOrigins)<=50+1e-6,'Stable display clock within 50ms');
+      origins.push(...displayOrigins);
+      report.push({path:item.path,expected_frames:count,presented_frames:q.total_frames,observations:samples.length});
+    }
+    assert.ok(Math.max(...origins)-Math.min(...origins)<=50+1e-6,'Both picture clocks remain synchronized within 50ms throughout playback');
+  }
+  return report;
+}
