@@ -110,7 +110,8 @@ Unrelated changes to captured project/font state can therefore require re-review
 `show` recomputes currency without rewriting history. Changed or missing
 artifact/project inputs yield `currency.current: false` and stale dimension
 summaries. The original judgments retain their historical status. Recording new
-entries against a stale report is refused. A project change detected during
+project-scoped entries against a stale report is refused. Explicit artifact-only
+review remains possible when the original artifact bytes are intact (see below). A project change detected during
 rendering produces a report already marked stale; it cannot approve the changed
 revision. There is no automatic carryover to a replacement export.
 
@@ -125,3 +126,89 @@ leaves a `.json.lock`, confirm no writer is running before removing that lock.
 Reports are local editable JSON, not a signed audit log. They record evidence
 honestly supplied by the caller and expose its limits; they do not enforce a
 delivery gate or implement structural editing warnings.
+
+
+## Portrait and landscape from one composition (local 0.9.0)
+
+Select the canvas per render instead of changing the saved project:
+
+```bash
+moviestar export --canvas 1080x1920 --review-report --out portrait.mp4
+moviestar export --canvas 1920x1080 --review-report --out landscape.mp4
+moviestar watch --from 0 --to 5 --canvas 1080x1920 --review-report --out portrait-section.mp4
+```
+
+These commands support local scene compositions, including spatial scenes and
+legacy scene presets. `--canvas` accepts even WIDTHxHEIGHT dimensions of at least
+16 pixels, or `short`, `square`, and `landscape` presets. It is rejected for
+`--source`, raw-source extraction, and non-scene compositions. Omitting it retains
+the saved canvas. The override changes only the in-memory render specification;
+it does not save a revision or consume undo history. It evaluates the existing
+layout at the selected size, including spatial format rules, wrapping and crop
+geometry. It does not invent responsive rules or regenerate canvas-specific
+motion. `--review` optionally downsizes the finished composition afterward.
+
+Retain each returned `review_report.out`. Inspect each delivered file, then record
+findings against its own report. No content edit occurs between these exports,
+so both reports can remain current at once. The report retains the saved project
+fingerprint, effective `render_facts.composition_canvas`, output FPS when reported,
+render settings/range, and exact artifact SHA-256, duration and measured dimensions.
+Changing output format does not transfer judgments or evidence between files.
+Use separate output paths; explicit paths retain normal overwrite semantics.
+
+Edits to saved canvas, media, captions, text, layouts or other tracked inputs
+still stale current-project reports. Undo that restores exactly the captured
+state can restore currency; the existing conservative input checks still apply.
+Before this option, the supported workaround was to review each export before
+changing the saved canvas, or keep independent project copies. That workaround
+retains historical judgments but cannot keep both canvas revisions current in
+one project. No stale guard is relaxed by per-render canvas selection.
+
+## Review a retained historical artifact
+
+A changed composition does not prevent inspecting an older exported file. Use
+an explicit scope to record what was actually checked in that file:
+
+```bash
+moviestar review show --report PORTRAIT_REPORT.json --scope artifact
+moviestar review record --report PORTRAIT_REPORT.json --scope artifact \
+  --dimension visual --status passed --actor agent:session \
+  --method 'Inspected screenshots of the retained portrait.mp4' --at 0.5 \
+  --limitations 'Sampled still only; no motion or listening review'
+```
+
+Inspect the MP4 itself using `screenshot --file` or a capable playback tool;
+current-composition inspection does not establish what is in an older export.
+Neither review command performs viewing or listening.
+
+`--scope project` remains the default. `--scope artifact` evaluates dimensions
+against the exact artifact bytes and proof files while still reporting the
+separate project currency. `currency.current` **always** means artifact AND
+project currency; an artifact-scoped pass does not make it true. Responses label
+the selected scope and explain that artifact review does not assess the current
+composition. Artifact views include prior project-scoped findings about that
+same file. Artifact-only entries never become current-project passes, even if
+undo restores the original state. Artifact-only rejections and unresolved
+limitations can still veto a pass for the same current file; resolving those
+for project assessment requires explicit project-scoped re-review/supersession.
+Artifact-only supersession affects only the artifact view; it cannot hide a
+project-scoped rejection in the project view.
+
+The first persisted artifact-only entry upgrades a report to version 2; older
+readers reject it instead of interpreting artifact findings as project approval.
+Existing version 1 reports remain readable.
+
+Changed, overwritten, moved or missing artifacts cannot accept either scope of
+new evidence. Missing or changed proof files still invalidate their support.
+Moving a file back to its recorded path with the exact bytes restores artifact
+availability; this change adds no relocation/rebinding API. A missing project
+can prevent project assessment without preventing an explicit artifact review.
+There is no automatic approval carryover to another export, and no combined
+approval verdict. Coverage, actor provenance and human/listening limitations
+are unchanged.
+
+This workflow targets the local-only spatial scope of 0.9.0. Cloud render jobs,
+remote CLI and hosted MCP do not gain canvas overrides or historical review from
+this change. Cloud parity is outside this release scope; GPU rendering, shared
+multi-output decoding, saved output profiles/templates and cache redesign are
+also separate work.

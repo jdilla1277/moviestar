@@ -24,6 +24,7 @@ from moviestar.caption_import import CAPTIONS_BACKEND, import_caption_transcript
 from moviestar.ffmpeg import extract_inspection_frames, run_ffprobe
 from moviestar.timecodes import format_timecode
 from moviestar.transcribe import (
+    DEFAULT_CPU_THREADS,
     DEFAULT_MODEL,
     TranscriptionError,
     merge_range_transcript,
@@ -518,6 +519,7 @@ def _build_source_entry(
     captions_provenance: dict | None = None,
     precomputed_transcript: dict | None = None,
     precomputed_probe: dict | None = None,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
 ) -> dict:
     """Probe, extract frames, transcribe one source. Returns the source
     entry dict for project.json. Used by create_workspace.
@@ -614,6 +616,7 @@ def _build_source_entry(
             "allow_download": allow_model_download,
             "channel": channel,
             "speech_check": speech_check,
+            "cpu_threads": cpu_threads,
         }
         transcript = None
         if captions_path:
@@ -668,6 +671,7 @@ def create_workspace(
     vocabulary: list[str] | None = None,
     channel: str = "auto",
     speech_check: bool = True,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
     start_offsets: list[float | None] | None = None,
     allow_model_download: bool = True,
     thumb_width: int = DEFAULT_THUMB_WIDTH,
@@ -786,6 +790,7 @@ def create_workspace(
             vocabulary=vocabulary,
             channel=channel,
             speech_check=speech_check,
+            cpu_threads=cpu_threads,
             start_offset_seconds=start_offset_seconds,
             thumb_width=thumb_width,
             allow_model_download=allow_model_download,

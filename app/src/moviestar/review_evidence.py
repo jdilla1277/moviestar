@@ -115,12 +115,14 @@ def create_report(output: str, workspace: str | Path, state: dict, render_facts:
     duration = float(probe["format"]["duration"])
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Review artifact must have a finite positive duration.")
-    if not any(s.get("codec_type") == "video" for s in probe["streams"]):
+    video = next((s for s in probe["streams"] if s.get("codec_type") == "video"), None)
+    if video is None:
         raise ValueError("Review artifact has no video stream.")
     report = {
         "version": 1, "id": f"review_{uuid4().hex}", "created_at": _now(),
         "clock": "artifact_seconds",
-        "artifact": {**identity, "duration_seconds": duration},
+        "artifact": {**identity, "duration_seconds": duration,
+                     "width": int(video["width"]), "height": int(video["height"])},
         "project": {"workspace": str(Path(workspace).resolve()), "state": state},
         "render_facts": render_facts, "entries": [],
         "provenance_note": "Review judgments are caller-reported, not authenticated or independently verified.",
@@ -134,8 +136,8 @@ def create_report(output: str, workspace: str | Path, state: dict, render_facts:
 
 def load_report(path: Path) -> dict:
     report = json.loads(path.read_text())
-    if not isinstance(report, dict) or report.get("version") != 1:
-        raise ValueError("Unsupported or malformed review report; expected version 1.")
+    if not isinstance(report, dict) or report.get("version") not in {1, 2}:
+        raise ValueError("Unsupported or malformed review report; expected version 1 or 2.")
     if report.get("clock") != "artifact_seconds" or not isinstance(report.get("entries"), list):
         raise ValueError("Malformed review report clock or entries.")
     duration = report["artifact"]["duration_seconds"]
@@ -145,6 +147,8 @@ def load_report(path: Path) -> dict:
     for entry in report["entries"]:
         if entry["dimension"] not in DIMENSIONS or entry["status"] not in STATUSES:
             raise ValueError("Malformed review dimension or status.")
+        if entry.get("scope", "project") not in {"project", "artifact"}:
+            raise ValueError("Malformed review scope.")
         identifier = entry["id"]
         if not isinstance(identifier, str) or not identifier or identifier in seen:
             raise ValueError("Review entry IDs must be nonempty and unique.")
@@ -236,18 +240,30 @@ def _coverage(entries: list[dict], duration: float) -> dict:
             "full": not gaps, "note": "Sampled instants never establish continuous coverage."}
 
 
-def view_report(report: dict) -> dict:
+def view_report(report: dict, *, scope: str = "project") -> dict:
+    if scope not in {"project", "artifact"}:
+        raise ValueError("Unknown review scope.")
     result = copy.deepcopy(report)
+    result["scope"] = scope
+    result["scope_note"] = ("Exact exported file only; does not assess the current composition."
+                            if scope == "artifact" else "Current composition and exact exported file.")
     result["currency"] = currency(report)
-    superseded = {identifier for entry in report["entries"] for identifier in entry.get("supersedes", [])}
+    scope_current = result["currency"]["artifact_current"] if scope == "artifact" else result["currency"]["current"]
+    superseded = {identifier for entry in report["entries"]
+                  if scope == "artifact" or entry.get("scope", "project") == "project"
+                  for identifier in entry.get("supersedes", [])}
     for entry in result["entries"]:
         entry["superseded"] = entry["id"] in superseded
         entry["evidence_current"] = _evidence_current(entry)
     dimensions = {}
     for dimension in DIMENSIONS:
-        entries = [e for e in result["entries"] if e["dimension"] == dimension and not e["superseded"]]
+        # Artifact-only passes never supply project coverage. Known failures
+        # and limitations still veto approval of the same current file.
+        entries = [e for e in result["entries"] if e["dimension"] == dimension and not e["superseded"]
+                   and (scope == "artifact" or e.get("scope", "project") == "project"
+                        or e["status"] != "passed")]
         coverage = _coverage(entries, report["artifact"]["duration_seconds"])
-        if not result["currency"]["current"]:
+        if not scope_current:
             status = "stale"
         elif not entries:
             status = "unreviewed"
@@ -269,7 +285,7 @@ def view_report(report: dict) -> dict:
     next_steps = []
     if report.get("render_facts", {}).get("size_budget", {}).get("met") is False:
         next_steps.append("The byte limit was not met. Do not share through the size-limited route; choose a shorter clip or larger limit.")
-    if not result["currency"]["current"]:
+    if not scope_current:
         next_steps.append("This report is stale. Render a new artifact with --review-report and review it again.")
     else:
         for dimension, summary in dimensions.items():
@@ -284,6 +300,9 @@ def view_report(report: dict) -> dict:
                 next_steps.append("Play unreviewed artifact ranges to assess motion; still images cannot establish motion review.")
             else:
                 next_steps.append(f"Review {dimension} ({status}); record the actual method, coverage, and limitations, or ask a capable human reviewer.")
+    if scope == "artifact":
+        next_steps.insert(0, "Artifact-only review does not assess the current composition. "
+                          "Export and review the current composition separately if needed.")
     result["next_steps"] = next_steps
     return result
 
@@ -344,13 +363,23 @@ def _write_lock(path: Path):
         lock.unlink(missing_ok=True)
 
 
-def record_entry(path: Path, *, dry_run: bool = False, **kwargs) -> tuple[dict, dict]:
+def record_entry(path: Path, *, dry_run: bool = False, scope: str = "project", **kwargs) -> tuple[dict, dict]:
     with nullcontext() if dry_run else _write_lock(path):
         report = load_report(path)
-        if not currency(report)["current"]:
-            raise ValueError("Review report is stale. Render again with --review-report; old evidence cannot approve a new revision.")
+        if scope not in {"project", "artifact"}:
+            raise ValueError("Unknown review scope.")
+        current = currency(report)
+        if not current["artifact_current"]:
+            raise ValueError("Review report is stale: artifact changed or is unavailable; cannot record evidence for different or missing bytes.")
+        if scope == "project" and not current["current"]:
+            raise ValueError("Review report is stale. Render again with --review-report; old evidence cannot approve a new revision. Use --scope artifact only to review the retained file.")
         entry = make_entry(report, **kwargs)
+        entry["scope"] = scope
         if not dry_run:
+            if scope == "artifact":
+                # Older readers must refuse rather than misinterpret artifact-only
+                # findings/supersession as current-project judgments.
+                report["version"] = 2
             report["entries"].append(entry)
             _atomic_write(path, report)
-        return entry, view_report(report)
+        return entry, view_report(report, scope=scope)

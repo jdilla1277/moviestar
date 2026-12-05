@@ -277,6 +277,7 @@ from moviestar.camera import (
 from moviestar.timecodes import format_timecode, parse_timecode
 from moviestar.transcribe import (
     AVAILABLE_MODELS,
+    DEFAULT_CPU_THREADS,
     DEFAULT_MODEL,
     TRANSCRIPTION_CHANNELS,
     ModelNotCachedError,
@@ -1360,6 +1361,35 @@ def _review_report_option(f):
     )(f)
 
 
+def _output_canvas_option(f):
+    return click.option(
+        "--canvas", default=None,
+        help="Render a scene composition at WIDTHxHEIGHT or short/square/landscape. "
+        "Evaluates responsive layout without saving a canvas change or undo revision. "
+        "Not available with --source or raw source extraction.",
+    )(f)
+
+
+def _render_canvas_spec(spec: dict, canvas: str | None, source_arg: str | None, command: str) -> dict:
+    if canvas is None:
+        return spec
+    try:
+        resolved = _parse_canvas_arg(canvas)
+    except ValueError as exc:
+        _error_exit(command, str(exc))
+    if source_arg is not None or not ((spec.get("spatial") or {}).get("scenes")
+                                       or _is_scene_layout_composition(spec.get("composition"))):
+        _error_exit(command, "--canvas requires a scene composition without --source.")
+    # Reuse inspection's temporary preset-role mapping (left/right <->
+    # top/bottom), retaining stable slot IDs and motion references.
+    from moviestar.spatial_preset import _canvas_spec
+    rendered, _identities = _canvas_spec(spec, resolved)
+    rendered["composition_canvas"] = resolved
+    for scene in rendered["composition"]:
+        scene["layout"]["orientation"] = _layout_orientation(resolved)
+    return rendered
+
+
 def _configure_review_report(enabled: bool, dry_run: bool) -> None:
     if enabled:
         ctx = click.get_current_context()
@@ -1387,6 +1417,7 @@ def _attach_review_report(ctx: click.Context, result: dict) -> None:
     try:
         facts = {key: result[key] for key in (
             "status", "video_encoder", "render_profile", "range", "loudness_normalization",
+            "composition_canvas", "output_fps",
         ) if key in result}
         facts["command"] = ctx.command.name
         if "size_budget" in result:
@@ -1815,6 +1846,7 @@ def _offline_transcript(
     vocabulary: list[str],
     windows: list[tuple[float, float]],
     source_duration: float,
+    cpu_threads: int = DEFAULT_CPU_THREADS,
 ) -> dict:
     """Finish a no-speech transcript before mutation, or fail offline safely.
 
@@ -1833,7 +1865,7 @@ def _offline_transcript(
             )
         options = dict(
             model=model, channel=channel, quiet=quiet,
-            vocabulary=vocabulary, allow_download=False,
+            vocabulary=vocabulary, allow_download=False, cpu_threads=cpu_threads,
         )
         if windows:
             return transcribe_ranges(
@@ -3267,7 +3299,17 @@ def probe(video: str, loudness: bool, from_tc: str | None, to_tc: str | None) ->
     "--model",
     type=click.Choice(AVAILABLE_MODELS),
     default=DEFAULT_MODEL,
-    help=f"Whisper model size (default {DEFAULT_MODEL}).",
+    help=f"Whisper model size (default {DEFAULT_MODEL}). Larger models need "
+    "more time and memory; evaluate a representative passage before a long run.",
+)
+@click.option(
+    "--transcribe-threads", "cpu_threads",
+    type=click.IntRange(min=1),
+    default=DEFAULT_CPU_THREADS,
+    show_default=True,
+    help="CPU threads used by local Whisper inference. More threads can be "
+    "slower; tune for your machine and other concurrent jobs. Does not change "
+    "the model or enable GPU execution.",
 )
 @click.option(
     "--vocabulary",
@@ -3377,6 +3419,7 @@ def load(
     add: bool,
     names: tuple[str, ...],
     model: str,
+    cpu_threads: int,
     vocabulary: tuple[str, ...],
     channel: str,
     no_speech_check: bool,
@@ -3659,6 +3702,7 @@ def load(
                     precomputed_transcripts[source_id] = _offline_transcript(
                         "load", abs_path, source_id, requirement=requirement,
                         model=model, channel=channel, speech_check=not no_speech_check,
+                        cpu_threads=cpu_threads,
                         quiet=quiet, vocabulary=_normalize_vocabulary(vocabulary),
                         windows=transcribe_windows,
                         source_duration=float(probe_data.get("format", {}).get("duration") or 0),
@@ -3732,6 +3776,7 @@ def load(
             vocabulary=_normalize_vocabulary(vocabulary),
             channel=channel,
             speech_check=not no_speech_check,
+            cpu_threads=cpu_threads,
             start_offsets=start_offset_values,
             allow_model_download=not no_download,
             thumb_width=thumb_width,
@@ -3919,7 +3964,17 @@ def load(
     "--model",
     type=click.Choice(AVAILABLE_MODELS),
     default=DEFAULT_MODEL,
-    help=f"Whisper model size (default {DEFAULT_MODEL}).",
+    help=f"Whisper model size (default {DEFAULT_MODEL}). Larger models need "
+    "more time and memory; evaluate a representative passage before a long run.",
+)
+@click.option(
+    "--transcribe-threads", "cpu_threads",
+    type=click.IntRange(min=1),
+    default=DEFAULT_CPU_THREADS,
+    show_default=True,
+    help="CPU threads used by local Whisper inference. More threads can be "
+    "slower; tune for your machine and other concurrent jobs. Does not change "
+    "the model or enable GPU execution.",
 )
 @click.option(
     "--vocabulary",
@@ -3977,6 +4032,7 @@ def retranscribe(
     source_arg: str | None,
     dry_run: bool,
     model: str,
+    cpu_threads: int,
     vocabulary: tuple[str, ...],
     channel: str,
     no_speech_check: bool,
@@ -4082,6 +4138,7 @@ def retranscribe(
         precomputed_transcript = _offline_transcript(
             "retranscribe", source_path, source_id, requirement=requirement,
             model=model, channel=channel, speech_check=not no_speech_check,
+            cpu_threads=cpu_threads,
             quiet=quiet, vocabulary=_normalize_vocabulary(vocabulary),
             windows=windows, source_duration=float(source["duration"]["seconds"]),
         )
@@ -4114,6 +4171,7 @@ def retranscribe(
         "quiet": quiet,
         "channel": channel,
         "speech_check": not no_speech_check,
+        "cpu_threads": cpu_threads,
     }
     try:
         if caption_path:
@@ -5375,6 +5433,7 @@ def inspect(
 @_review_option
 @_max_bytes_option
 @_review_report_option
+@_output_canvas_option
 @_video_encoder_option
 def watch(
     from_tc: str,
@@ -5388,6 +5447,7 @@ def watch(
     review: bool = False,
     max_bytes: int | None = None,
     review_report: bool = False,
+    canvas: str | None = None,
 ) -> None:
     """Extract a video segment from the loaded project as MP4.
 
@@ -5431,7 +5491,8 @@ def watch(
     Scene compositions use the same ``would_extract`` status and include
     a multi-step ``scene_render_commands`` + ``concat_command`` plan.
     Spatial scenes additionally report ``spatial_render_plan``. Their dry-run
-    checks model/timing/audio without starting Chrome or decoding media;
+    checks model/timing/audio and all placed highlighted captions in the range
+    without starting Chrome or decoding media;
     per-frame asset and glyph-overflow checks run during actual rendering.
 
     Stdout contains the JSON response; render progress goes to stderr.
@@ -5461,6 +5522,8 @@ def watch(
         spec = _load_or_init_spec(project)
     except SpecValidationError as exc:
         _error_exit("watch", str(exc))
+
+    spec = _render_canvas_spec(spec, canvas, source_arg, "watch")
 
     if loudness_report and source_arg is not None:
         _error_exit_with_hint(
@@ -6165,6 +6228,12 @@ def _scene_video_render_artifacts(
         render_plans=render_plans,
         **({'render_transitions': True} if render_transitions else {}),
     )
+    if render_plans and spec.get('overlays') and not (spec.get('spatial') or {}).get('scenes'):
+        _validate_placed_caption_tokens(command, project, spec,
+            min(item['scene_window']['result_range']['from']['seconds'] - item.get('transition_preroll', 0)
+                for item in render_plans),
+            max(item['scene_window']['result_range']['to']['seconds'] + item.get('transition_postroll', 0)
+                for item in render_plans))
     # Both renderers must own the same global samples before concat can
     # preserve every frame. Precise scene cuts also need this path when their
     # pictures use presets: per-clip CFR rounding can repeat a final frame.
@@ -20074,6 +20143,10 @@ def _overlay_render_context(
             records = [record for record in records
                        if parse_timecode(record["from"]) <= window_from
                        < parse_timecode(record["to"])]
+        from moviestar.caption_preflight import CaptionPreflightError, caption_record_diagnostics
+        caption_errors = caption_record_diagnostics(records, window_from, window_to)
+        if caption_errors:
+            raise CaptionPreflightError(caption_errors)
         planned = plan_overlays(records, canvas_tuple, window_from, window_to)
         planned["highlight_ass"] = _highlight_ass_assets(planned, canvas_tuple)
     except FontResolutionError as exc:
@@ -20085,7 +20158,7 @@ def _overlay_render_context(
             "for the CSS subset and style presets.",
         )
     except ValueError as exc:
-        _error_exit(command, str(exc))
+        _error_exit(command, str(exc), **({'diagnostics': exc.diagnostics} if hasattr(exc, 'diagnostics') else {}))
     planned["total_count"] = len(stored_overlays)
     planned["detached"] = list(overlay_state.detached)
     planned["clipped"] = [
@@ -24168,6 +24241,18 @@ def _validated_overlay_candidate(spec: dict, records: list[dict]) -> dict:
     return candidate
 
 
+def _validate_placed_caption_tokens(command, project, spec, start=0.0, end=None, *, authoring=False):
+    from moviestar.caption_preflight import CaptionPreflightError, validate_caption_range
+    try:
+        validate_caption_range(project, spec, start, end, authoring=authoring)
+    except CaptionPreflightError as exc:
+        _error_exit_with_hint(command, str(exc),
+            'Correct the listed cue text and word tokens together, regenerate word timings, or disable spoken-word highlighting.',
+            reason='invalid_caption_tokens', diagnostics=exc.diagnostics)
+    except (ValueError, SpecValidationError) as exc:
+        _error_exit(command, str(exc))
+
+
 def _normalized_overlay(raw: dict, *, existing_ids: set[str]) -> dict:
     """Rebuild one overlay from an overlays.json entry through the same
     validators `overlays add` uses. Inputs (preset, css, timing, text,
@@ -24662,6 +24747,8 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     Word token clocks accept seconds or timecode strings and are stored as
     H:MM:SS.mmm. Times must be finite, non-negative, and ordered. Zero-length
     tokens remain gaps; tokens outside a cue keep the renderer's clipping.
+    All highlighted cue text/word tokens are validated before saving, including
+    highlighting enabled by the current spatial layout's inherited styles.
 
     \b
       {"overlays": [
@@ -24845,6 +24932,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
             )
 
         candidate_spec = _validated_overlay_candidate(spec, canonical)
+        _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
         result = {
             "status": "validated_overlays" if dry_run else "set_overlays",
             "dry_run": dry_run,
@@ -24952,6 +25040,7 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
         )
 
     candidate_spec = _validated_overlay_candidate(spec, normalized)
+    _validate_placed_caption_tokens('overlays set', project, candidate_spec, authoring=True)
     replaced_count = len(spec.get("overlays", []))
     result = {
         "status": "validated_overlays" if dry_run else "set_overlays",
@@ -25983,6 +26072,7 @@ def spec(edit_path: str | None, reset: bool, dry_run: bool) -> None:
     # identically — the load-bearing property of dry-run is that
     # validation fires the same way. Below is the side-effect
     # boundary; dry-run stops short.
+    _validate_placed_caption_tokens('spec', project, new_spec, authoring=True)
     new_timeline = resolve_source(new_spec, source_id, source_duration)
     _validate_audio_timeline_mutation("spec", project, current_spec, new_spec)
     if dry_run:
@@ -27700,6 +27790,7 @@ def _export_composition(
 @_review_option
 @_max_bytes_option
 @_review_report_option
+@_output_canvas_option
 @_video_encoder_option
 def export_cmd(
     output: str | None,
@@ -27715,6 +27806,7 @@ def export_cmd(
     review: bool = False,
     max_bytes: int | None = None,
     review_report: bool = False,
+    canvas: str | None = None,
 ) -> None:
     """Render the current edit spec to a final MP4.
 
@@ -27750,7 +27842,8 @@ def export_cmd(
 
     Spatial scenes use the same measured visual tree as composition model
     preview and report spatial_render_plan. Dry-run validates model, timing,
-    and audio without starting Chrome or decoding media; runtime per-frame
+    audio and all placed highlighted captions without starting Chrome or
+    decoding media; runtime per-frame
     asset and glyph-overflow checks can still reject a render. Existing output
     is preserved if spatial rendering or audio processing fails.
 
@@ -27795,6 +27888,8 @@ def export_cmd(
         spec = _load_or_init_spec(project)
     except SpecValidationError as exc:
         _error_exit("export", str(exc))
+
+    spec = _render_canvas_spec(spec, canvas, source_arg, "export")
 
     composition = spec.get("composition")
 
