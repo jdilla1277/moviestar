@@ -6,6 +6,14 @@ const key=path=>JSON.stringify(path);
 const barcode=frame=>((frame%240)+240)%240;
 const pixelDistance=(a,b)=>Math.min(Math.abs(a-b),240-Math.abs(a-b));
 
+// This function is also installed verbatim in the fixture's browser frames.
+// Record final-frame suppression before general callback thinning can hide it.
+export function callbackSuppressionReason({running,mediaTime,count,stride,omitFinal}){
+  if(!running)return null;
+  if(omitFinal&&Math.abs(mediaTime-Math.floor(mediaTime)-29/30)<1e-5)return 'end';
+  return stride>1&&count%stride!==1?'stride':null;
+}
+
 export function assertPipPlayback(segments){
   assert.ok(segments.length>0,'Playback segments are required');
   const report=[];

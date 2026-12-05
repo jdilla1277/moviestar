@@ -52,7 +52,7 @@ def _exercise_pip(tmp_path, spatial, cuts, silent_listener, omit_end_callbacks, 
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 const {measureCueClock}=await import(CUE_HELPER);
-const {assertPipPlayback}=await import(PICTURE_HELPER);
+const {assertPipPlayback,callbackSuppressionReason}=await import(PICTURE_HELPER);
 const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 try{
  const mediaEvents=[];b.socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.method?.startsWith('Media.'))mediaEvents.push(data);});
@@ -67,6 +67,7 @@ try{
  await b.send('Emulation.setDeviceMetricsOverride',{width:1280,height:1800,deviceScaleFactor:1,mobile:false});
  if(OMIT_END_CALLBACKS||CALLBACK_STRIDE>1||PICTURE_FAULT)await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`
   const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
+  const suppressionReason=${callbackSuppressionReason.toString()};
   const calls=new WeakMap();
   HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
    const video=this;
@@ -79,12 +80,13 @@ try{
       if(${JSON.stringify(PICTURE_FAULT)}==='freeze')video.pause();
       else video.currentTime+=${PICTURE_FAULT==='lag'?'-.2':'.2'};
      }
-     if(${CALLBACK_STRIDE}>1&&count%${CALLBACK_STRIDE}!==1){request.call(video,deliver);return;}
     }
-    if(${OMIT_END_CALLBACKS}&&!video.paused&&Math.abs(frame.mediaTime-Math.floor(frame.mediaTime)-29/30)<1e-5){
+    const reason=suppressionReason({running:!video.paused,mediaTime:frame.mediaTime,count:calls.get(video),stride:${CALLBACK_STRIDE},omitFinal:${OMIT_END_CALLBACKS}});
+    if(reason==='end'){
      (window.omittedEndCallbacks??=[]).push({path,media_time:frame.mediaTime});
      request.call(video,deliver);
-    }else callback(now,frame);
+    }else if(reason==='stride')request.call(video,deliver);
+    else callback(now,frame);
    });
   };
  `});

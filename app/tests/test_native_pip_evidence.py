@@ -7,7 +7,13 @@ def test_pip_evidence_distinguishes_missing_callbacks_from_broken_playback():
     module = (Path(__file__).parents[2]/'experiments/live_browser_preview/pip_evidence.mjs').as_uri()
     script = r'''
 import assert from 'node:assert/strict';
-const {assertPipPlayback}=await import(MODULE);
+const {assertPipPlayback,callbackSuppressionReason}=await import(MODULE);
+for(const count of [1,2,3,4]){
+ assert.equal(callbackSuppressionReason({running:true,mediaTime:1+29/30,count,stride:2,omitFinal:true}),'end');
+}
+assert.equal(callbackSuppressionReason({running:true,mediaTime:1.2,count:2,stride:2,omitFinal:true}),'stride');
+assert.equal(callbackSuppressionReason({running:false,mediaTime:1+29/30,count:2,stride:2,omitFinal:true}),null);
+assert.equal(callbackSuppressionReason({running:true,mediaTime:1.2,count:1,stride:2,omitFinal:true}),null);
 function fixture(){
  const media=[{path:['main'],source_start:1,source_end:2},{path:['inset'],source_start:2,source_end:3}];
  return [{fps:30,media,
