@@ -6,8 +6,8 @@ const key=path=>JSON.stringify(path);
 const barcode=frame=>((frame%240)+240)%240;
 const pixelDistance=(a,b)=>Math.min(Math.abs(a-b),240-Math.abs(a-b));
 // Sampling coverage, not an AV/synchronization tolerance. At 30 fps this
-// permits two omitted callbacks between observations, including at either end.
-const maximumObservationGapMs=100;
+// permits four-frame gaps from coalescing plus deliberate callback thinning.
+const maximumObservationGapMs=150;
 
 // This function is also installed verbatim in the fixture's browser frames.
 // Record final-frame suppression before general callback thinning can hide it.
@@ -70,7 +70,7 @@ export function assertPipPlayback(segments){
         ...clock.slice(1).map((s,i)=>s.index-clock[i].index)];
       const maximumGapMs=Math.max(...gaps)*1000/fps;
       assert.ok(maximumGapMs<=maximumObservationGapMs+1e-6,
-        'Insufficient temporal observation coverage: a picture has an unobserved interval exceeding 100ms');
+        'Insufficient temporal observation coverage: a picture has an unobserved interval exceeding 150ms');
       clocks.push(clock);
       report.push({path:item.path,expected_frames:count,presented_frames:q.total_frames,observations:samples.length,
         maximum_observation_gap_ms:maximumGapMs});

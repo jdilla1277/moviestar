@@ -44,7 +44,7 @@ one-frame pixel limits; callback counts are not used as presentation counts.
 Synchronization compares the two pictures at corresponding source positions;
 a shared display-clock shift is checked separately by audio/cue acceptance.
 Both callback streams must cover playback with no source-time observation gap
-over 100 ms, including their first and last observations. This sampling bound
+over 150 ms, including their first and last observations. This sampling bound
 allows sparse and missing final callbacks without a fixed count minimum.
 Unpaired edge observations are checked against the other picture's nearest
 measured boundary; a difference over 50 ms reports insufficient evidence.
