@@ -59,9 +59,10 @@ const vm=require('node:vm'),assert=require('node:assert/strict');
 const context={window:{moviestarScene:{entries:[],applyMotion(){}}},document:{createElement:()=>({getContext:()=>({})})},
  location:{search:'?request=unit'},URLSearchParams,AbortController,performance:{now:()=>1},Date,
  fetch:()=>new Promise(()=>{}),clearTimeout(){},setTimeout(){},requestAnimationFrame:fn=>fn(),console};
+context.document.createElement=()=>({style:{},getContext:()=>({drawImage(){}})});
 vm.createContext(context);vm.runInContext(STAGE,context);context.PLAYBACK_DROPS=PLAYBACK_DROPS;
 vm.runInContext(`
- const make=()=>({currentTime:5.98,paused:false,drops:PLAYBACK_DROPS,pause(){this.paused=true;},
+ const make=()=>({currentTime:5.98,paused:false,drops:PLAYBACK_DROPS,style:{},parentElement:{append(){}},pause(){this.paused=true;},
   getVideoPlaybackQuality(){return{totalVideoFrames:150,droppedVideoFrames:this.drops};}});
  const a=make(),b=make();video=a;
  videos.push({video:a,path:['main'],primary:true,beforePlay:{totalVideoFrames:0,droppedVideoFrames:0}},
@@ -173,7 +174,7 @@ const vm=require('node:vm'),assert=require('node:assert/strict');let scheduled=0
 const context={disposed:false,playing:true,audit:AUDIT,video:{paused:false},packet:{cut_segment:CUT,fps:30},
  item:{path:['inset'],end:5},metrics:{},media:{requestVideoFrameCallback(){scheduled++;return scheduled;}},
  sourceFrame(which){assert.equal(which,context.item,'The listener must sample its own image, not the primary video');return{number:61};},
- recordVideoQuality(){},freezeFollower(){throw Error('This is not the final frame');},checkReady(){checks++;}};
+ recordVideoQuality(){},standalonePair:()=>false,freezeFollower(){throw Error('This is not the final frame');},checkReady(){checks++;}};
 vm.runInNewContext('const observe=(now,frame)=>{'+BODY+'};observe(0,{mediaTime:2.033333,expectedDisplayTime:20,presentedFrames:2});',context);
 assert.equal(context.item.firstFrame,true);assert.equal(context.item.frame.media_time,2.033333);
 assert.equal(scheduled,1);assert.equal(checks,1);

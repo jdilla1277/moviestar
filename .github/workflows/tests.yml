@@ -430,6 +430,8 @@ jobs:
         with:
           name: native-pip-playback-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/native-pip/test_actual_pip_*/browser/*.json
+            ${{ runner.temp }}/native-pip/test_pip_trim_holds_*/browser/boundary*
             ${{ runner.temp }}/native-pip/test_independent_audio_*/browser/*.json
             ${{ runner.temp }}/native-pip/test_independent_audio_*/browser/*.wav
             ${{ runner.temp }}/native-pip/test_two_tracks_*/browser/*.json

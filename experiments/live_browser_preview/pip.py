@@ -12,7 +12,7 @@ from moviestar.spec import save_spec
 from moviestar.timecodes import format_timecode
 
 
-def prepare_pip(root, *, spatial=False, sources=None, offsets=(1, 2), cuts=False, silent_listener=False):
+def prepare_pip(root, *, spatial=False, sources=None, offsets=(1, 2), cuts=False, silent_listener=False, boundary_colors=False):
     spec, _ = generate(root, portrait=True, pattern=True)
     if sources is None:
         other = root/'other.mp4'
@@ -20,11 +20,18 @@ def prepare_pip(root, *, spatial=False, sources=None, offsets=(1, 2), cuts=False
         # Web Audio duplicates mono at unity while canonical stereo conversion
         # attenuates it. Encode explicit equal stereo channels so the intended
         # 1:0.25 cue ratio stays comfortably above the unchanged RMS detector.
+        def boundary_filter(end):
+            return (
+                f"drawbox=color=lime:t=fill:enable='eq(n,{end-1})',"
+                f"drawbox=color=magenta:t=fill:enable='gte(n,{end})'"
+            )
+
         subprocess.run(['ffmpeg','-v','error','-y','-i',str(root/'cues.mp4'),
-            '-af','pan=stereo|c0=c0|c1=c0','-c:a','aac','-c:v','copy',
+            '-af','pan=stereo|c0=c0|c1=c0','-c:a','aac',
+            *(['-vf', boundary_filter(180), '-c:v', 'libx264'] if boundary_colors else ['-c:v', 'copy']),
             '-movflags','+faststart',str(camera)],check=True,timeout=30)
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(root/'cues.mp4'),
-            '-vf', 'hue=h=120', *(['-an'] if silent_listener else ['-af', 'volume=0.25,pan=stereo|c0=c0|c1=c0', '-c:a', 'aac']),
+            '-vf', 'hue=h=120'+(','+boundary_filter(210) if boundary_colors else ''), *(['-an'] if silent_listener else ['-af', 'volume=0.25,pan=stereo|c0=c0|c1=c0', '-c:a', 'aac']),
             '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(other)], check=True, timeout=30)
         sources = (camera, other)
     sources = tuple(Path(p).resolve() for p in sources)
@@ -84,5 +91,6 @@ if __name__ == '__main__':
     parser.add_argument('--spatial', action='store_true')
     parser.add_argument('--cuts', action='store_true')
     parser.add_argument('--silent-listener', action='store_true')
+    parser.add_argument('--boundary-colors', action='store_true')
     args = parser.parse_args()
-    prepare_pip(args.out.resolve(), spatial=args.spatial, cuts=args.cuts, silent_listener=args.silent_listener)
+    prepare_pip(args.out.resolve(), spatial=args.spatial, cuts=args.cuts, silent_listener=args.silent_listener, boundary_colors=args.boundary_colors)

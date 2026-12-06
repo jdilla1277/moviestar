@@ -10,6 +10,7 @@ let createDecodedMedia;
 let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek;
 const affineMotion=motion=>['rotate','scale_x','scale_y'].some(key=>Object.hasOwn(motion??{},key));
 const playbackRate=()=>packet?.playback_rate??1;
+const standalonePair=()=>!packet.cut_segment&&playbackRate()===1&&videos.length===2&&packet.samples.length>1;
 const measuredPictures=()=>playbackRate()!==1||(packet?.prepared_audio&&(packet.media??[]).filter(m=>m.kind==='video').length===3);
 function animateSpeed(){
   if(disposed||!playing||playbackRate()===1)return;
@@ -125,6 +126,47 @@ function freezeFollower(item){
   const media=item.video,canvas=document.createElement('canvas');canvas.width=media.videoWidth;canvas.height=media.videoHeight;
   canvas.style.cssText=media.style.cssText;canvas.getContext('2d').drawImage(item.endFrame??media,0,0);media.parentElement.append(canvas);item.frozen=canvas;
 }
+function holdEndPicture(item){
+  if(item.primary)freezeLastFrame();else freezeFollower(item);
+}
+function endPictureHeld(item){
+  return Boolean(item.primary?frozenFrame:item.frozen);
+}
+function clearEndPictureTimers(){
+  for(const item of videos){
+    clearTimeout(item.endPictureTimer);
+    item.endPictureTimer=null;
+  }
+}
+function scheduleStandaloneEnd(item,frame){
+  const remaining=(item.end-frame.mediaTime)*1000;
+  const frameMs=1000/packet.fps;
+  const end=frame.expectedDisplayTime+remaining/item.video.playbackRate;
+  const finalStarts=end-frameMs/item.video.playbackRate;
+  const attempt=playGeneration;
+  const active=()=>!disposed&&playing&&attempt===playGeneration;
+  // Refresh the projection through the last four frames. An earlier callback
+  // still arms the hold if Chrome skips all later notifications.
+  if(!endPictureHeld(item)&&(item.endPictureTimer==null||remaining<=4*frameMs)){
+    clearTimeout(item.endPictureTimer);
+    item.endPictureTimer=setTimeout(()=>{
+      if(active())holdEndPicture(item);
+    },Math.max(0,finalStarts-performance.now()));
+  }
+  if(item.primary&&(stopTimer==null||remaining<=4*frameMs)){
+    clearTimeout(stopTimer);
+    stopTimer=setTimeout(()=>{if(active())finishScene().catch(fail);},
+      Math.max(0,end-performance.now()));
+  }
+}
+function heldBeyondStandaloneEnd(item,frame){
+  if(frame.mediaTime<item.end-1e-6||!endPictureHeld(item))return false;
+  // Keep evidence of decoder read-ahead. The preinstalled canvas is the
+  // visible picture, so decoder metadata cannot describe a new visible frame.
+  if(audit)(metrics.held_decoder_frames??=[]).push({path:item.path,media_time:frame.mediaTime,
+    expected_display_time:frame.expectedDisplayTime});
+  return true;
+}
 function sourceFrame(item){
   const image=item?(item.primary?(frozenFrame??item.video):(item.frozen??item.video)):(frozenFrame??video);
   const x=(image.videoWidth??image.width)/640,y=(image.videoHeight??image.height)/360;
@@ -151,7 +193,7 @@ async function checkReady(){
     // rVFC may omit the last valid presentation even with zero decoder drops.
     // Prepare its pixels before publishing a cut scene, then return both
     // decoders to their first frames. No output clip or persistent cache.
-    if(packet.cut_segment||playbackRate()!==1){
+    if(packet.cut_segment||playbackRate()!==1||standalonePair()){
       if(!await videoGroup.seek((packet.samples.length-1)/packet.fps,{presented:true})||disposed)return;
       for(const item of videos){
         const frame=document.createElement('canvas');frame.width=item.video.videoWidth;frame.height=item.video.videoHeight;
@@ -190,6 +232,12 @@ function onFrame(now,metadata){
   const primary=videos.find(item=>item.primary);
   if(primary){primary.firstFrame=true;primary.frame={media_time:metadata.mediaTime,display_time:metadata.expectedDisplayTime,presented_frames:metadata.presentedFrames};}
   if(running&&primary)recordVideoQuality(primary,'frame');
+  if(running&&primary&&standalonePair()){
+    if(heldBeyondStandaloneEnd(primary,metadata)){
+      frameCallback=video.requestVideoFrameCallback(onFrame);return;
+    }
+    if(metadata.mediaTime<primary.end-1e-6)scheduleStandaloneEnd(primary,metadata);
+  }
   if(playing&&videoGroup){try{videoGroup.synchronize(videos.find(item=>item.primary));}catch(error){fail(error);return;}}
   const local=(metadata.mediaTime-packet.source_start)/playbackRate();
   if(playbackRate()!==1&&running&&!stopTimer){
@@ -234,7 +282,7 @@ function onFrame(now,metadata){
     if(sampled.white&&!metrics.previous_white)metrics.flashes.push({media_time:metadata.mediaTime,display_time:metadata.expectedDisplayTime,presented_frames:metadata.presentedFrames});
     metrics.previous_white=sampled.white;
     window.moviestarLiveStage.onPresented?.({...metrics.frames.at(-1),white:sampled.white,display_epoch:performance.timeOrigin+metadata.expectedDisplayTime});
-    if(!packet.cut_segment&&metadata.mediaTime>=packet.source_end-1/packet.fps-1e-6&&!stopTimer){
+    if(!packet.cut_segment&&!standalonePair()&&metadata.mediaTime>=packet.source_end-1/packet.fps-1e-6&&!stopTimer){
       stopTimer=setTimeout(()=>finishScene().catch(fail),Math.max(0,metadata.expectedDisplayTime-performance.now()));
     }
   }
@@ -249,7 +297,13 @@ async function finishScene(){
   recordQuality();
   // Completion owns the final output pose even when rVFC omits its last
   // presentation. The prepared snapshot uses the canonical output frame grid.
-  if(playbackRate()!==1){freezeLastFrame();apply((packet.samples.length-1)/packet.fps);}
+  const holdPair=standalonePair();
+  if(holdPair){
+    clearEndPictureTimers();
+    clearTimeout(stopTimer);stopTimer=null;
+    videos.forEach(holdEndPicture);
+  }
+  if(holdPair||playbackRate()!==1){freezeLastFrame();apply((packet.samples.length-1)/packet.fps);}
   finishing=true;const attempt=playGeneration;
   if(playbackRate()!==1)metrics.paused_at=performance.timeOrigin+performance.now();
   if(playing&&outputMixer)metrics.pause_context_time=audio.currentTime;
@@ -257,7 +311,7 @@ async function finishScene(){
   reviewAudio?.pause();playing=false;videoGroup?.pause();video.pause();
   metrics.paused_quality=quality();
   try{
-    if(videos.length>1)await seekTo((packet.samples.length-1)/packet.fps);
+    if(videos.length>1)await seekTo((packet.samples.length-1)/packet.fps,{keepFrozen:holdPair});
     if(disposed||attempt!==playGeneration)return;
     await outputMixer?.drain();if(disposed||attempt!==playGeneration)return;
     metrics.settled_quality=quality();metrics.end_time=video.currentTime;metrics.finished=true;
@@ -394,6 +448,12 @@ async function initialize(){
         if(disposed)return;
         item.firstFrame=true;item.frame={media_time:frame.mediaTime,display_time:frame.expectedDisplayTime,presented_frames:frame.presentedFrames};
         const running=playing&&!video.paused;
+        if(running&&standalonePair()){
+          if(heldBeyondStandaloneEnd(item,frame)){
+            item.callback=media.requestVideoFrameCallback(observe);return;
+          }
+          if(frame.mediaTime<item.end-1e-6)scheduleStandaloneEnd(item,frame);
+        }
         if(packet.cut_segment&&running&&frame.mediaTime>=item.end-1e-6){
           freezeFollower(item);
           item.callback=media.requestVideoFrameCallback(observe);return;
@@ -475,14 +535,15 @@ async function initializeStill(images){
   apply(0);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   if(disposed)return;metrics.prepared_at=Date.now();resolveReady(true);
 }
-async function seekTo(at){
+async function seekTo(at,{keepFrozen=false}={}){
   await ready;
   if(disposed)return false;
   for(const cancel of pendingSeeks)cancel();
   const local=Math.max(0,Math.min((packet.samples.length-1)/packet.fps,Math.round(at*packet.fps)/packet.fps));
   if(videoGroup){
     if(!await videoGroup.seek(local,{presented:playbackRate()!==1})||disposed)return false;
-    clearFrozenFrame();apply(local);reviewAudio?.seek(local);
+    if(!keepFrozen)clearFrozenFrame();
+    apply(local);reviewAudio?.seek(local);
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     return true;
   }
@@ -572,7 +633,7 @@ window.moviestarLiveStage={ready,metrics,
       if(!active())return;
       if(!packet.cut_segment&&(metrics.finished||this.time>=(packet.samples.length-1)/packet.fps-1e-6))await seekTo(0);
       if(!active())return;
-      metrics.frames=[];metrics.flashes=[];metrics.beeps=[];metrics.video_frames=[];metrics.waiting_events=[];metrics.quality_events=[];metrics.stalls=0;metrics.finished=false;metrics.previous_white=false;delete metrics.first_presented_at;
+      metrics.frames=[];metrics.flashes=[];metrics.beeps=[];metrics.video_frames=[];delete metrics.held_decoder_frames;metrics.waiting_events=[];metrics.quality_events=[];metrics.stalls=0;metrics.finished=false;metrics.previous_white=false;delete metrics.first_presented_at;
       metrics.play_at=Date.now();metrics.play_context_time=audio.currentTime;delete metrics.pause_context_time;metrics.audio_blocks=[];
       await audio.resume();
       if(!active())return;
@@ -609,7 +670,7 @@ window.moviestarLiveStage={ready,metrics,
       if(active()&&playbackRate()!==1)animateSpeed();
     }catch(error){if(active()){fail(error);throw error;}}
   },
-  pause(){if(cuts){cuts.pause();return;}if(sceneClock){sceneClock.pause();return;}if(playing&&outputMixer)metrics.pause_context_time=audio.currentTime;reviewAudio?.pause();if(playing&&videos.length){videos.forEach(item=>recordVideoQuality(item,'before-pause'));recordQuality();}++playGeneration;playing=false;if(speedFrame!==undefined)cancelAnimationFrame(speedFrame);clearTimeout(stopTimer);stopTimer=null;videoGroup?.pause();video?.pause();},
+  pause(){if(cuts){cuts.pause();return;}if(sceneClock){sceneClock.pause();return;}if(playing&&outputMixer)metrics.pause_context_time=audio.currentTime;reviewAudio?.pause();if(playing&&videos.length){videos.forEach(item=>recordVideoQuality(item,'before-pause'));recordQuality();}++playGeneration;playing=false;if(speedFrame!==undefined)cancelAnimationFrame(speedFrame);clearTimeout(stopTimer);stopTimer=null;clearEndPictureTimers();videoGroup?.pause();video?.pause();},
   async seek(at){if(cuts)return cuts.seek(at);if(sceneClock){await sceneClock.seek(at);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return;}this.pause();const operation=seekTo(at);pendingStageSeek=operation;try{if(await operation)metrics.finished=false;}catch(error){fail(error);throw error;}finally{if(pendingStageSeek===operation)pendingStageSeek=null;}},
   sourceSnapshot(){return cuts?cuts.sourceSnapshot():packet.clock==='scene'?null:sourceFrame();},
   snapshot(){

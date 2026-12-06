@@ -1,6 +1,7 @@
 """Native PiP must show both source frames, route one voice and seek together."""
 import base64
 import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -15,11 +16,12 @@ import numpy as np
 from moviestar.spatial_layout import browser_available, _chrome_path
 
 
-def _exercise_pip(tmp_path, spatial, cuts, silent_listener, omit_end_callbacks, pixel_audit, *, independent_audio=False, unmute_source=False, mute_dialogue=False, fades=False, two_tracks=False, mute_bed=False, callback_stride=1, picture_fault=None):
+def _exercise_pip(tmp_path, spatial, cuts, silent_listener, omit_end_callbacks, pixel_audit, *, independent_audio=False, unmute_source=False, mute_dialogue=False, fades=False, two_tracks=False, mute_bed=False, callback_stride=1, picture_fault=None, boundary_capture=False):
     repo = Path(__file__).parents[2]; root = tmp_path/'project'
     subprocess.run([sys.executable, str(repo/'experiments/live_browser_preview/pip.py'), '--out', str(root),
         *(['--spatial'] if spatial else []), *(['--cuts'] if cuts else []),
-        *(['--silent-listener'] if silent_listener else [])], check=True, capture_output=True, text=True, timeout=40)
+        *(['--silent-listener'] if silent_listener else []),
+        *(['--boundary-colors'] if boundary_capture else [])], check=True, capture_output=True, text=True, timeout=40)
     if independent_audio:
         subprocess.run([sys.executable,str(repo/'experiments/live_browser_preview/audio.py'),'--out',str(root),'--existing'],check=True,capture_output=True,timeout=30)
         if unmute_source:
@@ -55,6 +57,9 @@ const {measureCueClock}=await import(CUE_HELPER);
 const {assertPipPlayback,callbackSuppressionReason}=await import(PICTURE_HELPER);
 const {Browser}=await import(HELPER),b=await Browser.launch(CHROME,OUT);
 try{
+ await exercise();
+}finally{await b.close();}
+async function exercise(){
  const mediaEvents=[];b.socket.addEventListener('message',event=>{const data=JSON.parse(event.data);if(data.method?.startsWith('Media.'))mediaEvents.push(data);});
  await b.send('Media.enable');
  let traceComplete;
@@ -65,6 +70,27 @@ try{
  }
 
  await b.send('Emulation.setDeviceMetricsOverride',{width:1280,height:1800,deviceScaleFactor:1,mobile:false});
+ if(BOUNDARY_CAPTURE)await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`
+  // Force the decoder to keep moving beyond the trim while withholding the
+  // terminal callbacks. Paused preparation seeks still get real callbacks.
+  const source=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
+  Object.defineProperty(HTMLMediaElement.prototype,'src',{...source,set(url){
+    source.set.call(this,url.replace(/(#t=[^,]+),[^,]+$/,'$1'));
+  }});
+  const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
+  HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
+   const video=this;
+   return request.call(video,function deliver(now,frame){
+    const api=window.moviestarLiveStage;
+    const entry=window.moviestarScene?.entries.find(e=>e.node.kind==='video'&&e.element.contains(video));
+    const asset=entry&&api?.packet?.media.find(m=>JSON.stringify(m.path)===JSON.stringify(entry.node.path));
+    if(asset&&!video.paused&&frame.mediaTime>=asset.source_end-2/api.packet.fps-1e-6){
+     (window.suppressedBoundaryCallbacks??=[]).push({path:asset.path,media_time:frame.mediaTime});
+     request.call(video,deliver);
+    }else callback(now,frame);
+   });
+  };
+ `});
  if(OMIT_END_CALLBACKS||CALLBACK_STRIDE>1||PICTURE_FAULT)await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`
   const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
   const suppressionReason=${callbackSuppressionReason.toString()};
@@ -74,6 +100,7 @@ try{
    return request.call(video,function deliver(now,frame){
     const path=window.moviestarScene?.entries.find(e=>e.node.kind==='video'&&e.element.contains(video))?.node.path;
     if(!video.paused){
+     if(${OMIT_END_CALLBACKS}&&path)(window.endSuppressionArmed??=new Set()).add(JSON.stringify(path));
      const count=(calls.get(video)??0)+1;calls.set(video,count);
      if(${JSON.stringify(PICTURE_FAULT)}&&path?.[0]==='review'&&path?.includes('inset')&&!window.injectedPictureFault&&count===6){
       window.injectedPictureFault={kind:${JSON.stringify(PICTURE_FAULT)},path,media_time:frame.mediaTime};
@@ -120,6 +147,49 @@ try{
    : [parent];
   return apis.map(api=>({fps:api.packet.fps,media:api.packet.media.filter(m=>m.kind==='video'),before:api.snapshot()}));
  })()`):[];
+ if(BOUNDARY_CAPTURE){
+  await b.evaluate('window.movieStarPreview.stage.seek(4.5)');
+  const frames=[];
+  b.socket.addEventListener('message',event=>{
+   const {method,params}=JSON.parse(event.data);
+   if(method!=='Page.screencastFrame')return;
+   b.send('Page.screencastFrameAck',{sessionId:params.sessionId}).catch(()=>{});
+   frames.push(params);
+  });
+  await b.send('Page.startScreencast',{format:'png',everyNthFrame:1});
+  await b.click('#play');
+  // A broken preview can run beyond the trim. Bound the capture without
+  // issuing a Pause that could hide the leaked picture before recording it.
+  try{await b.wait('window.movieStarPreview.stage.metrics.finished||window.movieStarPreview.stage.error',1800);}catch{}
+  const state=await b.evaluate(`(()=>{
+   const iframe=document.querySelector('iframe:not(.pending)');
+   const root=iframe.getBoundingClientRect();
+   const points=iframe.contentWindow.moviestarScene.entries.filter(e=>e.node.kind==='video').map(({element})=>{
+    const box=element.getBoundingClientRect();
+    return [Math.round(root.x+box.x+box.width/2),Math.round(root.y+box.y+box.height/2)];
+   });
+   const api=window.movieStarPreview.stage;
+   return {points,finished:api.metrics.finished,error:api.metrics.error,quality:api.metrics.video_quality,
+    droppedCallbacks:iframe.contentWindow.suppressedBoundaryCallbacks??[]};
+  })()`);
+  await b.send('Page.stopScreencast');
+  await writeFile(OUT+'/boundary.json',JSON.stringify({state,frames}));
+  // Prove that the same compositor pixel probe sees both out-of-range
+  // decoder pictures when they are deliberately exposed.
+  await b.evaluate(`(async()=>{
+   const iframe=document.querySelector('iframe:not(.pending)'), doc=iframe.contentDocument;
+   window.movieStarPreview.stage.pause();
+   await Promise.all([...doc.querySelectorAll('video')].map(async(media,index)=>{
+    for(const canvas of media.parentElement.querySelectorAll(':scope > canvas'))canvas.hidden=true,canvas.style.display='none';
+    const seeked=new Promise(resolve=>media.addEventListener('seeked',resolve,{once:true}));
+    media.currentTime=6.1+index;await seeked;
+   }));
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  })()`);
+  const control=await b.send('Page.captureScreenshot',{format:'png'});
+  await writeFile(OUT+'/boundary-positive-control.png',Buffer.from(control.data,'base64'));
+  return;
+ }
  await b.click('#play');
  await b.wait('window.movieStarPreview.stage.metrics.finished||window.movieStarPreview.stage.error',12000);
  const injected=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.injectedPictureFault).filter(Boolean)`);
@@ -139,11 +209,6 @@ try{
 
  await writeFile(OUT+'/media-events.json',JSON.stringify(mediaEvents,null,2));
  assert.equal(m.error,null);assert.equal(m.stalls,0);
- if(OMIT_END_CALLBACKS){
-  const omitted=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].flatMap(f=>f.contentWindow.omittedEndCallbacks??[])`);
-  assert.ok(omitted.some(f=>f.path.includes('main'))&&omitted.some(f=>f.path.includes('inset')),
-   'Suppress callbacks for both video roles; natural callback counts are not frame counts');
- }
  if(CUTS){
   const first=m.frames[0],last=m.frames.at(-1);
   const start=first.display_epoch-first.result_time*1000,end=last.display_epoch-last.result_time*1000;
@@ -163,6 +228,22 @@ try{
  })()`):[];
  const pictureEvidence=pictureBefore.map((segment,i)=>({...segment,...pictureAfter[i]}));
  if(PIXEL_AUDIT)await writeFile(OUT+'/picture-evidence.json',JSON.stringify(pictureEvidence,null,2));
+ if(OMIT_END_CALLBACKS){
+  const suppression=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>({
+   armed:[...(f.contentWindow.endSuppressionArmed??[])],omitted:f.contentWindow.omittedEndCallbacks??[]
+  }))`);
+  await writeFile(OUT+'/end-suppression.json',JSON.stringify(suppression,null,2));
+  for(const [i,segment] of pictureEvidence.entries()){
+   for(const item of segment.media){
+    const path=JSON.stringify(item.path);
+    assert.ok(suppression[i]?.armed.includes(path),'Final-callback suppression armed for each playing picture');
+    const finalTime=item.source_end-1/segment.fps;
+    assert.ok(!segment.frames.some(f=>JSON.stringify(f.path)===path&&Math.abs(f.media_time-finalTime)<1e-5),
+     'No final decoder callback reaches the test evidence, even if Chrome already omitted it');
+   }
+  }
+ }
+
  let pictureCoverage;
  if(PIXEL_AUDIT&&!m.error){
   try{pictureCoverage=assertPipPlayback(pictureEvidence);await writeFile(OUT+'/picture-verdict.json',JSON.stringify({passed:true}));}
@@ -210,13 +291,13 @@ try{
  const screenshot=await b.send('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:true});
  await writeFile(OUT+'/native.png',Buffer.from(screenshot.data,'base64'));
  await checkRaster();
-}finally{await b.close();}
+}
 '''
             values = {'FADES':fades,'TRACK_MUTED':mute_dialogue,'INDEPENDENT':independent_audio,'HELPER': (repo/'experiments/live_browser_preview/browser.mjs').as_uri(), 'CHROME': chrome,
                       'OUT': str(tmp_path/'browser'), 'URL': ready['url'], 'CUTS': cuts,
                       'CUE_HELPER': (repo/'experiments/live_browser_preview/cue_clock.mjs').as_uri(),
                       'PICTURE_HELPER': (repo/'experiments/live_browser_preview/pip_evidence.mjs').as_uri(),
-                      'CALLBACK_STRIDE':callback_stride,'PICTURE_FAULT':picture_fault,
+                      'BOUNDARY_CAPTURE':boundary_capture, 'CALLBACK_STRIDE':callback_stride,'PICTURE_FAULT':picture_fault,
                       'OMIT_END_CALLBACKS': omit_end_callbacks, 'PIXEL_AUDIT': pixel_audit, 'SILENT_LISTENER': silent_listener, 'TRACE': os.environ.get('MOVIESTAR_NATIVE_TRACE') == '1'}
             prefix = ''.join('const '+key+'='+json.dumps(value)+';\n' for key, value in values.items())
             result = subprocess.run(['node', '--input-type=module', '-e', prefix+script], capture_output=True, text=True, timeout=40)
@@ -240,6 +321,8 @@ try{
                     if name == 'video-frames.json': data = {key: data.get(key) for key in ('qualities', 'qualityEvents', 'firstSamples')}
                     diagnostics[name] = data
             assert result.returncode == 0, result.stdout+result.stderr+'\n'+json.dumps(diagnostics, indent=2)
+            if boundary_capture:
+                return
             if not spatial and not cuts:
                 reference = tmp_path/'export-frame.png'
                 subprocess.run([sys.executable, '-m', 'moviestar.cli', 'screenshot', '--at', '0', '--out', str(reference)],
@@ -272,6 +355,38 @@ def test_actual_pip_prepares_both_videos_and_keeps_clocks_and_routing(tmp_path, 
     result=_exercise_pip(tmp_path,spatial,cuts,silent_listener,omit_end_callbacks,pixel_audit)
     if cuts and pixel_audit:_assert_prepared_audio_matches_output(tmp_path)
     return result
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
+def test_pip_trim_holds_both_visible_pictures_without_final_callbacks(tmp_path):
+    _exercise_pip(tmp_path, False, False, False, False, False, boundary_capture=True)
+    capture = json.loads((tmp_path/'browser/boundary.json').read_text())
+    state = capture['state']
+    assert len(state['points']) == 2
+    colors = []
+    for frame in capture['frames']:
+        with av.open(io.BytesIO(base64.b64decode(frame['data'])), format='png_pipe') as container:
+            pixels = next(container.decode(video=0)).to_ndarray(format='rgb24')
+        colors.append([pixels[y, x].tolist() for x, y in state['points']])
+    def is_magenta(rgb):
+        r, g, b = rgb
+        return r > 180 and b > 180 and g < 70
+
+    with av.open(str(tmp_path/'browser/boundary-positive-control.png')) as container:
+        control = next(container.decode(video=0)).to_ndarray(format='rgb24')
+    assert all(is_magenta(control[y, x].tolist()) for x, y in state['points']), (
+        'The same compositor probe must detect the deliberately exposed extra frames')
+    assert len({tuple(item['path']) for item in state['droppedCallbacks']}) == 2, (
+        'Exercise missing terminal callbacks for both pictures')
+    for role in range(2):
+        seen = [frame[role] for frame in colors]
+        assert not any(map(is_magenta, seen)), (
+            f'Picture {role} displayed magenta source pixels beyond the trim')
+        assert any(g > 180 and r < 70 and b < 70 for r, g, b in seen), (
+            f'Capture missed the green final picture for role {role}')
+    assert state['error'] is None
+    assert state['finished']
+    assert state['quality'] and all(q['dropped_frames'] == 0 for q in state['quality'])
 
 
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
