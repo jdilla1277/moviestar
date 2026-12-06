@@ -385,3 +385,78 @@ def test_capabilities_preserve_environment_account_gates_and_long_render_budgets
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {**capability['editing'], 'rendering': capability['rendering']}
     assert len(calls) == 1 and calls[0][0].endswith('/capabilities')
+
+
+def _track_add_request(revision, asset='00000000-0000-4000-8000-000000000022', ref='00000000-0000-4000-8000-000000000032'):
+    return {'contract_version':'cloud-editing-v1','expected_base_revision':revision,
+            'operation':{'type':'audio_track_add','track':{'id':'narration','kind':'voiceover',
+                'asset_id':asset,'reference_id':ref,'at_ms':10000,'source_from_ms':2000,'source_to_ms':8000,
+                'gain_db':-6,'muted':False,'fade_in_ms':250,'fade_out_ms':250}}}
+
+
+@pytest.mark.parametrize('fault',['valid','missing_candidate','wrong_track_id','wrong_path','wrong_at','wrong_gain','wrong_fade','loop_set','missing_dep','nonzero_effects','wrong_depth','wrong_base'])
+def test_audio_track_add_validation_verifies_candidate_and_dependencies(remote,tmp_path,fault):
+    from moviestar.spec import empty_spec
+    from moviestar.saved_edit_validation import prepare_saved_edit
+    video='00000000-0000-4000-8000-000000000021';audio='00000000-0000-4000-8000-000000000022'
+    vref='00000000-0000-4000-8000-000000000031';aref='00000000-0000-4000-8000-000000000032'
+    revision='00000000-0000-4000-8000-000000000099'
+    req=_track_add_request(revision,audio,aref)
+    spec=empty_spec([{'id':'speaker','path':'asset:'+video}])
+    prepared=prepare_saved_edit([{'source_id':'speaker','asset_id':video,'media':{'duration_ms':20000,'width':640,'height':360,'audio_codec':'aac'}}],
+        spec,req['operation'],audio_assets=[{'asset_id':audio,'media':{'duration_ms':10000,'audio_codec':'pcm_s16le','sample_rate':48000,'channels':1}}])
+    deps=[{'role':'source','source_id':'speaker','asset_id':video,'reference_id':vref,'reference_kind':'account_asset','transcript_version_id':None},
+          {'role':'audio_track','asset_id':audio,'reference_id':aref,'reference_kind':'account_asset','transcript_version_id':None}]
+    _,response,_=remote;response.pop('revision')
+    response.update(status='would_apply',current_revision=revision,changes=True,current_undo_remaining=0,
+        changed_fields=['audio_mix'],normalized_request=req,
+        candidate={'origin':'saved_candidate','spec':prepared['candidate_spec'],'dependency_manifest':deps},
+        projected_resolved=prepared['projected_resolved'],
+        effects={'saved_revisions':0,'activity_events':0,'processing_jobs':0,'customer_usage':0})
+    if fault=='missing_candidate':response.pop('candidate')
+    elif fault=='wrong_track_id':response['candidate']['spec']['audio_mix']['tracks'][0]['id']='other';response['projected_resolved']['audio_mix']['tracks'][0]['id']='other'
+    elif fault=='wrong_path':response['candidate']['spec']['audio_mix']['tracks'][0]['path']='asset:'+video
+    elif fault=='wrong_at':response['candidate']['spec']['audio_mix']['tracks'][0]['at']='0:00:05.000'
+    elif fault=='wrong_gain':response['candidate']['spec']['audio_mix']['tracks'][0]['gain_db']=-12
+    elif fault=='wrong_fade':response['candidate']['spec']['audio_mix']['tracks'][0]['fade_in']=0.5
+    elif fault=='loop_set':response['candidate']['spec']['audio_mix']['tracks'][0]['loop']=True
+    elif fault=='missing_dep':response['candidate']['dependency_manifest']=[deps[0]]
+    elif fault=='nonzero_effects':response['effects']['saved_revisions']=1
+    elif fault=='wrong_depth':response['projected_resolved']['undo_remaining']=0
+    elif fault=='wrong_base':response['normalized_request']={**req,'expected_base_revision':None}
+    file=tmp_path/'add.json';file.write_text(json.dumps(req))
+    result=CliRunner().invoke(cli,['cloud','edits','validate',P,'--request',str(file)])
+    if fault=='valid':
+        assert result.exit_code==0,result.output
+        assert json.loads(result.output)==response
+    else:
+        assert result.exit_code==1,fault
+        assert json.loads(result.output)['error']['code']=='invalid_response'
+
+
+def test_audio_track_add_save_confirmation_requires_matching_track_and_pin():
+    from moviestar.cloud_edits import _confirmed_mutation
+    revision='00000000-0000-4000-8000-000000000099'
+    audio='00000000-0000-4000-8000-000000000022';aref='00000000-0000-4000-8000-000000000032'
+    proposal=_track_add_request(revision,audio,aref)
+    track={'id':'narration','kind':'voiceover','path':'asset:'+audio,'at':'0:00:10.000','source_from':'0:00:02.000','source_to':'0:00:08.000','gain_db':-6,'muted':False,'loop':False,'fade_in':0.25,'fade_out':0.25,'ducking':None}
+    value=saved_mix_read(revision)
+    value['spec']['audio_mix']['tracks']=[dict(track)]
+    value['resolved']['audio_mix']['tracks']=[dict(track)]
+    value['resolved']['track_count']=1
+    value['dependency_manifest']=[{'role':'source','source_id':'speaker','asset_id':'00000000-0000-4000-8000-000000000021','reference_id':'00000000-0000-4000-8000-000000000031'},
+                                  {'role':'audio_track','asset_id':audio,'reference_id':aref}]
+    body={'contract_version':'cloud-editing-v1','project_id':P,'revision':value,'current_revision':revision,'status':'committed','changes':True,'replayed':False,'idempotency_key':'add','request_sha256':'a'*64,'canonical_format':'postgres-jsonb-text-v1','normalized_request':proposal,'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
+    assert _confirmed_mutation(body,P,'add',proposal)
+    bad_gain=json.loads(json.dumps(body));bad_gain['revision']['spec']['audio_mix']['tracks'][0]['gain_db']=-12
+    assert not _confirmed_mutation(bad_gain,P,'add',proposal)
+    bad_pin=json.loads(json.dumps(body));bad_pin['revision']['dependency_manifest'].pop()
+    assert not _confirmed_mutation(bad_pin,P,'add',proposal)
+    unchanged=json.loads(json.dumps(body));unchanged.update(status='unchanged',changes=False,revision=None,effects={'saved_revisions':0,'activity_events':0,'processing_jobs':0,'customer_usage':0},verification={'format':'cloud-edit-state-proof-1','saved_state':'unchanged'})
+    assert not _confirmed_mutation(unchanged,P,'add',proposal)
+
+
+def test_help_documents_audio_track_add():
+    for action in ('validate','apply'):
+        text=' '.join(CliRunner().invoke(cli,['cloud','edits',action,'--help']).output.split())
+        assert 'audio_track_add' in text

@@ -6,13 +6,35 @@ All timeline/audio meaning comes from the existing public engine.
 from __future__ import annotations
 import copy
 import math
+import re
 from pathlib import Path
 from uuid import UUID
 
 from moviestar.edit_validation import EditValidationError, _sources, _integer, _resolved
 from moviestar.spec import validate_spec, set_audio_mix, append_revision, append_trim, pop_revision, REVISION_FIELDS, SpecValidationError
 from moviestar.resolved import resolve_project, ResolvedProjectError
-from moviestar.audio_surface import resolve_audio_mix, AudioSurfaceValidationError
+from moviestar.audio_surface import AUDIO_KINDS, resolve_audio_mix, AudioSurfaceValidationError
+
+_TRACK_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
+_TRACK_ADD_KEYS = {'id', 'kind', 'asset_id', 'reference_id', 'at_ms', 'source_from_ms',
+                   'source_to_ms', 'gain_db', 'muted', 'fade_in_ms', 'fade_out_ms'}
+_UNSUPPORTED_TRACK_KEYS = {'loop', 'ducking', 'scene'}
+
+
+def format_ms_timecode(ms: int) -> str:
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1000)
+    return f'{hours}:{minutes:02d}:{seconds:02d}.{millis:03d}'
+
+
+def _uuid(value, field):
+    try:
+        if not isinstance(value, str):
+            raise ValueError()
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise EditValidationError('invalid_edit', 'Supply a valid UUID.', field) from None
 
 
 def parse_audio_source(value):
@@ -25,6 +47,56 @@ def parse_audio_source(value):
     if 'muted' in value and type(value['muted']) is not bool:
         raise EditValidationError('invalid_edit', 'Use a boolean mute control.', 'operation.muted')
     return {k: v for k, v in value.items() if k != 'type'}
+
+
+def parse_audio_track_add(value):
+    if not isinstance(value, dict) or set(value) != {'type', 'track'} or value.get('type') != 'audio_track_add':
+        raise EditValidationError('invalid_edit', 'Supply audio_track_add with a track object only.')
+    track = value['track']
+    if not isinstance(track, dict):
+        raise EditValidationError('invalid_edit', 'Supply a track object.', 'operation.track')
+    if set(track) & _UNSUPPORTED_TRACK_KEYS:
+        raise EditValidationError('unsupported_feature', 'Looping, ducking and scene-attached audio tracks are not supported in this slice.', 'operation.track')
+    if set(track) != _TRACK_ADD_KEYS:
+        raise EditValidationError('invalid_edit', 'Supply exact audio_track_add track fields only.', 'operation.track')
+    track_id = track['id']
+    if not isinstance(track_id, str) or track_id == 'source' or not _TRACK_ID.fullmatch(track_id):
+        raise EditValidationError('invalid_edit', 'Use a non-reserved track id of 1-64 ASCII characters.', 'operation.track.id')
+    if track['kind'] not in AUDIO_KINDS:
+        raise EditValidationError('invalid_edit', 'Use kind music, voiceover or other.', 'operation.track.kind')
+    asset_id = _uuid(track['asset_id'], 'operation.track.asset_id')
+    reference_id = _uuid(track['reference_id'], 'operation.track.reference_id')
+    at_ms = _integer(track['at_ms'], 0, 86400000, 'operation.track.at_ms')
+    source_from_ms = _integer(track['source_from_ms'], 0, 86400000, 'operation.track.source_from_ms')
+    source_to_ms = (None if track['source_to_ms'] is None
+                    else _integer(track['source_to_ms'], 1, 86400000, 'operation.track.source_to_ms'))
+    if source_to_ms is not None and source_to_ms <= source_from_ms:
+        raise EditValidationError('invalid_edit', 'source_to_ms must be greater than source_from_ms.', 'operation.track.source_to_ms')
+    gain_db = track['gain_db']
+    if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -60 <= gain_db <= 24:
+        raise EditValidationError('invalid_edit', 'Use finite gain from -60 through 24 dB.', 'operation.track.gain_db')
+    if type(track['muted']) is not bool:
+        raise EditValidationError('invalid_edit', 'Use a boolean mute control.', 'operation.track.muted')
+    fade_in_ms = _integer(track['fade_in_ms'], 0, 86400000, 'operation.track.fade_in_ms')
+    fade_out_ms = _integer(track['fade_out_ms'], 0, 86400000, 'operation.track.fade_out_ms')
+    return {
+        'asset_id': asset_id,
+        'reference_id': reference_id,
+        'spec_track': {
+            'id': track_id,
+            'kind': track['kind'],
+            'path': f'asset:{asset_id}',
+            'at': format_ms_timecode(at_ms),
+            'source_from': format_ms_timecode(source_from_ms),
+            'source_to': None if source_to_ms is None else format_ms_timecode(source_to_ms),
+            'gain_db': gain_db,
+            'muted': track['muted'],
+            'loop': False,
+            'fade_in': fade_in_ms / 1000,
+            'fade_out': fade_out_ms / 1000,
+            'ducking': None,
+        },
+    }
 
 
 def _asset(value):
@@ -140,8 +212,21 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             mix['source_audio'].update(patch)
             candidate = set_audio_mix(spec, mix)
             candidate = append_revision(spec,candidate,'audio source')
+        elif kind == 'audio_track_add':
+            parsed = parse_audio_track_add(operation)
+            existing = spec['audio_mix']['tracks']
+            if any(t.get('id') == parsed['spec_track']['id'] for t in existing):
+                raise EditValidationError('invalid_edit', f"Track id {parsed['spec_track']['id']!r} already exists.", 'operation.track.id')
+            if existing:
+                raise EditValidationError('unsupported_feature', 'This slice supports at most one added audio track.', 'operation.track')
+            if parsed['asset_id'] not in assets:
+                raise EditValidationError('invalid_edit', 'Audio dependency metadata is unavailable.', 'operation.track.asset_id')
+            mix = copy.deepcopy(spec['audio_mix'])
+            mix['tracks'].append(parsed['spec_track'])
+            candidate = set_audio_mix(spec, mix)
+            candidate = append_revision(spec, candidate, 'audio add')
         else:
-            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, audio_source.')
+            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, audio_source, audio_track_add.')
         changes = candidate != spec
         validate_spec(candidate)
         result.update(changes=changes, changed_fields=[f for f in REVISION_FIELDS if spec.get(f) != candidate.get(f)],
@@ -150,5 +235,9 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
         return result
     except EditValidationError:
         raise
-    except (SpecValidationError, ResolvedProjectError, AudioSurfaceValidationError, KeyError, ValueError) as exc:
+    except AudioSurfaceValidationError as exc:
+        detail = '; '.join(f"{e['path']}: {e['error']}" for e in exc.errors) or str(exc)
+        field = exc.errors[0]['path'] if exc.errors else 'spec'
+        raise EditValidationError('invalid_edit', detail, field) from None
+    except (SpecValidationError, ResolvedProjectError, KeyError, ValueError) as exc:
         raise EditValidationError('invalid_edit', str(exc), 'spec') from None
