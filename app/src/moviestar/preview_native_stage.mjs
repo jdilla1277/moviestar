@@ -7,7 +7,7 @@ const pendingSeeks=new Set();
 let lastIndex=-1, playing=false, readyDone=false, metadataReady=false, imageReady=false,finishing=false,playGeneration=0;
 let videoGroup,reviewAudio,outputMixer,sceneClock;
 let createDecodedMedia;
-let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek;
+let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek,finishSettleSeek;
 const affineMotion=motion=>['rotate','scale_x','scale_y'].some(key=>Object.hasOwn(motion??{},key));
 const playbackRate=()=>packet?.playback_rate??1;
 const standalonePair=()=>!packet.cut_segment&&playbackRate()===1&&videos.length===2&&packet.samples.length>1;
@@ -138,33 +138,53 @@ function clearEndPictureTimers(){
     item.endPictureTimer=null;
   }
 }
-function scheduleStandaloneEnd(item,frame){
+function scheduleStandaloneEnd(item,now,frame){
   const remaining=(item.end-frame.mediaTime)*1000;
   const frameMs=1000/packet.fps;
-  const end=frame.expectedDisplayTime+remaining/item.video.playbackRate;
-  const finalStarts=end-frameMs/item.video.playbackRate;
+  const rate=item.video.playbackRate||1;
+  // Hold installs a DOM overlay, so anchor it to BeginMainFrame commit time
+  // rather than scanout time (which lags by compositor pipeline latency).
+  const finalCommit=now+(remaining-frameMs)/rate;
+  const end=frame.expectedDisplayTime+remaining/rate;
   const attempt=playGeneration;
   const active=()=>!disposed&&playing&&attempt===playGeneration;
-  // Refresh the projection through the last four frames. An earlier callback
-  // still arms the hold if Chrome skips all later notifications.
-  if(!endPictureHeld(item)&&(item.endPictureTimer==null||remaining<=4*frameMs)){
+  // Refresh on every callback so rate catch-up or mid-clip clock shifts
+  // update the timers, while keeping the latest projection armed if Chrome
+  // omits later notifications.
+  if(!endPictureHeld(item)){
     clearTimeout(item.endPictureTimer);
-    item.endPictureTimer=setTimeout(()=>{
+    item.endPictureTimer=null;
+    if(frame.mediaTime>=item.end-1/packet.fps-1e-6)holdEndPicture(item);
+    else item.endPictureTimer=setTimeout(()=>{
+      item.endPictureTimer=null;
       if(active())holdEndPicture(item);
-    },Math.max(0,finalStarts-performance.now()));
+    },Math.max(0,finalCommit-performance.now()));
   }
-  if(item.primary&&(stopTimer==null||remaining<=4*frameMs)){
+  if(item.primary){
     clearTimeout(stopTimer);
-    stopTimer=setTimeout(()=>{if(active())finishScene().catch(fail);},
+    stopTimer=setTimeout(()=>{stopTimer=null;if(active())finishScene().catch(fail);},
       Math.max(0,end-performance.now()));
   }
 }
 function heldBeyondStandaloneEnd(item,frame){
-  if(frame.mediaTime<item.end-1e-6||!endPictureHeld(item))return false;
-  // Keep evidence of decoder read-ahead. The preinstalled canvas is the
-  // visible picture, so decoder metadata cannot describe a new visible frame.
+  if(frame.mediaTime<item.end-1e-6)return false;
+  const preinstalled=endPictureHeld(item);
+  if(!preinstalled){
+    clearTimeout(item.endPictureTimer);
+    item.endPictureTimer=null;
+    holdEndPicture(item);
+  }
+  if(item.primary&&stopTimer==null){
+    const attempt=playGeneration;
+    stopTimer=setTimeout(()=>{
+      stopTimer=null;
+      if(!disposed&&playing&&attempt===playGeneration)finishScene().catch(fail);
+    },Math.max(0,frame.expectedDisplayTime-performance.now()));
+  }
+  // Keep evidence of decoder read-ahead. The held end canvas is the visible
+  // picture, so decoder metadata cannot describe a new visible frame.
   if(audit)(metrics.held_decoder_frames??=[]).push({path:item.path,media_time:frame.mediaTime,
-    expected_display_time:frame.expectedDisplayTime});
+    expected_display_time:frame.expectedDisplayTime,preinstalled});
   return true;
 }
 function sourceFrame(item){
@@ -224,19 +244,21 @@ function onFrame(now,metadata){
   if(disposed)return;
   const callbackStarted=audit?performance.now():null;
   const running=playing&&!video.paused;
-  // Read the callback image before motion/layout work can let the live video
-  // image advance. At a cut's final frame, sample the held canonical pixels
-  // after installing them below, rather than reading beyond the edit.
-  const callbackPixels=running&&audit&&(!packet.cut_segment||metadata.mediaTime<packet.source_end-1/packet.fps-1e-6)?sourceFrame():null;
-  let sourceReadbackFinished=audit?performance.now():null;
   const primary=videos.find(item=>item.primary);
+  // Read the callback image before motion/layout work can let the live video
+  // image advance. At a cut's or standalone PiP's final/beyond-trim frame,
+  // sample the held canonical pixels after installing them below, rather than
+  // reading beyond the edit.
+  const holdCanonicalEnd=(packet.cut_segment||standalonePair())&&metadata.mediaTime>=(primary?.end??packet.source_end)-1/packet.fps-1e-6;
+  const callbackPixels=running&&audit&&!holdCanonicalEnd?sourceFrame():null;
+  let sourceReadbackFinished=audit?performance.now():null;
   if(primary){primary.firstFrame=true;primary.frame={media_time:metadata.mediaTime,display_time:metadata.expectedDisplayTime,presented_frames:metadata.presentedFrames};}
   if(running&&primary)recordVideoQuality(primary,'frame');
   if(running&&primary&&standalonePair()){
     if(heldBeyondStandaloneEnd(primary,metadata)){
       frameCallback=video.requestVideoFrameCallback(onFrame);return;
     }
-    if(metadata.mediaTime<primary.end-1e-6)scheduleStandaloneEnd(primary,metadata);
+    scheduleStandaloneEnd(primary,now,metadata);
   }
   if(playing&&videoGroup){try{videoGroup.synchronize(videos.find(item=>item.primary));}catch(error){fail(error);return;}}
   const local=(metadata.mediaTime-packet.source_start)/playbackRate();
@@ -311,7 +333,11 @@ async function finishScene(){
   reviewAudio?.pause();playing=false;videoGroup?.pause();video.pause();
   metrics.paused_quality=quality();
   try{
-    if(videos.length>1)await seekTo((packet.samples.length-1)/packet.fps,{keepFrozen:holdPair});
+    if(videos.length>1){
+      const settle=seekTo((packet.samples.length-1)/packet.fps,{keepFrozen:holdPair});
+      finishSettleSeek=settle;pendingStageSeek=settle;
+      try{await settle;}finally{if(finishSettleSeek===settle)finishSettleSeek=null;if(pendingStageSeek===settle)pendingStageSeek=null;}
+    }
     if(disposed||attempt!==playGeneration)return;
     await outputMixer?.drain();if(disposed||attempt!==playGeneration)return;
     metrics.settled_quality=quality();metrics.end_time=video.currentTime;metrics.finished=true;
@@ -452,7 +478,7 @@ async function initialize(){
           if(heldBeyondStandaloneEnd(item,frame)){
             item.callback=media.requestVideoFrameCallback(observe);return;
           }
-          if(frame.mediaTime<item.end-1e-6)scheduleStandaloneEnd(item,frame);
+          scheduleStandaloneEnd(item,now,frame);
         }
         if(packet.cut_segment&&running&&frame.mediaTime>=item.end-1e-6){
           freezeFollower(item);
@@ -625,14 +651,19 @@ window.moviestarLiveStage={ready,metrics,
   async play(){
     if(cuts)return cuts.play();
     if(sceneClock)return sceneClock.play();
+    const settlingFinish=finishing&&(!pendingStageSeek||pendingStageSeek===finishSettleSeek);
     this.pause();
     const attempt=playGeneration;
     const active=()=>!disposed&&attempt===playGeneration;
     try{
       await pendingStageSeek;
       if(!active())return;
-      if(!packet.cut_segment&&(metrics.finished||this.time>=(packet.samples.length-1)/packet.fps-1e-6))await seekTo(0);
+      if(!packet.cut_segment&&(settlingFinish||metrics.finished||this.time>=(packet.samples.length-1)/packet.fps-1e-6)){
+        const restart=seekTo(0);pendingStageSeek=restart;
+        try{await restart;}finally{if(pendingStageSeek===restart)pendingStageSeek=null;}
+      }
       if(!active())return;
+      clearFrozenFrame();
       metrics.frames=[];metrics.flashes=[];metrics.beeps=[];metrics.video_frames=[];delete metrics.held_decoder_frames;metrics.waiting_events=[];metrics.quality_events=[];metrics.stalls=0;metrics.finished=false;metrics.previous_white=false;delete metrics.first_presented_at;
       metrics.play_at=Date.now();metrics.play_context_time=audio.currentTime;delete metrics.pause_context_time;metrics.audio_blocks=[];
       await audio.resume();

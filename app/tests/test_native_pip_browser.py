@@ -192,7 +192,13 @@ async function exercise(){
  }
  await b.click('#play');
  await b.wait('window.movieStarPreview.stage.metrics.finished||window.movieStarPreview.stage.error',12000);
- const injected=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow.injectedPictureFault).filter(Boolean)`);
+ const injected=await b.evaluate(`(()=>{
+  const outer=document.querySelector('iframe:not(.pending)');
+  const windows=window.movieStarPreview.stage.packet.segments
+   ? [...outer.contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow)
+   : [outer.contentWindow];
+  return windows.map(w=>w.injectedPictureFault).filter(Boolean);
+ })()`);
  await writeFile(OUT+'/injected-picture-faults.json',JSON.stringify(injected,null,2));
  if(TRACE){
   await b.send('Tracing.end');const stream=await traceDone,chunks=[];
@@ -229,9 +235,13 @@ async function exercise(){
  const pictureEvidence=pictureBefore.map((segment,i)=>({...segment,...pictureAfter[i]}));
  if(PIXEL_AUDIT)await writeFile(OUT+'/picture-evidence.json',JSON.stringify(pictureEvidence,null,2));
  if(OMIT_END_CALLBACKS){
-  const suppression=await b.evaluate(`[...document.querySelector('iframe:not(.pending)').contentDocument.querySelectorAll('iframe')].map(f=>({
-   armed:[...(f.contentWindow.endSuppressionArmed??[])],omitted:f.contentWindow.omittedEndCallbacks??[]
-  }))`);
+  const suppression=await b.evaluate(`(()=>{
+   const outer=document.querySelector('iframe:not(.pending)');
+   const windows=window.movieStarPreview.stage.packet.segments
+    ? [...outer.contentDocument.querySelectorAll('iframe')].map(f=>f.contentWindow)
+    : [outer.contentWindow];
+   return windows.map(w=>({armed:[...(w.endSuppressionArmed??[])],omitted:w.omittedEndCallbacks??[]}));
+  })()`);
   await writeFile(OUT+'/end-suppression.json',JSON.stringify(suppression,null,2));
   for(const [i,segment] of pictureEvidence.entries()){
    for(const item of segment.media){
@@ -349,7 +359,8 @@ async function exercise(){
 @pytest.mark.parametrize('spatial,cuts,silent_listener,omit_end_callbacks,pixel_audit', [
     (False, False, False, False, True), (True, False, False, False, True),
     (False, True, False, False, True), (True, True, False, False, True),
-    (False, False, True, False, True), (False, True, False, True, True),
+    (False, False, True, False, True), (False, False, False, True, True),
+    (False, True, False, True, True),
     (True, False, False, False, False), (False, True, False, False, False)])
 def test_actual_pip_prepares_both_videos_and_keeps_clocks_and_routing(tmp_path, spatial, cuts, silent_listener, omit_end_callbacks, pixel_audit):
     result=_exercise_pip(tmp_path,spatial,cuts,silent_listener,omit_end_callbacks,pixel_audit)
