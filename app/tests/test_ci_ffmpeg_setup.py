@@ -414,3 +414,16 @@ def test_workflow_refreshes_changed_content_even_if_restore_was_an_exact_hit():
     assert 'outputs.digest }}-${{ github.run_id }}-${{ github.run_attempt }}' in save
     assert job.index('Fingerprint restored FFmpeg downloads') < job.index('- name: Set up and verify FFmpeg')
     assert job.index('Fingerprint verified FFmpeg downloads') < job.index('actions/cache/save@v5')
+
+
+def test_native_workflows_share_verified_ffmpeg_setup_and_keep_acceptance_tests():
+    tests = (ROOT / '.github/workflows/tests.yml').read_text()
+    native = tests.split('\n  native-playback:\n', 1)[1]
+    comparison = (ROOT / '.github/workflows/native-audio-performance.yml').read_text()
+    assert 'python bin/setup-ci-ffmpeg' in native
+    assert 'python bin/install-ci-ffmpeg' not in native
+    assert comparison.count('python bin/setup-ci-ffmpeg') == 2
+    assert 'python bin/install-ci-ffmpeg' not in comparison
+    for name in ['test_native_interview_browser.py', 'test_native_cuts_browser.py', 'test_native_pip_browser.py']:
+        assert name in native
+    assert 'continue-on-error' not in native.split('- name: Trace a native cut failure')[0]

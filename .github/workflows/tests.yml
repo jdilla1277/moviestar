@@ -319,8 +319,10 @@ jobs:
 
   native-playback:
     runs-on: ubuntu-latest
-    # Interview edits, cut/EOF regressions and legacy PiP all run serially.
-    timeout-minutes: 15
+    # The retained run spent six minutes in setup, then passed interview/cut
+    # checks before its 15-minute job budget cancelled PiP. Allow the serial
+    # suite to finish; individual playback/edit/request limits are unchanged.
+    timeout-minutes: 30
     env:
       MOVIESTAR_CHROME_NO_SANDBOX: '1'
 
@@ -340,7 +342,7 @@ jobs:
       # Moviestar shells out to FFmpeg and ffprobe for media operations.
       - name: Install ffmpeg
         run: |
-          python bin/install-ci-ffmpeg
+          python bin/setup-ci-ffmpeg
           ffmpeg -version | head -1
           ffprobe -version | head -1
 
