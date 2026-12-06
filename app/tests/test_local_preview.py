@@ -357,3 +357,57 @@ def test_duplicate_project_session_rejected_even_on_different_ports(project, tmp
             module.serve(tmp_path, 0, .4, port=0, open_browser=False, ready=lambda _: None)
     monkeypatch.setattr(module, "_serve_session", inside)
     module.serve(tmp_path, 0, .4, port=0, open_browser=False, ready=lambda _: None)
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
+def test_failed_preview_keeps_reported_startup_snapshot_after_supervisor_cleanup(tmp_path, monkeypatch):
+    import shutil
+    import moviestar.local_preview as module
+
+    false = shutil.which('false')
+    assert false
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    script = '''
+import sys
+import moviestar.spatial_session as module
+from moviestar.spatial_layout import SpatialLayoutError
+module._chrome_path = lambda: ''' + repr(false) + '''
+try:
+    with module.BrowserSession(own_process_group=False) as session:
+        session.run({})
+except SpatialLayoutError as exc:
+    print(str(exc), file=sys.stderr, flush=True)
+    sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        error = (directory / request / 'worker.log').read_text()
+        path = Path(error.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert path.is_file(), 'The worker must retain the initial failure evidence'
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert str(path) in published['error']
+        assert not (directory / request).exists(), 'Disposable request files still get cleaned up'
+        evidence = json.loads(path.read_text())
+        assert evidence['phase'] == 'debugging_port'
+        assert evidence['exit_code'] == 1
+        assert not path.is_relative_to(directory)
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+    finally:
+        session.stopped.set()
+        session.run()

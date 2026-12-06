@@ -79,8 +79,9 @@ The shared browser driver records startup milestones, discovery attempt counts,
 Chrome executable/flags/PID/exit status, and a bounded stderr tail. On failure,
 the Python one-shot and persistent-session callers include the last startup
 phase and a `startup diagnostics:` path in the error. The JSON snapshot lives
-in a private `moviestar-startup-*` temporary directory outside Chrome's profile,
-so profile cleanup and the parent watchdog do not erase it. Each snapshot is at
+in a private `moviestar-startup-*` directory under
+`~/.moviestar/diagnostics/startup/`, independently of worker `TMPDIR`,
+so profile cleanup, preview-request cleanup and the parent watchdog do not erase it. Each snapshot is at
 most 32 KiB and replaced atomically; successful calls/sessions remove their
 snapshot directory. Failure artifacts remain for inspection and can be deleted
 at the reported path's parent directory after investigation. They contain local

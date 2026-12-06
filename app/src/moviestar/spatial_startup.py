@@ -10,7 +10,11 @@ class StartupDiagnostics:
         self.directory = None
         self.path = None
         try:
-            self.directory = Path(mkdtemp(prefix='moviestar-startup-'))
+            # Preview workers deliberately point TMPDIR at disposable request
+            # storage. Failure evidence must survive that supervisor's cleanup.
+            root = Path.home() / '.moviestar' / 'diagnostics' / 'startup'
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.directory = Path(mkdtemp(prefix='moviestar-startup-', dir=root))
             self.path = self.directory / 'startup.json'
             self.path.write_text(json.dumps({'phase': 'driver_spawn'}))
         except OSError:
