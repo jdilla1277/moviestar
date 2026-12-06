@@ -25,7 +25,8 @@ if (process.getuid?.() === 0 || process.env.MOVIESTAR_CHROME_NO_SANDBOX === '1')
   args.unshift('--no-sandbox');
 }
 // Only startup metadata is recorded: no scene requests, HTML, or CDP payloads.
-const diagnosticsPath = process.argv.find(arg => arg.startsWith('--startup-diagnostics='))?.split('=').slice(1).join('=');
+const diagnosticsArg = process.argv.find(arg => arg.startsWith('--startup-diagnostics='));
+const diagnosticsPath = diagnosticsArg ? diagnosticsArg.slice('--startup-diagnostics='.length) : '';
 const started = performance.now();
 const startup = {phase: 'debugging_port', started_at: new Date().toISOString(),
   chrome_path: chromePath, flags: args, node: process.version, platform: process.platform,
@@ -62,6 +63,7 @@ function phase(name) {
   snapshot();
 }
 chrome.once('error', error => { spawnError = error; snapshot(); });
+chrome.once('exit', () => { if (!startupFinished) snapshot(); });
 phase('debugging_port');
 // A helper may inherit Chrome's stderr after the browser parent exits. The
 // ChildProcess close event waits for that pipe and is not an exit signal.
@@ -101,6 +103,10 @@ async function waitForPort() {
     }
     await pause(50);
   }
+  if (spawnError) throw startupError(`Chrome failed to spawn (${spawnError.code ?? spawnError.message})`);
+  if (chrome.exitCode !== null || chrome.signalCode !== null) {
+    throw startupError(`Chrome exited before opening a debugging port (exit=${chrome.exitCode}, signal=${chrome.signalCode})`);
+  }
   throw startupError('Chrome did not open a debugging port within 30 seconds');
 }
 
@@ -137,6 +143,9 @@ async function waitForTarget(port) {
     snapshot();
     const remaining = deadline - Date.now();
     if (remaining > 0) await pause(Math.min(50, remaining));
+  }
+  if (chrome.exitCode !== null || chrome.signalCode !== null) {
+    throw startupError(`Chrome exited before opening a page target (exit=${chrome.exitCode}, signal=${chrome.signalCode})`);
   }
   throw startupError(`Chrome opened no page target within 5 seconds (${lastError})`);
 }
@@ -274,8 +283,12 @@ try {
     process.stdout.write(JSON.stringify(await withDeadline(() => renderRequest(request))));
   }
 } catch (error) {
-  if (!startupFinished) snapshot();
-  process.stderr.write(`${error.message}\n`);
+  const message = error?.message || String(error);
+  if (!startupFinished) {
+    startup.error = message.slice(0, 512);
+    snapshot();
+  }
+  process.stderr.write(`${message}\n`);
   process.exitCode = 1;
 } finally {
   clearInterval(startupHeartbeat);

@@ -109,7 +109,7 @@ class BrowserSession:
             if self._process.poll() is None:
                 self._process.kill()
 
-    def close(self, *, abort=False):
+    def close(self, *, abort=False, keep_startup=False):
         if self._closed:
             return
         self._closed = True
@@ -157,7 +157,7 @@ class BrowserSession:
         if shutdown_error:
             detail = self._startup.failure_detail() if self._startup else ''
             raise SpatialLayoutError(shutdown_error + detail)
-        if not abort and self._startup:
+        if self._startup and not keep_startup:
             self._startup.discard()
 
     def run(self, request: dict) -> dict:
@@ -210,8 +210,9 @@ class BrowserSession:
             self._paint_cache.store(request, response['result'])
             return response['result']
         except BaseException as exc:
-            self.close(abort=True)
-            if isinstance(exc, (SpatialLayoutError, OSError)):
+            is_browser_error = isinstance(exc, (SpatialLayoutError, OSError))
+            self.close(abort=True, keep_startup=is_browser_error)
+            if is_browser_error:
                 detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
                 suffix = f': {detail[-1]}' if detail and 'closed its output' in str(exc) else ''
                 if self._startup:

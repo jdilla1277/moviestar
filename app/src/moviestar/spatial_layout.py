@@ -379,30 +379,36 @@ def _run_browser(request: dict) -> dict:
                 process.kill()
 
     startup = StartupDiagnostics()
+    retained = False
     try:
-        # The parent owns both the profile and a separate process group, so a
-        # timed-out/crashed Node driver cannot strand Chrome or its profile.
-        with TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True) as profile:
-            process = subprocess.Popen([node, str(script), chrome, profile, startup.argument], stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                start_new_session=os.name == 'posix')
-            try:
-                stdout, stderr = process.communicate(input=json.dumps(request), timeout=60)
-            except BaseException:
+        try:
+            # The parent owns both the profile and a separate process group, so a
+            # timed-out/crashed Node driver cannot strand Chrome or its profile.
+            with TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True) as profile:
+                process = subprocess.Popen([node, str(script), chrome, profile, startup.argument], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=os.name == 'posix')
+                try:
+                    stdout, stderr = process.communicate(input=json.dumps(request), timeout=60)
+                except BaseException:
+                    kill_owned_browser(process)
+                    process.communicate()
+                    raise
+                # The driver can exit while Chrome helpers still hold inherited
+                # pipes. Reap the owned group before releasing the profile.
                 kill_owned_browser(process)
-                process.communicate()
-                raise
-            # The driver can exit while Chrome helpers still hold inherited
-            # pipes. Reap the owned group before releasing the profile.
-            kill_owned_browser(process)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SpatialLayoutError(f"browser layout failed: {exc}{startup.failure_detail()}") from exc
-    if process.returncode:
-        detail = stderr.strip().splitlines()[-1] if stderr.strip() else 'unknown browser error'
-        raise SpatialLayoutError(f"browser layout failed: {detail}{startup.failure_detail()}")
-    try:
-        result = json.loads(stdout)
-    except ValueError as exc:
-        raise SpatialLayoutError("browser layout returned invalid JSON" + startup.failure_detail()) from exc
-    startup.discard()
-    return result
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            retained = True
+            raise SpatialLayoutError(f"browser layout failed: {exc}{startup.failure_detail()}") from exc
+        if process.returncode:
+            detail = stderr.strip().splitlines()[-1] if stderr.strip() else 'unknown browser error'
+            retained = True
+            raise SpatialLayoutError(f"browser layout failed: {detail}{startup.failure_detail()}")
+        try:
+            return json.loads(stdout)
+        except ValueError as exc:
+            retained = True
+            raise SpatialLayoutError("browser layout returned invalid JSON" + startup.failure_detail()) from exc
+    finally:
+        if not retained:
+            startup.discard()

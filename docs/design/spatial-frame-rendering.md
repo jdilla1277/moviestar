@@ -76,17 +76,25 @@ measurement are tracked separately in [#86](https://github.com/jdilla1277/movies
 ### Startup failure evidence
 
 The shared browser driver records startup milestones, discovery attempt counts,
-Chrome executable/flags/PID/exit status, and a bounded stderr tail. On failure,
-the Python one-shot and persistent-session callers include the last startup
-phase and a `startup diagnostics:` path in the error. The JSON snapshot lives
-in a private `moviestar-startup-*` directory under
-`~/.moviestar/diagnostics/startup/`, independently of worker `TMPDIR`,
-so profile cleanup, preview-request cleanup and the parent watchdog do not erase it. Each snapshot is at
-most 32 KiB and replaced atomically; successful calls/sessions remove their
-snapshot directory. Failure artifacts remain for inspection and can be deleted
-at the reported path's parent directory after investigation. They contain local
-paths and browser stderr; review them before sharing. No scene request, authored
-HTML or CDP payload is deliberately logged.
+Chrome executable/flags/PID/exit status, startup error text, and a bounded
+stderr tail. On failure, the Python one-shot and persistent-session callers
+include the last startup phase and a `startup diagnostics:` path in the error.
+In-flight JSON snapshots live in a private `moviestar-startup-*` directory in
+the caller's `TMPDIR`, outside Chrome's profile directory, so profile cleanup
+and the parent watchdog do not erase them. Each snapshot is at most 32 KiB and
+replaced atomically; successful calls/sessions, interrupted calls/sessions, and
+non-browser caller errors remove their snapshot directory. Local preview workers
+inherit request-local `TMPDIR`, so superseded or cancelled previews clean up
+without leaving snapshots in the user's home directory; when `PreviewSession`
+publishes a `failed` preview, it promotes the bounded snapshot into a private
+directory under `~/.moviestar/diagnostics/startup/` (falling back to the
+supervisor's temporary directory if home resolution fails) and updates the
+published error path before removing the request folder. Unwritable diagnostics
+storage or an unresolvable home directory never prevents launching Chrome.
+Failure artifacts remain for inspection and can be deleted at the reported
+path's parent directory after investigation. They contain local paths and
+browser stderr; review them before sharing. No scene request, authored HTML or
+CDP payload is deliberately logged.
 
 Startup evidence stops at `ready`; a later rendering or shutdown failure can
 therefore report startup as complete without identifying the later stall. The

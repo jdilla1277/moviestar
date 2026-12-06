@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from importlib.resources import files
 
@@ -48,6 +49,7 @@ time.sleep(30)
     assert evidence['phase'] == ('page_discovery' if mode == 'discovery' else 'debugging_port')
     assert evidence['chrome_path'] == str(chrome)
     assert evidence['elapsed_ms'] >= 0
+    assert evidence['error']
     assert len(trace.read_bytes()) <= 32768
     assert not profile.exists()
     if mode == 'signal':
@@ -168,9 +170,11 @@ globalThis.WebSocket = class extends EventTarget {
 
 
 @pytest.mark.parametrize('contents', ['not JSON', '[]', 'x' * 32769])
-def test_unreadable_evidence_does_not_replace_primary_error(contents):
+def test_unreadable_evidence_does_not_replace_primary_error(tmp_path, monkeypatch, contents):
     from moviestar.spatial_startup import StartupDiagnostics
 
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
     startup = StartupDiagnostics()
     try:
         startup.path.write_text(contents)
@@ -179,11 +183,13 @@ def test_unreadable_evidence_does_not_replace_primary_error(contents):
         startup.discard()
 
 
-def test_diagnostic_storage_failure_is_observational(monkeypatch):
+@pytest.mark.parametrize('failure', [PermissionError('controlled unavailable diagnostic directory'),
+                                     RuntimeError('Could not determine home directory.')])
+def test_diagnostic_storage_failure_is_observational(monkeypatch, failure):
     import moviestar.spatial_startup as diagnostics
 
     def unavailable(**kwargs):
-        raise PermissionError('controlled unavailable diagnostic directory')
+        raise failure
 
     monkeypatch.setattr(diagnostics, 'mkdtemp', unavailable)
     startup = diagnostics.StartupDiagnostics()
@@ -192,10 +198,58 @@ def test_diagnostic_storage_failure_is_observational(monkeypatch):
     startup.discard()
 
 
+def test_missing_home_does_not_prevent_startup_diagnostics_or_browser_launch(tmp_path, monkeypatch):
+    import moviestar.spatial_layout as layout
+    import moviestar.spatial_startup as diagnostics
+
+    monkeypatch.delenv('HOME', raising=False)
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: (_ for _ in ()).throw(
+        RuntimeError('Could not determine home directory.'))))
+
+    startup = diagnostics.StartupDiagnostics()
+    try:
+        assert startup.path is not None
+        assert startup.path.is_file()
+        assert startup.path.is_relative_to(tmp_path)
+    finally:
+        startup.discard()
+
+    driver = tmp_path / 'spatial_browser.mjs'
+    driver.write_text('print(\'{"boxes": []}\')')
+    monkeypatch.setattr(layout, '_chrome_path', lambda: '/unused-chrome')
+    monkeypatch.setattr(layout.shutil, 'which', lambda name: sys.executable)
+    monkeypatch.setattr(layout, 'files', lambda package: tmp_path)
+    assert layout._run_browser({}) == {'boxes': []}
+
+
+def test_failure_detail_sanitizes_and_bounds_inline_stderr(tmp_path, monkeypatch):
+    from moviestar.spatial_startup import StartupDiagnostics
+
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    startup = StartupDiagnostics()
+    try:
+        noisy = ('\x00first line\n' + 'x' * 1500 + '\nlast diagnostic line\n')
+        startup.path.write_text(json.dumps({'phase': 'page_discovery', 'elapsed_ms': 42, 'stderr_tail': noisy}))
+        detail = startup.failure_detail()
+        assert '\n' not in detail
+        assert '\x00' not in detail
+        assert 'startup phase=page_discovery, elapsed_ms=42' in detail
+        assert 'last diagnostic line' in detail
+        assert str(startup.path) in detail
+        assert len(detail) < 1000
+    finally:
+        startup.discard()
+
+
 def test_oneshot_success_discards_startup_artifacts(tmp_path, monkeypatch):
     import moviestar.spatial_layout as layout
     from moviestar.spatial_startup import StartupDiagnostics
 
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
     created = []
 
     def diagnostics():
@@ -212,3 +266,85 @@ def test_oneshot_success_discards_startup_artifacts(tmp_path, monkeypatch):
     assert layout._run_browser({}) == {'boxes': []}
     assert len(created) == 1
     assert not created[0].directory.exists()
+
+
+@pytest.mark.parametrize('mode', ['oneshot_interrupt', 'session_interrupt', 'session_caller_error'])
+def test_interrupted_oneshot_and_session_discard_startup_artifacts(tmp_path, monkeypatch, mode):
+    import moviestar.spatial_layout as layout
+    import moviestar.spatial_session as sessions
+    from moviestar.spatial_startup import StartupDiagnostics
+
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    created = []
+
+    def diagnostics():
+        startup = StartupDiagnostics()
+        created.append(startup)
+        return startup
+
+    driver = tmp_path / 'spatial_browser.mjs'
+    if mode == 'session_caller_error':
+        driver.write_text('''
+import json, sys
+for line in sys.stdin:
+    envelope = json.loads(line)
+    print(json.dumps({'id': envelope['id'], 'result': {'boxes': []}}), flush=True)
+''')
+    else:
+        driver.write_text('import time; time.sleep(30)')
+
+    for module in (layout, sessions):
+        monkeypatch.setattr(module, 'StartupDiagnostics', diagnostics)
+        monkeypatch.setattr(module, '_chrome_path', lambda: '/unused-chrome')
+        monkeypatch.setattr(module.shutil, 'which', lambda name: sys.executable)
+        monkeypatch.setattr(module, 'files', lambda package: tmp_path)
+
+    if mode == 'oneshot_interrupt':
+        original = subprocess.Popen
+
+        class Interrupted(original):
+            def communicate(self, input=None, timeout=None):
+                if timeout == 60:
+                    raise KeyboardInterrupt('cancelled')
+                return super().communicate(input=input, timeout=timeout)
+
+        monkeypatch.setattr(layout.subprocess, 'Popen', Interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            layout._run_browser({})
+    elif mode == 'session_interrupt':
+        with sessions.BrowserSession() as session:
+            def interrupt(*args, **kwargs):
+                raise KeyboardInterrupt('cancelled')
+
+            monkeypatch.setattr(session._messages, 'get', interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                session.run({})
+    else:
+        with pytest.raises(ValueError, match='downstream failure'):
+            with sessions.BrowserSession() as session:
+                assert session.run({}) == {'boxes': []}
+                raise ValueError('downstream failure')
+
+    assert len(created) == 1
+    assert not created[0].directory.exists()
+
+
+def test_promote_preview_startup_diagnostics_handles_unwritable_targets(tmp_path, monkeypatch):
+    import moviestar.spatial_startup as diagnostics
+
+    request_dir = tmp_path / 'req'
+    snapshot_dir = request_dir / 'tmp' / 'moviestar-startup-abc'
+    snapshot_dir.mkdir(parents=True)
+    snapshot = snapshot_dir / 'startup.json'
+    snapshot.write_text(json.dumps({'phase': 'debugging_port', 'elapsed_ms': 10}))
+
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: (_ for _ in ()).throw(
+        RuntimeError('Could not determine home directory.'))))
+    monkeypatch.setattr(diagnostics, 'mkdtemp', lambda **kwargs: (_ for _ in ()).throw(
+        PermissionError('no writable temp dir')))
+
+    original = f'browser failed; startup diagnostics: {snapshot}'
+    updated = diagnostics.promote_preview_startup_diagnostics(request_dir / 'tmp', original)
+    assert str(snapshot) not in updated
+    assert 'startup diagnostics: unavailable' in updated

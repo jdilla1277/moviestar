@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 from moviestar.json_identity import canonical_json
 from moviestar.preview_timing import PreparationTiming, phase, start_timing, published_timing
 from moviestar.native_packet_reuse import CACHE_NAME as PACKET_INDEX_CACHE
+from moviestar.spatial_startup import promote_preview_startup_diagnostics
 
 POLL_SECONDS = .2
 CANCEL_SECONDS = 6.0
@@ -313,6 +314,9 @@ class PreviewSession:
                         # diagnostic parsing problem into a playback failure.
                         self.queue.requests[request_id]['preparation_timing'] = {'unavailable':True}
                 published = self.queue.finish(request_id, media=str(media) if media.exists() else None, error=error)
+                item = self.queue.requests.get(request_id)
+                if item and item.get('status') == 'failed' and item.get('error'):
+                    item['error'] = promote_preview_startup_diagnostics(folder / 'tmp', item['error'])
                 if published:
                     self.assets.update(assets)
                     if self.mode == 'native':
