@@ -32,7 +32,7 @@ def media(tmp_path_factory):
     source, narration = root / "source.mp4", root / "narration.wav"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
         "color=black:s=64x64:r=10:d=20", "-f", "lavfi", "-i",
-        "aevalsrc=0.05*sin(2*PI*440*t):s=48000:d=20", "-c:v", "libx264",
+        r"aevalsrc=if(lt(t\,5)\,0\,0.05*sin(2*PI*440*t)*(0.5+0.025*t)):s=48000:d=20", "-c:v", "libx264",
         "-c:a", "aac", "-b:a", "192k", str(source)], check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
         "aevalsrc=0.15*sin(2*PI*990*t)*(0.5+0.04*t):s=48000:d=8",
@@ -196,6 +196,36 @@ def test_source_only_default_does_not_add_a_limiter(project):
     result = invoke("audio", "inspect", "--from", "1", "--to", "2", "--out", "original.wav")
     assert result["report"]["final_mix"]["limiter_applied"] is False
     assert result["report"]["final_mix"]["stage"] == "routed_pcm_pre_mastering"
+
+
+@pytest.mark.parametrize("processed", [False, True])
+def test_source_layer_measures_requested_signal_with_global_fade_phase(project, media, processed):
+    from moviestar.ffmpeg import run_loudness_probe
+
+    if processed:
+        # Keep the placed track and put this window inside the source's global fade.
+        invoke("audio", "source", "--gain-db", "-3", "--fade-in", "16", "--fade-out", "8")
+    else:
+        invoke("undo", "--audio")
+    result = invoke("audio", "inspect", "--from", "12", "--to", "14", "--out", "measured.wav")
+    samples = decode(media[0])[12*48000:14*48000].copy()
+    if processed:
+        clock = np.arange(12*48000, 14*48000) / 48000
+        envelope = np.clip(clock/16, 0, 1) * np.clip((20-clock)/8, 0, 1)
+        samples *= (10**(-3/20) * envelope[:, None])
+    # Independent decode, sample selection and analytical controls: no mix graph
+    # or inspection crop helper participates in the expected measurement.
+    reference = project / "reference.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "f32le", "-ar", "48000",
+                    "-ac", "2", "-i", "-", "-c:a", "pcm_f32le", str(reference)],
+                   input=samples.astype("<f4").tobytes(), check=True)
+    expected, _ = run_loudness_probe(str(reference))
+    actual = result["report"]["layers"][0]["loudness"]
+    for metric in ("integrated_lufs", "true_peak_dbtp", "lra_lu"):
+        assert expected[metric] is not None
+        assert actual[metric] == pytest.approx(expected[metric], abs=.02)
+    if not processed:
+        assert actual == result["report"]["final_mix"]["loudness"]
 
 
 def test_changed_input_does_not_publish_partial_result(project, monkeypatch):

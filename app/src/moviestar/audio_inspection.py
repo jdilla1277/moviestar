@@ -88,6 +88,13 @@ def _run(command):
         raise RuntimeError("Audio inspection processing failed")
 
 
+def _crop_pcm(source, destination, first, last):
+    """Select exact samples and rebase the window input to time zero."""
+    _run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(source), "-vn", "-af",
+          f"atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS",
+          "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2", "-rf64", "auto", str(destination)])
+
+
 def _metrics(values):
     result = {key: value if value is not None and math.isfinite(value) else None
               for key, value in ((k, values.get(k)) for k in ("integrated_lufs", "true_peak_dbtp", "lra_lu"))}
@@ -178,9 +185,13 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False):
             _run(command)
         else:
             full = base
-        _run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(full), "-vn", "-af",
-              f"atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS",
-              "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2", "-rf64", "auto", str(selected)])
+        _crop_pcm(full, selected, first, last)
+        # Layer probes expect an already-windowed source input. window_start
+        # controls the global fade phase and external-track placement, not a
+        # seek of input 0. Keep raw routed source separate from the final mix.
+        source_window = selected if full == base else Path(temp) / "routed-section.wav"
+        if source_window != selected:
+            _crop_pcm(base, source_window, first, last)
         audio = next(s for s in run_ffprobe(str(selected))["streams"] if s["codec_type"] == "audio")
         if (audio["codec_name"] != "pcm_f32le" or int(audio["sample_rate"]) != RATE
                 or audio["channels"] != 2 or int(audio["duration_ts"]) != last-first):
@@ -215,7 +226,7 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False):
             if reason:
                 entry["excluded_reason"] = reason
             else:
-                values, _ = run_layer_loudness_probe(str(base), mix, duration,
+                values, _ = run_layer_loudness_probe(str(source_window), mix, duration,
                     source_audio_available=available, layer_id=identity, window_start=start, window_duration=end-start)
                 entry["loudness"] = _metrics(values)
             layers.append(entry)
