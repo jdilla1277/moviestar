@@ -12,6 +12,8 @@ for(const count of [1,2,3,4]){
  assert.equal(callbackSuppressionReason({running:true,mediaTime:1+29/30,count,stride:2,omitFinal:true}),'end');
 }
 assert.equal(callbackSuppressionReason({running:true,mediaTime:1.2,count:2,stride:2,omitFinal:true}),'stride');
+assert.equal(callbackSuppressionReason({running:true,mediaTime:1.2,lastDeliveredMediaTime:1.1,count:2,stride:2,omitFinal:true}),null,
+ 'Do not compound browser callback coalescing with deliberate thinning');
 assert.equal(callbackSuppressionReason({running:false,mediaTime:1+29/30,count:2,stride:2,omitFinal:true}),null);
 assert.equal(callbackSuppressionReason({running:true,mediaTime:1.2,count:1,stride:2,omitFinal:true}),null);
 function fixture(){

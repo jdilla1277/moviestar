@@ -68,7 +68,7 @@ try{
  if(OMIT_END_CALLBACKS||CALLBACK_STRIDE>1||PICTURE_FAULT)await b.send('Page.addScriptToEvaluateOnNewDocument',{source:`
   const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
   const suppressionReason=${callbackSuppressionReason.toString()};
-  const calls=new WeakMap();
+  const calls=new WeakMap(),delivered=new WeakMap();
   HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
    const video=this;
    return request.call(video,function deliver(now,frame){
@@ -81,12 +81,12 @@ try{
       else video.currentTime+=${PICTURE_FAULT==='lag'?'-.2':'.2'};
      }
     }
-    const reason=suppressionReason({running:!video.paused,mediaTime:frame.mediaTime,count:calls.get(video),stride:${CALLBACK_STRIDE},omitFinal:${OMIT_END_CALLBACKS}});
+    const reason=suppressionReason({running:!video.paused,mediaTime:frame.mediaTime,lastDeliveredMediaTime:delivered.get(video),count:calls.get(video),stride:${CALLBACK_STRIDE},omitFinal:${OMIT_END_CALLBACKS}});
     if(reason==='end'){
      (window.omittedEndCallbacks??=[]).push({path,media_time:frame.mediaTime});
      request.call(video,deliver);
     }else if(reason==='stride')request.call(video,deliver);
-    else callback(now,frame);
+    else{delivered.set(video,frame.mediaTime);callback(now,frame);}
    });
   };
  `});

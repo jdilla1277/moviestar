@@ -11,9 +11,12 @@ const maximumObservationGapMs=150;
 
 // This function is also installed verbatim in the fixture's browser frames.
 // Record final-frame suppression before general callback thinning can hide it.
-export function callbackSuppressionReason({running,mediaTime,count,stride,omitFinal}){
+export function callbackSuppressionReason({running,mediaTime,lastDeliveredMediaTime,count,stride,omitFinal}){
   if(!running)return null;
   if(omitFinal&&Math.abs(mediaTime-Math.floor(mediaTime)-29/30)<1e-5)return 'end';
+  // This is the positive control's artificial suppression, not production
+  // playback: stop thinning when Chrome has already coalesced notifications.
+  if(Number.isFinite(lastDeliveredMediaTime)&&mediaTime-lastDeliveredMediaTime>=2/30-1e-6)return null;
   return stride>1&&count%stride!==1?'stride':null;
 }
 
