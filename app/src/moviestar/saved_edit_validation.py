@@ -82,6 +82,11 @@ def parse_audio_track_add(value):
     return {
         'asset_id': asset_id,
         'reference_id': reference_id,
+        'at_ms': at_ms,
+        'source_from_ms': source_from_ms,
+        'source_to_ms': source_to_ms,
+        'fade_in_ms': fade_in_ms,
+        'fade_out_ms': fade_out_ms,
         'spec_track': {
             'id': track_id,
             'kind': track['kind'],
@@ -97,6 +102,22 @@ def parse_audio_track_add(value):
             'ducking': None,
         },
     }
+
+
+def _validate_track_ms_bounds(at_ms, source_from_ms, source_to_ms, fade_in_ms, fade_out_ms,
+                              audio_duration_ms, result_duration_ms):
+    if at_ms >= result_duration_ms:
+        raise EditValidationError('invalid_edit', f'at_ms must be before result duration {result_duration_ms} ms.', 'operation.track.at_ms')
+    effective_to_ms = audio_duration_ms if source_to_ms is None else source_to_ms
+    if source_from_ms >= effective_to_ms:
+        raise EditValidationError('invalid_edit', 'source_from_ms must be before effective source end.', 'operation.track.source_from_ms')
+    if effective_to_ms > audio_duration_ms:
+        raise EditValidationError('invalid_edit', f'source_to_ms cannot exceed audio duration {audio_duration_ms} ms.', 'operation.track.source_to_ms')
+    placed_ms = min(effective_to_ms - source_from_ms, result_duration_ms - at_ms)
+    if fade_in_ms > placed_ms:
+        raise EditValidationError('invalid_edit', f'fade_in_ms cannot exceed placed duration {placed_ms} ms.', 'operation.track.fade_in_ms')
+    if fade_out_ms > placed_ms:
+        raise EditValidationError('invalid_edit', f'fade_out_ms cannot exceed placed duration {placed_ms} ms.', 'operation.track.fade_out_ms')
 
 
 def _asset(value):
@@ -132,7 +153,8 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                     raise ValueError()
             if media.get('audio_codec') is not None and (not isinstance(media['audio_codec'],str) or len(media['audio_codec'])>64):
                 raise ValueError()
-            assets[asset] = dict(duration_seconds=duration / 1000,codec=media.get('audio_codec'),
+            assets[asset] = dict(duration_ms=duration, duration_seconds=duration / 1000,
+                                 codec=media.get('audio_codec'),
                                  sample_rate=media.get('sample_rate'),channels=media.get('channels'))
         except (ValueError, KeyError, TypeError, AttributeError):
             raise EditValidationError('invalid_edit', 'Use unique audio assets with measured duration.', 'dependencies') from None
@@ -200,6 +222,23 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             end = _integer(operation['to_ms'],1,86400000,'operation.to_ms')
             candidate = append_trim(spec,source['id'],start/1000,end/1000,source['duration_ms']/1000)
             candidate = append_revision(spec,candidate,'trim')
+            if candidate['audio_mix']['tracks']:
+                from moviestar.timecodes import parse_timecode
+                trimmed_ms = _resolved(candidate, [s for s in sources if s['id'] in active_ids])['result_duration_ms']
+                if trimmed_ms is not None:
+                    for existing_track in candidate['audio_mix']['tracks']:
+                        if not existing_track.get('loop') and 'scene' not in existing_track:
+                            aid = _asset(existing_track['path'])
+                            if aid in assets:
+                                _validate_track_ms_bounds(
+                                    round(parse_timecode(existing_track['at']) * 1000),
+                                    round(parse_timecode(existing_track['source_from']) * 1000),
+                                    None if existing_track['source_to'] is None else round(parse_timecode(existing_track['source_to']) * 1000),
+                                    round(existing_track['fade_in'] * 1000),
+                                    round(existing_track['fade_out'] * 1000),
+                                    assets[aid]['duration_ms'],
+                                    trimmed_ms,
+                                )
         elif kind == 'undo':
             if set(operation) != {'type'}:
                 raise EditValidationError('invalid_edit', 'Undo accepts type only.')
@@ -221,6 +260,12 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                 raise EditValidationError('unsupported_feature', 'This slice supports at most one added audio track.', 'operation.track')
             if parsed['asset_id'] not in assets:
                 raise EditValidationError('invalid_edit', 'Audio dependency metadata is unavailable.', 'operation.track.asset_id')
+            _validate_track_ms_bounds(
+                parsed['at_ms'], parsed['source_from_ms'], parsed['source_to_ms'],
+                parsed['fade_in_ms'], parsed['fade_out_ms'],
+                assets[parsed['asset_id']]['duration_ms'],
+                round(timeline.duration_s * 1000),
+            )
             mix = copy.deepcopy(spec['audio_mix'])
             mix['tracks'].append(parsed['spec_track'])
             candidate = set_audio_mix(spec, mix)

@@ -55,8 +55,57 @@ def _service_error(body, **extra):
     _fail('cloud_unavailable')
 
 
-def _saved_mix_read_valid(revision):
+def _tc_valid(value):
+    return (isinstance(value, dict) and isinstance(value.get('text'), str) and bool(value['text'])
+            and type(value.get('seconds')) in (int, float) and math.isfinite(value['seconds']) and value['seconds'] >= 0)
+
+
+def _range_valid(value):
+    return isinstance(value, dict) and all(_tc_valid(value.get(k)) for k in ('from', 'to', 'duration'))
+
+
+def _resolved_track_valid(res, spec_t):
+    try:
+        if not isinstance(res, dict) or not isinstance(spec_t, dict):
+            return False
+        for key in ('id', 'kind', 'path', 'at', 'source_from'):
+            if not isinstance(spec_t.get(key), str) or not spec_t[key] or res.get(key) != spec_t[key]:
+                return False
+        if spec_t['source_to'] is not None and (not isinstance(spec_t['source_to'], str) or not spec_t['source_to']):
+            return False
+        if res.get('source_to') != spec_t['source_to']:
+            return False
+        for key in ('muted', 'loop'):
+            if type(spec_t.get(key)) is not bool or type(res.get(key)) is not bool or res[key] != spec_t[key]:
+                return False
+        for key in ('gain_db', 'fade_in', 'fade_out'):
+            sv, rv = spec_t.get(key), res.get(key)
+            if (type(sv) not in (int, float) or type(rv) not in (int, float)
+                    or not math.isfinite(sv) or not math.isfinite(rv) or sv != rv):
+                return False
+            if key != 'gain_db' and sv < 0:
+                return False
+        if ('scene' in spec_t or 'scene' in res) and res.get('scene') != spec_t.get('scene'):
+            return False
+        sd, rd = spec_t.get('ducking'), res.get('ducking')
+        if sd is None:
+            if rd is not None:
+                return False
+        else:
+            if not isinstance(sd, dict) or not isinstance(rd, dict):
+                return False
+            if rd.get('under') != sd.get('under') or rd.get('preset') != sd.get('preset'):
+                return False
+        media = res.get('media')
+        return (_range_valid(res.get('placed_range')) and _range_valid(res.get('source_range'))
+                and isinstance(media, dict) and _tc_valid(media.get('duration')) and media['duration']['seconds'] > 0)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _saved_mix_read_valid(revision, *, manifest=None):
     """Check read evidence, without resolving audio or inventing defaults."""
+    from moviestar.cloud import _UUID
     try:
         spec, resolved = revision['spec'], revision['resolved']
         saved, mix = spec['audio_mix'], resolved['audio_mix']
@@ -67,13 +116,27 @@ def _saved_mix_read_valid(revision):
                 for c in (controls, saved['source_audio']))):
             return False
         tracks, original = mix['tracks'], saved['tracks']
+        if not isinstance(tracks, list) or not isinstance(original, list) or len(tracks) != len(original):
+            return False
         identities = [t['id'] for t in tracks]
+        if (not all(isinstance(i, str) and i for i in identities)
+                or len(set(identities)) != len(identities)
+                or identities != [t['id'] for t in original]
+                or not all(_resolved_track_valid(res_t, spec_t) for res_t, spec_t in zip(tracks, original))):
+            return False
+        if tracks:
+            dep_manifest = revision.get('dependency_manifest') if manifest is None else manifest
+            if not isinstance(dep_manifest, list):
+                return False
+            pinned_audio = {d.get('asset_id') for d in dep_manifest
+                            if isinstance(d, dict) and d.get('role') == 'audio_track'
+                            and isinstance(d.get('asset_id'), str) and bool(_UUID.fullmatch(d['asset_id']))}
+            for spec_t in original:
+                path = spec_t.get('path')
+                if not isinstance(path, str) or not path.startswith('asset:') or path[6:] not in pinned_audio:
+                    return False
         available = resolved['source_audio_availability']
-        return (isinstance(tracks, list) and isinstance(original, list)
-                and all(isinstance(i, str) and i for i in identities)
-                and len(set(identities)) == len(identities)
-                and identities == [t['id'] for t in original]
-                and type(resolved['track_count']) is int and resolved['track_count'] == len(tracks)
+        return (type(resolved['track_count']) is int and resolved['track_count'] == len(tracks)
                 and isinstance(available, dict)
                 and all(v in ('stream_reported', 'no_stream_in_metadata', 'unreported') for v in available.values())
                 and isinstance(resolved['routing'], list)
@@ -109,13 +172,21 @@ def _track_matches_add(track, req_track):
                 and track.get('path') == f'asset:{asset_id}'
                 and track.get('at') == at and track.get('source_from') == source_from
                 and track.get('source_to') == source_to
-                and type(track.get('gain_db')) in (int, float) and track['gain_db'] == req_track['gain_db']
+                and type(track.get('gain_db')) in (int, float) and math.isfinite(track['gain_db']) and track['gain_db'] == req_track['gain_db']
                 and type(track.get('muted')) is bool and track['muted'] == req_track['muted']
                 and track.get('loop') is False and track.get('ducking') is None
-                and type(track.get('fade_in')) in (int, float) and track['fade_in'] == fade_in
-                and type(track.get('fade_out')) in (int, float) and track['fade_out'] == fade_out)
+                and type(track.get('fade_in')) in (int, float) and math.isfinite(track['fade_in']) and track['fade_in'] == fade_in
+                and type(track.get('fade_out')) in (int, float) and math.isfinite(track['fade_out']) and track['fade_out'] == fade_out)
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _resolved_track_matches_add(res_track, spec_track, req_track):
+    return (_track_matches_add(spec_track, req_track)
+            and _resolved_track_valid(res_track, spec_track)
+            and res_track['placed_range']['from']['text'] == spec_track['at']
+            and res_track['source_range']['from']['text'] == spec_track['source_from']
+            and (spec_track['source_to'] is None or res_track['source_range']['to']['text'] == spec_track['source_to']))
 
 
 def _has_audio_dep(manifest, asset_id, reference_id):
@@ -132,10 +203,11 @@ def _audio_projection_valid(body, request):
         changes=body['changes'];depth=body['current_undo_remaining']
         projected_depth=min(REVISION_LIMIT,depth+int(changes))
         normalized = _normalize_proposal(request)
+        manifest = body['candidate'].get('dependency_manifest')
         if not (0<=depth<=REVISION_LIMIT and body['normalized_request']==normalized and body['current_revision']==normalized['expected_base_revision']
                 and set(body['effects'])=={'saved_revisions','activity_events','processing_jobs','customer_usage'}
                 and all(type(v)is int and v==0 for v in body['effects'].values())
-                and _saved_mix_read_valid({'spec':spec,'resolved':resolved})
+                and _saved_mix_read_valid({'spec':spec,'resolved':resolved}, manifest=manifest)
                 and body['changed_fields']==(['audio_mix']if changes else [])
                 and type(resolved['undo_remaining'])is int and resolved['undo_remaining']==projected_depth
                 and isinstance(spec['revisions'],list) and len(spec['revisions'])==projected_depth):
@@ -144,8 +216,8 @@ def _audio_projection_valid(body, request):
             req_track=normalized['operation']['track']
             tracks=spec['audio_mix']['tracks'];rtracks=resolved['audio_mix']['tracks']
             return (changes is True and len(tracks)==1 and len(rtracks)==1
-                    and _track_matches_add(tracks[0],req_track) and _track_matches_add(rtracks[0],req_track)
-                    and _has_audio_dep(body['candidate'].get('dependency_manifest'),req_track['asset_id'],req_track['reference_id']))
+                    and _resolved_track_matches_add(rtracks[0],tracks[0],req_track)
+                    and _has_audio_dep(manifest,req_track['asset_id'],req_track['reference_id']))
         return all(type(spec['audio_mix']['source_audio'][k]) is type(v) and spec['audio_mix']['source_audio'][k]==v
                 or type(v)in(int,float) and type(spec['audio_mix']['source_audio'][k])in(int,float) and spec['audio_mix']['source_audio'][k]==v
                 for k,v in normalized['operation'].items() if k!='type')
@@ -211,7 +283,7 @@ def _confirmed_mutation(body, project, key, proposal):
         req_track=normalized['operation'].get('track')
         tracks=revision['spec']['audio_mix']['tracks'];rtracks=revision['resolved']['audio_mix']['tracks']
         if (len(tracks)!=1 or len(rtracks)!=1
-            or not _track_matches_add(tracks[0],req_track) or not _track_matches_add(rtracks[0],req_track)
+            or not _resolved_track_matches_add(rtracks[0],tracks[0],req_track)
             or not _has_audio_dep(revision.get('dependency_manifest'),req_track['asset_id'],req_track['reference_id'])):
             return False
     return (isinstance(revision,dict) and isinstance(revision.get('id'),str) and bool(_UUID.fullmatch(revision['id']))
@@ -290,10 +362,12 @@ def register_edits(cloud):
         saved_candidate means derived from saved state, not saved itself.
         would_apply with changes:false is a no-op: no extra projected undo entry.
         For a saved mix, use its current_revision as expected_base_revision and
-        operation {"type":"audio_source","gain_db":-6} or muted:true/false, or
-        {"type":"audio_track_add","track":{id,kind,asset_id,reference_id,at_ms,
-        source_from_ms,source_to_ms,gain_db,muted,fade_in_ms,fade_out_ms}} using
-        a ready owned audio reference attached to the project.
+        operation {"type":"audio_source","gain_db":-6} or muted:true/false.
+        For an unsaved baseline (expected_base_revision:null) or saved mix,
+        operation {"type":"audio_track_add","track":{id,kind,asset_id,
+        reference_id,at_ms,source_from_ms,source_to_ms,gain_db,muted,
+        fade_in_ms,fade_out_ms}} places a ready owned audio reference attached
+        to the project.
         Source controls affect routed dialogue, not camera selection; omitted
         controls, tracks, fades and timing are preserved. Inspect candidate
         audio_mix and routing, then show again to confirm unchanged saved state.
