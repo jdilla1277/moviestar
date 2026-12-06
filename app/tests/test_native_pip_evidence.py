@@ -35,6 +35,14 @@ assert.equal(assertPipPlayback(interleaved).length,2,'Compare sparse disjoint ca
 const inside=fixture();inside[0].frames.forEach(f=>{if(f.path[0]==='inset')f.display_time+=49.9;});
 assert.equal(assertPipPlayback(inside).length,2,'The existing 50ms picture synchronization limit is unchanged');
 function rejects(change,pattern){const evidence=fixture();change(evidence[0]);assert.throws(()=>assertPipPlayback(evidence),pattern);}
+// Review regression: an early-ending stream must not hide late drift.
+rejects(s=>{s.frames=s.frames.filter(f=>f.path[0]!=='main'||f.number<=40);
+ s.frames.forEach(f=>{if(f.path[0]==='inset'&&f.number>=80)f.display_time+=200;});},/temporal observation coverage/i);
+rejects(s=>s.frames=s.frames.filter(f=>f.number%30<=10),/temporal observation coverage/i);
+rejects(s=>s.frames=s.frames.filter(f=>f.number%30>=10),/temporal observation coverage/i);
+rejects(s=>s.frames=s.frames.filter(f=>f.path[0]!=='main'||f.number<=40||f.number>=50),/temporal observation coverage/i);
+rejects(s=>{s.frames=s.frames.filter(f=>f.path[0]!=='main'||f.number<58);
+ s.frames.forEach(f=>{if(f.path[0]==='inset'&&f.number>=88)f.display_time+=200;});},/unpaired picture clock/i);
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.number=60;}),/pixel/);
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.number-=2;}),/pixel/);
 rejects(s=>s.frames.forEach(f=>{if(f.path[0]==='inset')f.display_time+=100;}),/synchron/);
@@ -53,7 +61,7 @@ rejects(s=>s.quality.pop(),/quality/);
 rejects(s=>s.frames[2].display_time+=100,/display clock/);
 rejects(s=>s.frames[2].media_time=NaN,/finite/);
 rejects(s=>s.frames.push({...s.frames[0],path:['unknown']}),/unknown/);
-rejects(s=>s.frames=s.frames.filter(f=>f.path[0]==='inset'?f.number%30>27:f.number%30<3),/overlapping/i);
+rejects(s=>s.frames=s.frames.filter(f=>f.path[0]==='inset'?f.number%30>27:f.number%30<3),/temporal observation coverage/i);
 '''.replace('MODULE', repr(module))
     result = subprocess.run(['node', '--input-type=module', '-e', script],
                             capture_output=True, text=True, timeout=10)

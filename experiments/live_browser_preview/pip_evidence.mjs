@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 const key=path=>JSON.stringify(path);
 const barcode=frame=>((frame%240)+240)%240;
 const pixelDistance=(a,b)=>Math.min(Math.abs(a-b),240-Math.abs(a-b));
+// Sampling coverage, not an AV/synchronization tolerance. At 30 fps this
+// permits two omitted callbacks between observations, including at either end.
+const maximumObservationGapMs=100;
 
 // This function is also installed verbatim in the fixture's browser frames.
 // Record final-frame suppression before general callback thinning can hide it.
@@ -63,8 +66,14 @@ export function assertPipPlayback(segments){
         clock.push({index,origin:frame.display_time-(frame.media_time-start)*1000});
         previous=index;
       }
+      const gaps=[clock[0].index,count-1-clock.at(-1).index,
+        ...clock.slice(1).map((s,i)=>s.index-clock[i].index)];
+      const maximumGapMs=Math.max(...gaps)*1000/fps;
+      assert.ok(maximumGapMs<=maximumObservationGapMs+1e-6,
+        'Insufficient temporal observation coverage: a picture has an unobserved interval exceeding 100ms');
       clocks.push(clock);
-      report.push({path:item.path,expected_frames:count,presented_frames:q.total_frames,observations:samples.length});
+      report.push({path:item.path,expected_frames:count,presented_frames:q.total_frames,observations:samples.length,
+        maximum_observation_gap_ms:maximumGapMs});
     }
     // Compare the pictures at corresponding source positions. A shared shift
     // of both display clocks is not a difference between the two pictures;
@@ -72,16 +81,20 @@ export function assertPipPlayback(segments){
     const [left,right]=clocks,from=Math.max(left[0].index,right[0].index),
       to=Math.min(left.at(-1).index,right.at(-1).index);
     assert.ok(to>from,'Overlapping advancing picture-clock observations are required');
-    const positions=[...new Set(clocks.flatMap(clock=>clock.map(s=>s.index)))].filter(i=>i>=from&&i<=to);
+    const positions=[...new Set(clocks.flatMap(clock=>clock.map(s=>s.index)))];
     function originAt(clock,index){
-      // Interpolate only between observed source positions, so the two
-      // callback streams need not sample identical frames. Never extrapolate.
+      // Interpolate paired observations. Outside that interval, use the
+      // nearest measured boundary only to reject unsupported edge evidence.
+      if(index<clock[0].index)return clock[0].origin;
+      if(index>clock.at(-1).index)return clock.at(-1).origin;
       const upper=clock.findIndex(s=>s.index>=index),b=clock[upper];
       if(b.index===index)return b.origin;
       const a=clock[upper-1],fraction=(index-a.index)/(b.index-a.index);
       return a.origin+(b.origin-a.origin)*fraction;
     }
-    assert.ok(positions.every(index=>Math.abs(originAt(left,index)-originAt(right,index))<=50+1e-6),
+    assert.ok(positions.filter(index=>index<from||index>to).every(index=>Math.abs(originAt(left,index)-originAt(right,index))<=50+1e-6),
+      'Insufficient evidence for an unpaired picture clock at a playback boundary');
+    assert.ok(positions.filter(index=>index>=from&&index<=to).every(index=>Math.abs(originAt(left,index)-originAt(right,index))<=50+1e-6),
       'Both picture display clocks remain synchronized within 50ms throughout playback');
   }
   return report;

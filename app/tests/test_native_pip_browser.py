@@ -300,7 +300,7 @@ def test_pip_rejects_real_broken_picture_playback(tmp_path,fault):
         # launch, screenshot, or audio failure as a successful negative control.
         assert any(reason in verdict['error'] for reason in (
             'presentation coverage','presentation progression','pixel',
-            'monotonically','synchron','source frame grid','final picture'))
+            'monotonically','synchron','source frame grid','final picture','temporal observation coverage','unpaired picture clock'))
 
 
 @pytest.mark.skipif(not browser_available(), reason='Chrome and Node required')
