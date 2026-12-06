@@ -290,3 +290,83 @@ def test_preroll_selection_uses_first_output_sample(author_project, tmp_path):
         'tokens': [{'text': 'Hello', 'from': '1.56', 'to': '1.59'}]}]}))
     result = CliRunner().invoke(cli, ['overlays', 'set', str(path), '--dry-run'])
     assert result.exit_code == 0, result.output
+
+
+@pytest.fixture
+def unfinished_dissolve(mixed_dissolve):
+    spec = load_spec()
+    # No media exists after the outgoing source range or before the incoming
+    # one. The saved dissolve is an unfinished edit, independent of captions.
+    spec['composition'][0]['slots'][0].update(source_from='0:00:02.000', source_to='0:00:04.000')
+    spec['composition'][1]['slots'][0].update(source_from='0:00:00.000', source_to='0:00:02.000')
+    save_spec(spec)
+    return mixed_dissolve
+
+
+@pytest.mark.parametrize('case', ['clear', 'spatial', 'highlighted-spatial', 'unplaced', 'detached', 'legacy-handle'])
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_unfinished_dissolve_does_not_block_caption_edits(
+        author_project, unfinished_dissolve, tmp_path, case, dry_run):
+    spatial_start, spatial_end = ((.2, .8) if unfinished_dissolve[0] < 2 else (2.6, 2.9))
+    start, end = unfinished_dissolve if case == 'legacy-handle' else (spatial_start, spatial_end)
+    cue = {'id': 'draft', 'text': 'Hello', 'kind': 'caption', 'track': 'captions',
+           'from': str(start), 'to': str(end),
+           'highlight': {'mode': 'none' if case == 'spatial' else 'spoken-word'},
+           'tokens': [{'text': 'Hello', 'from': str(start), 'to': str(end)}]}
+    if case == 'unplaced':
+        cue['track'] = 'unplaced'
+    elif case == 'detached':
+        cue['scene'] = 'removed-scene'
+    spec = load_spec()
+    # Clear really removes a saved cue, rather than replacing an empty list.
+    spec['overlays'] = [cli_mod._normalized_overlay(cue, existing_ids=set())]
+    save_spec(spec)
+    before = author_project.read_bytes()
+    records = [] if case == 'clear' else [cue]
+    path = tmp_path / 'draft-edit.json'
+    path.write_text(json.dumps({'overlays': records}))
+    result = CliRunner().invoke(cli, ['overlays', 'set', str(path)] + (['--dry-run'] if dry_run else []))
+    blocked = case == 'legacy-handle'
+    assert result.exit_code == int(blocked), result.output
+    data = json.loads(result.stdout)
+    if blocked:
+        # Window selection must still enforce the selected ASS path, even
+        # though a future render will also need the transition repaired.
+        assert data['code'] == 'ffmpeg_missing_ass_filter'
+    else:
+        assert not any(w['code'].startswith('ffmpeg_missing_') for w in data.get('warnings', []))
+    if dry_run or blocked:
+        assert author_project.read_bytes() == before
+    else:
+        assert len(load_spec()['overlays']) == len(records)
+
+
+@pytest.mark.parametrize('mode', ['none', 'spoken-word'])
+def test_generate_spatial_captions_with_unfinished_dissolve(
+        author_project, unfinished_dissolve, tmp_path, mode):
+    # Source 2.2 maps to the first (spatial) scene at result time .2.
+    # The reverse renderer arrangement uses source .6 at result time 2.6.
+    source_start, source_end, start, end = ((2.2, 2.8, .2, .8) if unfinished_dissolve[0] < 2
+                                          else (.6, .9, 2.6, 2.9))
+    inject_synthetic_transcript(tmp_path, [make_word('Hello', source_start, source_end)],
+                                [make_segment('Hello', source_start, source_end)])
+    result = CliRunner().invoke(cli, ['captions', 'generate', '--highlight', mode,
+                                    '--from', str(start), '--to', str(end)])
+    assert result.exit_code == 0, result.output
+    assert not any(w['code'].startswith('ffmpeg_missing_')
+                   for w in json.loads(result.stdout).get('warnings', []))
+
+
+def test_render_still_rejects_unfinished_dissolve(author_project, unfinished_dissolve, capsys):
+    from moviestar.project import load_project
+    spec, project = load_spec(), load_project()
+    _, plans = cli_mod._scene_render_plans_for_range(
+        project=project, spec=spec, composition=spec['composition'],
+        start_s=0, end_s=4, command='export', prepare_assets=False)
+    before = author_project.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        cli_mod._apply_internal_transition_rendering(
+            command='export', project=project, spec=spec, render_plans=plans)
+    assert error.value.code == 1
+    assert json.loads(capsys.readouterr().out)['code'] == 'insufficient_transition_media'
+    assert author_project.read_bytes() == before

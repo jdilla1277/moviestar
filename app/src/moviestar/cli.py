@@ -1977,7 +1977,7 @@ def _author_overlay_capabilities(command: str, project: dict, spec: dict) -> lis
         )
         plans, _ = _apply_internal_transition_rendering(
             command=command, project=project, spec=spec, render_plans=plans,
-            render_transitions=True,
+            render_transitions=True, windows_only=True,
         )
         windows = [_scene_overlay_window(plan, global_frame_grid=True)
                    for plan in plans if plan["scene"].get("id") not in structured]
@@ -6475,8 +6475,14 @@ def _apply_internal_transition_rendering(
     spec: dict,
     render_plans: list[dict],
     render_transitions: bool = False,
+    windows_only: bool = False,
 ) -> tuple[list[dict], list[dict]]:
-    """Add visual handles around scene cuts while preserving result time."""
+    """Add visual handles around scene cuts while preserving result time.
+
+    Authoring can request windows only, deferring source-handle sufficiency
+    until render time. Such plans describe caption selection, not renderable
+    media; rendering callers retain the strict default feasibility check.
+    """
     plans = copy.deepcopy(render_plans)
     for plan in plans:
         plan["video_duration"] = float(plan["duration"])
@@ -6501,7 +6507,7 @@ def _apply_internal_transition_rendering(
             transition_type=transition["type"],
             duration_s=float(transition["duration"]),
         )
-        if not resolution.sufficient:
+        if not resolution.sufficient and not windows_only:
             _transition_internal_limit_exit(command, [resolution])
 
         incoming_plan_index = next(
