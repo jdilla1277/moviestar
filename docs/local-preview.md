@@ -487,8 +487,9 @@ The foreground session holds at most eight candidate jobs referencing at most
 32 MiB of existing images. Eviction drops references; it never deletes another
 request's files. Candidates come only from successfully published requests and
 expire with their existing request owners. There is no persistent/shared render
-cache. The read-only request state reports numeric `caption_reuse` counters:
-`hits`, `misses`, `copied_bytes` and `eligible_jobs`.
+cache. The read-only request state reports numeric `caption_reuse` counters
+(`hits`, `misses`, `copied_bytes`, `eligible_jobs` and `candidates`), plus an
+optional closed-enum `miss_reason` on misses without exposing local paths.
 
 To measure native preparation, start the foreground session with
 `MOVIESTAR_PREVIEW_TIMING=1`. Each completed request in the read-only `state`

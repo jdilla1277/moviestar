@@ -20,12 +20,15 @@ MISS_REASONS = frozenset({
     'candidate_mismatch',
     'candidate_copy_failed',
     'environment_changed',
+    'environment_unstable',
     'fingerprint_unavailable',
     'missing_tool',
     'timeout_ffmpeg',
     'timeout_fc_list',
     'timeout_fc_conflist',
+    'timeout_discovery',
     'timeout_stat',
+    'timeout_budget',
     'tool_error',
     'inventory_unavailable',
     'inventory_too_large',
@@ -84,6 +87,24 @@ def _timeout_reason(exc):
     return 'timeout_ffmpeg'
 
 
+def _timed_call(fn,*args):
+    started=perf_counter()
+    return fn(*args),perf_counter()-started
+
+
+def _budget_timeout_reason(ffmpeg_s,discovery_s,stat_s):
+    total=max(ffmpeg_s,discovery_s)+stat_s
+    if total<=0:return 'timeout_budget'
+    ranked=sorted(
+        (('timeout_ffmpeg',ffmpeg_s),('timeout_discovery',discovery_s),('timeout_stat',stat_s)),
+        key=lambda item:item[1],reverse=True)
+    # Attribute to one stage only when it consumed >=60% of the sequential
+    # wall budget and clearly led the runner-up; otherwise report budget exhaustion.
+    if ranked[0][1]>=total*0.6 and ranked[0][1]>=ranked[1][1]*1.25:
+        return ranked[0][0]
+    return 'timeout_budget'
+
+
 def _font_dependencies(jobs,deadline=None):
     deadline=perf_counter()+LOOKUP_SECONDS if deadline is None else deadline
     # Fontconfig controls aliases/fallback on Linux and may also be used by a
@@ -128,17 +149,27 @@ def environment_fingerprint(jobs):
             return None
         deadline=perf_counter()+LOOKUP_SECONDS
         with ThreadPoolExecutor(max_workers=1) as pool:
-            version_future=pool.submit(_tool,[executable,'-version'],deadline)
+            version_future=pool.submit(_timed_call,_tool,[executable,'-version'],deadline)
+            deps_started=perf_counter()
             files=set(_font_dependencies(jobs,deadline))
-            version=version_future.result()
+            deps_elapsed=perf_counter()-deps_started
+            version,ffmpeg_elapsed=version_future.result()
+        extra_started=perf_counter()
         files.update(p for p in Path(__file__).parent.iterdir()if p.suffix in ('.py','.mjs'))
         files.add(Path(executable))
+        ordered=sorted(files)
+        discovery_elapsed=deps_elapsed+(perf_counter()-extra_started)
+        if perf_counter()>deadline:
+            _FINGERPRINT_STATE.reason=_budget_timeout_reason(ffmpeg_elapsed,discovery_elapsed,0.0)
+            return None
         # Same-path/same-size replacements with restored mtime still change
         # inode/ctime. A symlink's resolved destination is part of the stamp.
         stamps=[]
-        for path in sorted(files):
+        stat_started=perf_counter()
+        for path in ordered:
             if perf_counter()>deadline:
-                _FINGERPRINT_STATE.reason='timeout_stat'
+                _FINGERPRINT_STATE.reason=_budget_timeout_reason(
+                    ffmpeg_elapsed,discovery_elapsed,perf_counter()-stat_started)
                 return None
             stamps.append(file_stamp(path))
         environment={k:v for k,v in os.environ.items()if k.startswith(('FONTCONFIG_','FC_','ASS_','LC_','DYLD_','LD_'))
@@ -237,7 +268,11 @@ class CaptionCandidates:
                     if type(item['bytes'])is not int or item['bytes']!=path.stat().st_size:raise ValueError('Invalid caption size')
                     total+=item['bytes'];safe.append(dict(item))
                 if total>MAX_BYTES:continue
-                self.entries.pop(key,None);self.entries[key]={'files':safe,'bytes':total}
+                entry={'files':safe,'bytes':total}
+                env=record.get('environment')
+                if isinstance(env,str) and re.fullmatch('[a-f0-9]{64}',env):
+                    entry['environment']=env
+                self.entries.pop(key,None);self.entries[key]=entry
                 while len(self.entries)>MAX_JOBS or sum(x['bytes']for x in self.entries.values())>MAX_BYTES:
                     self.entries.pop(next(iter(self.entries)))
             except (OSError,ValueError,TypeError,KeyError):continue
@@ -285,7 +320,9 @@ def prepare_jobs(jobs,contexts,folder,candidates,timing):
     if stable:
         for identity,paths in outputs.items():
             item=describe(paths)
-            if item is not None:records[keys[identity]]=item
+            if item is not None:
+                item['environment']=environment
+                records[keys[identity]]=item
     misses=len(jobs)-len(hits)
     stats.update(hits=len(hits),misses=misses,eligible_jobs=len(records),
         copied_bytes=sum(p.stat().st_size for identity in hits for p,_ in outputs[identity]))
@@ -293,13 +330,18 @@ def prepare_jobs(jobs,contexts,folder,candidates,timing):
         if environment is None:
             reason=pre_reason or 'fingerprint_unavailable'
         elif not stable:
-            reason=(post_reason or 'fingerprint_unavailable') if after is None else 'environment_changed'
+            reason=(post_reason or 'fingerprint_unavailable') if after is None else 'environment_unstable'
         elif copy_failed:
             reason='candidate_copy_failed'
         elif not candidates:
             reason='cold_cache'
         else:
-            reason='candidate_mismatch'
+            candidate_envs={rec.get('environment') for rec in candidates.values()
+                if isinstance(rec,dict) and isinstance(rec.get('environment'),str)}
+            if candidate_envs and environment not in candidate_envs:
+                reason='environment_changed'
+            else:
+                reason='candidate_mismatch'
         if reason in MISS_REASONS:
             stats['miss_reason']=reason
     return outputs,records,stats
