@@ -827,7 +827,12 @@ def run_layer_loudness_probe(
     window_start: float = 0.0,
     window_duration: float | None = None,
 ) -> tuple[dict, list[str]]:
-    """Measure integrated/peak metrics for one routed layer of the mix."""
+    """Measure integrated/peak metrics for one routed layer of the mix.
+
+    The source input must already be routed and cropped to the requested
+    window. ``window_start`` preserves global fade phase and external-track
+    placement; it does not seek the source input.
+    """
     if not os.path.exists(base_video_path):
         raise FileNotFoundError(f"File not found: {base_video_path}")
     for track in audio_mix.get("tracks", []):

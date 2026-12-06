@@ -19097,9 +19097,10 @@ def audio(ctx: click.Context) -> None:
     Gain is a relative volume adjustment in decibels: 0 dB leaves the
     signal unchanged, negative values turn it down.
 
-    Check the balance without listening: 'moviestar export
-    --loudness-report' measures integrated LUFS per routed layer plus
-    the final mix, using the exact rendered routing.
+    Measure and audition a supported section with 'audio inspect --from 12
+    --to 14 --out section.wav', without rendering pictures. Use 'export
+    --loudness-report' for the complete mix and broader authored graphs.
+    Measurements do not replace listening for subjective balance and quality.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -19132,6 +19133,10 @@ def audio(ctx: click.Context) -> None:
                         "command": "moviestar audio set audio.json --dry-run",
                         "purpose": "validate and preview complete replacement",
                     },
+                    {
+                        "command": "moviestar audio inspect --from 12 --to 14 --out section.wav",
+                        "purpose": "audition and measure a result-time section without rendering pictures",
+                    },
                 ],
                 "timeline_space": "finished-video result time",
                 "ducking_presets": sorted(AUDIO_DUCKING_PRESETS),
@@ -19144,6 +19149,48 @@ def audio(ctx: click.Context) -> None:
             indent=2,
         )
     )
+
+
+@audio.command("inspect")
+@project_workspace_option
+@click.option("--from", "from_tc", required=True, help="Start on the finished-video result clock.")
+@click.option("--to", "to_tc", required=True, help="Exclusive end on the finished-video result clock.")
+@click.option("--out", "output", required=True, type=click.Path(path_type=Path), help="New .wav path; existing files are never overwritten.")
+@click.option("--dry-run", is_flag=True, help="Plan from metadata only; no audio processing, output or saved edit.")
+def audio_inspect(from_tc, to_tc, output, dry_run):
+    """Measure and audition a section without rendering video frames.
+
+    Uses the current spec and input fingerprints, synchronously. Each real call
+    executes again; this is not a Cloud job or retained-key replay. Save stdout
+    to retain its JSON report beside the WAV. --out must be a new file.
+
+    The first profile supports one source and one independently placed track,
+    with gain/mute and fades. Compositions, looping and ducking are rejected
+    explicitly. Source edits retain their resolved original-source spans.
+
+    Complete authored audio is processed before cropping to --from/--to, so
+    limiter history/lookahead match the whole mix. Cost therefore scales with
+    the full result, not only the selected section. Layer measurements are
+    post-effects/pre-sum; combined PCM is before final mastering/AAC encoding.
+    This does not verify delivered encoded loudness/peak compliance.
+    """
+    from moviestar.audio_inspection import inspect_audio
+    command = "audio inspect"
+    project, spec, _duration, project_dir = _audio_surface_context(command)
+    try:
+        result = inspect_audio(project, spec, project_dir.parent,
+            parse_timecode(from_tc), parse_timecode(to_tc), output, dry_run=dry_run)
+    except AudioSurfaceValidationError as exc:
+        _audio_surface_validation_exit(command, exc.errors)
+    except ValueError as exc:
+        if str(exc).startswith("unsupported_audio_profile:"):
+            _error_exit_with_hint(command, str(exc),
+                "Use 'export --loudness-report' for the complete supported authored mix; preserve its effects rather than deleting them.",
+                code="unsupported_audio_profile")
+        _error_exit(command, str(exc))
+    except (RuntimeError, OSError) as exc:
+        _error_exit(command, str(exc))
+    click.echo(json.dumps(result, indent=2, allow_nan=False))
 
 
 @audio.command("source")
