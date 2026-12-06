@@ -7,7 +7,8 @@ Three layers, tested here end-to-end at the CLI surface:
    install hints.
 2. Author-time preflight — ``captions generate --highlight
    spoken-word`` and ``overlays set`` refuse to persist a highlight
-   plan the current FFmpeg build cannot export; text-overlay
+   plan selected for the legacy renderer when ASS is missing;
+   Chrome-painted spatial captions do not need ASS. Legacy plain-text
    authoring warns when ``drawtext`` is missing.
 3. Storyboard degrades to an unlabeled sheet with a structured
    warning instead of surfacing raw FFmpeg stderr mid-render.
@@ -231,9 +232,11 @@ def _composed_project(runner, test_video, tmp_path, monkeypatch):
 
 class TestAuthorTimeHighlightPreflight:
     def test_captions_generate_spoken_word_blocked_without_ass(
-        self, runner, tmp_path, monkeypatch
+        self, runner, test_video, tmp_path, monkeypatch
     ):
-        monkeypatch.chdir(tmp_path)
+        _composed_project(runner, test_video, tmp_path, monkeypatch)
+        spec_path = tmp_path / "moviestar" / "spec.json"
+        before = spec_path.read_bytes()
         monkeypatch.setattr(
             ffmpeg_mod, "ffmpeg_filter_available", lambda name: name != "ass"
         )
@@ -245,9 +248,7 @@ class TestAuthorTimeHighlightPreflight:
         assert_error_envelope(data, command="captions generate")
         assert data["code"] == "ffmpeg_missing_ass_filter"
         assert "doctor" in data["hint"]
-        # Preflight fires before any spec write: nothing persisted.
-        spec_path = tmp_path / "moviestar" / "spec.json"
-        assert not spec_path.exists() or "spoken-word" not in spec_path.read_text()
+        assert spec_path.read_bytes() == before
 
     def test_captions_generate_spoken_word_succeeds_with_ass(
         self, runner, test_video, tmp_path, monkeypatch
@@ -279,6 +280,7 @@ class TestAuthorTimeHighlightPreflight:
                             "text": "hello",
                             "from": "0",
                             "to": "1",
+                            "tokens": [{"text": "hello", "from": "0", "to": "1"}],
                             "highlight": {
                                 "mode": "spoken-word",
                                 "color": "#ffe94a",
