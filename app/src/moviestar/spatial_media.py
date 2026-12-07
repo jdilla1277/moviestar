@@ -4,7 +4,9 @@ No cross-job state or rendered-clip cache. Each occurrence has an independent
 cursor so the same recording can appear at unrelated source times.
 """
 from collections import OrderedDict
+import base64
 from fractions import Fraction
+from hashlib import sha256
 import math
 from pathlib import Path
 import shutil
@@ -18,6 +20,17 @@ class SpatialMediaError(ValueError):
     pass
 
 
+class _TaggedDataUri(str):
+    """Immutable data URI carrying a precomputed SHA-256 digest for PaintCache.key."""
+    __slots__ = ('digest',)
+
+
+def _encode_image_uri(raw: bytes) -> _TaggedDataUri:
+    uri = _TaggedDataUri('data:image/png;base64,' + base64.b64encode(raw).decode('ascii'))
+    uri.digest = sha256(uri.encode('ascii')).hexdigest()
+    return uri
+
+
 def _identity(path):
     stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
@@ -27,6 +40,7 @@ class _Cursor:
     def __init__(self, path):
         self.path = path
         self.container = None
+        self.reformatter = None
         self._open()
 
     def _open(self):
@@ -35,6 +49,7 @@ class _Cursor:
             self.stream = self.container.streams.video[0]
             self.stream.codec_context.thread_count = 1
             self.origin = Fraction(self.container.start_time or 0, av.time_base)
+            self.reformatter = av.video.reformatter.VideoReformatter()
             self.reset()
         except BaseException:
             self.close()
@@ -50,6 +65,7 @@ class _Cursor:
         if self.container is not None:
             self.container.close()
             self.container = None
+        self.reformatter = None
         self.reset()
 
     def _next(self, deadline):
@@ -119,6 +135,7 @@ class MediaSession:
         self._identities, self._probes = {}, {}
         self._decoders, self._images = OrderedDict(), OrderedDict()
         self._temporary = TemporaryDirectory(prefix='moviestar-source-job-')
+        self._frame_scratch = None
         self._image_bytes = 0
         self._next_image = 0
         self.closed = False
@@ -133,17 +150,72 @@ class MediaSession:
         if self.closed:
             return
         self.closed = True
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.callback(self._temporary.cleanup)
+            if self._frame_scratch is not None:
+                stack.callback(self._frame_scratch.cleanup)
+                self._frame_scratch = None
+            stack.callback(self._identities.clear)
+            stack.callback(self._probes.clear)
+            stack.callback(self._images.clear)
+            stack.callback(self._decoders.clear)
+            for decoder in self._decoders.values():
+                stack.callback(decoder.close)
+
+    def frame_scratch(self) -> Path:
+        if self.closed:
+            raise SpatialMediaError('media session is closed')
+        if self._frame_scratch is None:
+            self._frame_scratch = TemporaryDirectory(prefix='moviestar-frame-session-')
+        return Path(self._frame_scratch.name)
+
+    def _evict_images_for(self, needed: int) -> None:
+        while self._images and self._image_bytes + needed > self.image_budget:
+            _, (old_path, old_size, _) = self._images.popitem(last=False)
+            self._image_bytes -= old_size
+            old_path.unlink(missing_ok=True)
+
+    def image_data(self, path) -> str:
+        from moviestar.spatial_render import _decode
+        path = self._check(path)
+        if path in self._images:
+            entry = self._images.pop(path)
+            cached, current_size, uri = entry
+            if uri is not None:
+                self._images[path] = entry
+                return uri
+            uri = _encode_image_uri(cached.read_bytes())
+            extra = len(uri)
+            if current_size + extra <= self.image_budget:
+                self._evict_images_for(extra)
+                entry[1] = current_size + extra
+                entry[2] = uri
+                self._image_bytes += extra
+            self._images[path] = entry
+            return uri
+        scratch = Path(self._temporary.name) / f'{self._next_image}.png'
+        self._next_image += 1
         try:
-            from contextlib import ExitStack
-            with ExitStack() as stack:
-                for decoder in self._decoders.values():
-                    stack.callback(decoder.close)
-        finally:
-            self._decoders.clear()
-            self._images.clear()
-            self._probes.clear()
-            self._identities.clear()
-            self._temporary.cleanup()
+            _decode(path, scratch)
+            raw = scratch.read_bytes()
+            uri = _encode_image_uri(raw)
+            file_size = len(raw)
+            total_size = file_size + len(uri)
+            if total_size <= self.image_budget:
+                self._evict_images_for(total_size)
+                self._images[path] = [scratch, total_size, uri]
+                self._image_bytes += total_size
+            elif file_size <= self.image_budget:
+                self._evict_images_for(file_size)
+                self._images[path] = [scratch, file_size, None]
+                self._image_bytes += file_size
+            else:
+                scratch.unlink(missing_ok=True)
+            return uri
+        except BaseException:
+            scratch.unlink(missing_ok=True)
+            raise
 
     def _check(self, path):
         if self.closed:
@@ -184,21 +256,18 @@ class MediaSession:
         if source_time is None:
             from moviestar.spatial_render import _decode
             if path in self._images:
-                cached = self._images.pop(path)
-                self._images[path] = cached
-                shutil.copyfile(cached, output)
+                entry = self._images.pop(path)
+                self._images[path] = entry
+                shutil.copyfile(entry[0], output)
                 return
             _decode(path, output)
             size = output.stat().st_size
             if size <= self.image_budget:
-                while self._images and self._image_bytes+size > self.image_budget:
-                    _, old = self._images.popitem(last=False)
-                    self._image_bytes -= old.stat().st_size
-                    old.unlink()
+                self._evict_images_for(size)
                 cached = Path(self._temporary.name) / f'{self._next_image}.png'
                 self._next_image += 1
                 shutil.copyfile(output, cached)
-                self._images[path] = cached
+                self._images[path] = [cached, size, None]
                 self._image_bytes += size
             return
         if not math.isfinite(source_time) or source_time < 0:
@@ -240,7 +309,8 @@ class MediaSession:
                 _decode(path, output, source_time=source_time)
                 return
             frame = decoder.select(source_time, self.max_gap)
-            rgb = av.video.reformatter.VideoReformatter().reformat(frame,
+            reformatter = decoder.reformatter or av.video.reformatter.VideoReformatter()
+            rgb = reformatter.reformat(frame,
                 width=int(frame.width*sar), height=frame.height, format='rgb24',
                 interpolation='BICUBIC', src_color_range=frame.color_range,
                 dst_color_range='JPEG', threads=1)

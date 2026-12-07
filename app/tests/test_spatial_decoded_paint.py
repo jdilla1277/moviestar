@@ -136,3 +136,54 @@ def test_uncacheable_render_request_never_retains_decoded_pixels(tmp_path):
     for _ in range(3):
         cache.pixels(tmp_path/'base.png', (), lambda: [np.zeros((2, 3), dtype=np.uint16)] * 3)
     assert cache.decoded_bytes == 0
+
+
+def test_cached_paint_derives_mask_once_and_skips_occluded_regions(tmp_path, monkeypatch):
+    import av
+
+    width, height = 37, 29
+    rng = np.random.default_rng(20261208)
+    base = rng.integers(10, 80, (height, width, 3), dtype=np.uint8)
+    # Plane 0's rect covers the full canvas, but CSS clipping exposes only [4:19, 6:22].
+    white0 = base.copy()
+    white0[4:19, 6:22] = 255
+    # Plane 1 is completely occluded behind foreground elements (white == base everywhere).
+    white1 = base.copy()
+
+    _write_png(tmp_path / 'base.png', base)
+    _write_png(tmp_path / 'video0-white.png', white0)
+    _write_png(tmp_path / 'video1-white.png', white1)
+    planes = [
+        {'id': 'video0', 'path': ['scene', 'video0'], 'rect': {'x': 0, 'y': 0, 'width': width, 'height': height}},
+        {'id': 'video1', 'path': ['scene', 'video1'], 'rect': {'x': 0, 'y': 0, 'width': width, 'height': height}},
+    ]
+    canvas = {'width': width, 'height': height}
+    cache = PaintCache()
+    cache.store(request(tmp_path, nodes=[
+        {'kind': 'video', 'path': ['scene', 'video0'], 'children': [], 'video': {'id': 'video0', 'width': 23, 'height': 17}},
+        {'kind': 'video', 'path': ['scene', 'video1'], 'children': [], 'video': {'id': 'video1', 'width': 23, 'height': 17}},
+    ]), {'video_planes': planes, 'diagnostics': []})
+
+    real_subtract = np.subtract
+    subtracts = []
+    def count_subtract(*args, **kwargs):
+        subtracts.append(True)
+        return real_subtract(*args, **kwargs)
+    monkeypatch.setattr(np, 'subtract', count_subtract)
+
+    for frame_index in range(3):
+        f0 = av.VideoFrame.from_ndarray(rng.integers(0, 256, (17, 23, 3), dtype=np.uint8), format='rgb24')
+        f1 = av.VideoFrame.from_ndarray(rng.integers(0, 256, (17, 23, 3), dtype=np.uint8), format='rgb24')
+        videos = {'video0': {'decoded': f0}, 'video1': {'decoded': f1}}
+        expected = compositor.compose(tmp_path, canvas, planes, videos, None).to_ndarray(format='rgb24')
+        subtracts.clear()
+        actual = compositor.compose(tmp_path, canvas, planes, videos, None, paint_cache=cache).to_ndarray(format='rgb24')
+        assert np.array_equal(actual, expected)
+        if frame_index == 0:
+            assert len(subtracts) > 0
+        else:
+            assert subtracts == [], 'Cached frames must reuse derived masks without recomputing white - base'
+
+    assert cache.decoded_bytes == 3 * 2 * (width * height * 3)
+    cache.clear()
+    assert cache.decoded_bytes == 0

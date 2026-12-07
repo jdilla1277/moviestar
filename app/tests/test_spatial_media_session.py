@@ -274,3 +274,49 @@ def test_older_pyav_uses_reference_without_retaining_cursors(project, tmp_path, 
                 assert not session._decoders
             raise failure()
     assert len(calls) == 3 and session.closed and not directory.exists()
+
+
+def test_static_image_data_uri_is_memoized_within_budget_and_detects_mutations(project, tmp_path, monkeypatch):
+    import base64
+    import moviestar.spatial_render as render
+
+    logo = tmp_path / 'logo.png'
+    other = tmp_path / 'other.png'
+    other.write_bytes(logo.read_bytes())
+
+    real_b64 = base64.b64encode
+    b64_calls = []
+    def tracked_b64(data):
+        b64_calls.append(len(data))
+        return real_b64(data)
+    monkeypatch.setattr(base64, 'b64encode', tracked_b64)
+
+    with MediaSession() as session:
+        first = session.image_data(logo)
+        second = session.image_data(logo)
+        assert first == second
+        assert first.startswith('data:image/png;base64,')
+        assert getattr(first, 'digest', None)
+        assert len(b64_calls) == 1, 'Repeated frames must reuse memoized static image data URIs'
+        assert session._image_bytes <= session.image_budget
+
+        # Mutating the image file mid-job must fail closed rather than replay stale base64.
+        logo.write_bytes(logo.read_bytes() + b'\x00')
+        with pytest.raises(SpatialMediaError, match='changed'):
+            session.image_data(logo)
+
+    # Restore original logo and verify tight budget eviction.
+    logo.write_bytes(other.read_bytes())
+    b64_calls.clear()
+    with MediaSession() as probe_session:
+        sample_uri = probe_session.image_data(logo)
+        single_entry_bytes = probe_session._image_bytes
+    assert single_entry_bytes >= len(sample_uri)
+
+    b64_calls.clear()
+    with MediaSession(image_cache_bytes=single_entry_bytes) as bounded:
+        for src in (logo, other, logo):
+            uri = bounded.image_data(src)
+            assert uri == sample_uri
+            assert bounded._image_bytes <= bounded.image_budget
+    assert len(b64_calls) == 3

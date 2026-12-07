@@ -15,14 +15,24 @@ def _walk(nodes):
         yield from _walk(node.get('children', []))
 
 
+def _image_token(value: str) -> dict[str, str]:
+    digest = getattr(value, 'digest', None)
+    if not isinstance(digest, str):
+        digest = sha256(value.encode('utf-8')).hexdigest()
+    return {'__sha256__': digest}
+
+
 def _visual_nodes(nodes):
-    """Copy changed branches, removing only the unused resolved media clock."""
+    """Copy changed branches, removing unused media clock and compacting image blobs."""
     result = []
     for node in nodes:
         visual = node
         if node.get('media_motion'):
             visual = {**visual, 'media_motion': {
                 k: v for k, v in node['media_motion'].items() if k != 'scene_time_s'}}
+        image = node.get('image')
+        if isinstance(image, str) and len(image) > 128:
+            visual = {**visual, 'image': _image_token(image)}
         if node.get('children'):
             children = _visual_nodes(node['children'])
             if any(a is not b for a, b in zip(children, node['children'])):
@@ -37,15 +47,28 @@ class PaintCache:
             raise ValueError('paint budget must be nonnegative')
         self.max_bytes = max_bytes
         self.max_decoded_bytes = max_decoded_bytes
+        self._generation = 0
+        self._streaming_dir = None
+        self._scratch = None
         self.clear()
 
-    def clear(self):
+    def _clear_entry(self):
+        self._generation += 1
         self._entry = None
         self.retained_bytes = 0
         self._pixels = {}
+        self._meta = {}
         self.decoded_bytes = 0
+        self._synced_dir = None
+        if self._scratch is not None:
+            self._scratch.invalidate_base()
 
-    def pixels(self, path, key, load):
+    def clear(self):
+        self._clear_entry()
+        self._streaming_dir = None
+        self._scratch = None
+
+    def pixels(self, path, key, load, *, with_meta=False):
         """Borrow read-only channels of this entry, never source video pixels.
 
         Copy only admitted channels into compact owned arrays, so a mask crop
@@ -58,25 +81,37 @@ class PaintCache:
                 return load()
             path = Path(path)
             artifact = next((data for name, data in self._entry[2] if name == path.name), None)
-            # Temporary paths are reused. Verify the captured bytes, not a
-            # filename/mtime, before lending any decoded content to a caller.
-            if (artifact is None or path.stat().st_size != len(artifact)
-                    or path.read_bytes() != artifact):
-                self.clear()
-                return load()
+            trusted_stream = (self._streaming_dir is not None
+                              and str(path.parent) == self._streaming_dir
+                              and self._synced_dir == self._streaming_dir)
+            if trusted_stream:
+                if artifact is None:
+                    self.clear()
+                    return load()
+            else:
+                # Temporary paths are reused. Verify the captured bytes, not a
+                # filename/mtime, before lending any decoded content to a caller.
+                if (artifact is None or path.stat().st_size != len(artifact)
+                        or path.read_bytes() != artifact):
+                    self.clear()
+                    return load()
             identity = path.name, key
             if identity in self._pixels:
-                return self._pixels[identity]
-            channels = load()
+                cached = self._pixels[identity]
+                return (cached, self._meta.get(identity)) if with_meta else cached
+            loaded = load()
+            channels, computed_meta = loaded if with_meta else (loaded, None)
             size = sum(channel.nbytes for channel in channels)
             if size <= self.max_decoded_bytes - self.decoded_bytes:
                 owned = tuple(channel.copy(order='C') for channel in channels)
                 for channel in owned:
                     channel.setflags(write=False)
                 self._pixels[identity] = owned
+                if with_meta:
+                    self._meta[identity] = computed_meta
                 self.decoded_bytes += size
-                return owned
-            return channels
+                return (owned, computed_meta) if with_meta else owned
+            return (channels, computed_meta) if with_meta else channels
         except BaseException:
             self.clear()
             raise
@@ -123,8 +158,13 @@ class PaintCache:
         key, report, artifacts = self._entry
         if self.key(request) != key:
             return None
-        for name, data in artifacts:
-            (Path(request['paint_dir']) / name).write_bytes(data)
+        paint_dir = request['paint_dir']
+        if not (self._streaming_dir is not None
+                and paint_dir == self._streaming_dir
+                and paint_dir == self._synced_dir):
+            for name, data in artifacts:
+                (Path(paint_dir) / name).write_bytes(data)
+            self._synced_dir = paint_dir
         # Callers append per-frame reservation diagnostics. Never lend mutable
         # report state back to a consumer or let a hit poison the next frame.
         current = json.loads(report)
@@ -139,7 +179,7 @@ class PaintCache:
         return current
 
     def store(self, request, result):
-        self.clear()
+        self._clear_entry()
         key = self.key(request)
         if (key is None or not isinstance(result.get('video_planes'), list)
                 or any(d.get('severity') == 'error' for d in result.get('diagnostics', []))):
@@ -151,7 +191,8 @@ class PaintCache:
                 return
             names.append(f'{identity}-white.png')
         report = json.dumps(result).encode()
-        paths = [Path(request['paint_dir']) / name for name in names]
+        paint_dir = request['paint_dir']
+        paths = [Path(paint_dir) / name for name in names]
         if len(report) + sum(path.stat().st_size for path in paths) > self.max_bytes:
             return
         artifacts = tuple((name, path.read_bytes()) for name, path in zip(names, paths))
@@ -159,3 +200,4 @@ class PaintCache:
         if size <= self.max_bytes:
             self._entry = key, report, artifacts
             self.retained_bytes = size
+            self._synced_dir = paint_dir
