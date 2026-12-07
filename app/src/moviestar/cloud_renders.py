@@ -155,7 +155,8 @@ def register_renders(cloud):
 
         Both render this exact revision without changing its spec or undo journal.
         Final matches local export with x264; no preview approval is inferred.
-        Separately enrolled workers honor saved source gain/mute. No mix
+        Separately enrolled workers honor saved source gain/mute and one
+        fixed-time placed audio track (gain, mute, source trim and fades). No mix
         override is accepted here; change and save the edit before rendering.
         Inspect cloud edits capabilities for this environment, account enrollment
         and resource profile. Qualified version-2 profiles have no separate

@@ -469,5 +469,8 @@ register_leave(cloud)
 from moviestar.cloud_renders import register_renders
 register_renders(cloud)
 
+from moviestar.cloud_audio import register_audio
+register_audio(cloud)
+
 from moviestar.cloud_transcripts import register_transcripts
 register_transcripts(projects)
