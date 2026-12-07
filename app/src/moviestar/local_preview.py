@@ -323,12 +323,17 @@ class PreviewSession:
                         except (ValueError,OSError,KeyError,TypeError):
                             pass
                         try:
+                            from moviestar.native_caption_reuse import MISS_REASONS
                             reuse=json.loads((folder/'caption-reuse.json').read_text())
                             self.caption_candidates.accept(reuse['records'],folder)
-                            # Only numeric counters are public, never candidate paths.
-                            self.queue.requests[request_id]['caption_reuse']={key:reuse['stats'][key]
-                                for key in ('hits','misses','copied_bytes','eligible_jobs')
+                            # Only numeric counters and closed-enum miss reasons are public, never candidate paths.
+                            public_reuse={key:reuse['stats'][key]
+                                for key in ('hits','misses','copied_bytes','eligible_jobs','candidates')
                                 if type(reuse['stats'].get(key)) is int and reuse['stats'][key]>=0}
+                            miss_reason=reuse['stats'].get('miss_reason')
+                            if isinstance(miss_reason,str) and miss_reason in MISS_REASONS:
+                                public_reuse['miss_reason']=miss_reason
+                            self.queue.requests[request_id]['caption_reuse']=public_reuse
                         except (ValueError,OSError,KeyError,TypeError):
                             pass  # Reuse is disposable; a valid packet remains usable.
             self.process = self.active = self.cancel_at = None

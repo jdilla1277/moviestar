@@ -7,13 +7,15 @@ import shutil
 
 import pytest
 
-from moviestar import local_preview, native_captions
+from moviestar import local_preview, native_caption_reuse, native_captions
 from moviestar.native_preview import build
 from moviestar.spec import load_spec, save_spec
 from tests.test_native_captions import preset, cue
 from tests.test_native_pip import pip_project
 from tests.test_live_browser_preview import live_project
 from tests.test_native_preview import _fake_workers, loaded_native_project
+
+_REAL_ENVIRONMENT_FINGERPRINT = native_caption_reuse.environment_fingerprint
 
 
 def finish(session, monkeypatch):
@@ -231,7 +233,8 @@ def test_separate_real_workers_reuse_captions(loaded_native_project,tmp_path,mon
         assert first['caption_reuse']['eligible_jobs']==1
         audio_edit(session)
         second=complete(session);assert second['request_id']!=first['request_id']
-        assert second['caption_reuse']['hits']==1,second
+        assert second['caption_reuse']['hits']==1,(
+            f"first={first.get('caption_reuse')} second={second.get('caption_reuse')}")
         packet=json.loads(Path(session.queue.get(second['request_id'])['media']).read_text())
         copied=[Path(session.assets[s['asset']]['path'])for s in packet['caption_plane']['states']]
         assert sorted(sha256(p.read_bytes()).hexdigest()for p in copied)==hashes
@@ -264,3 +267,202 @@ def test_unreadable_candidate_is_dropped_without_stopping_session(tmp_path,monke
         return old(path)
     monkeypatch.setattr(Path,'is_file',inaccessible)
     assert catalog.snapshot()=={}
+
+
+def test_environment_fingerprint_probes_run_concurrently(tmp_path,monkeypatch):
+    import sys
+    import threading
+    from types import SimpleNamespace
+    from moviestar import native_caption_reuse as reuse
+    font=tmp_path/'font.ttf';font.write_bytes(b'font')
+    config=tmp_path/'fonts.conf';config.write_bytes(b'config')
+    tool=tmp_path/'ffmpeg';tool.write_bytes(b'ffmpeg')
+    module=tmp_path/'source'/'paint.py';module.parent.mkdir();module.write_bytes(b'paint')
+    monkeypatch.setattr(reuse,'__file__',str(module))
+    monkeypatch.setattr(reuse,'LOOKUP_SECONDS',5.0)
+    monkeypatch.setattr(reuse,'shutil',SimpleNamespace(which=lambda name:str(tool),rmtree=shutil.rmtree))
+    if sys.platform=='darwin':
+        monkeypatch.setattr(reuse,'_coretext_fonts',lambda:[font])
+    def fake_run(args,**kwargs):
+        if args[0]==str(tool):return SimpleNamespace(stdout='ffmpeg version test')
+        if args[0]=='fc-list':return SimpleNamespace(stdout=f'{font}\n')
+        if args[0]=='fc-conflist':return SimpleNamespace(stdout=f'+ {config}: active\n')
+        raise AssertionError(f'unexpected tool {args}')
+    monkeypatch.setattr(reuse.subprocess,'run',fake_run)
+    baseline=reuse.environment_fingerprint([])
+    assert baseline is not None
+
+    participants=4 if sys.platform=='darwin' else 3
+    barrier=threading.Barrier(participants,timeout=2.0)
+    def synchronized_run(args,**kwargs):
+        barrier.wait()
+        return fake_run(args,**kwargs)
+    monkeypatch.setattr(reuse.subprocess,'run',synchronized_run)
+    if sys.platform=='darwin':
+        def synchronized_coretext():
+            barrier.wait()
+            return [font]
+        monkeypatch.setattr(reuse,'_coretext_fonts',synchronized_coretext)
+    assert reuse.environment_fingerprint([])==baseline
+
+
+@pytest.mark.parametrize('scenario,expected',[
+    ('discovery_overrun','timeout_discovery'),
+    ('ffmpeg_dominant','timeout_ffmpeg'),
+    ('stat_dominant','timeout_stat'),
+    ('shared_budget','timeout_budget'),
+])
+def test_environment_fingerprint_timeout_attribution(tmp_path,monkeypatch,scenario,expected):
+    import threading
+    from types import SimpleNamespace
+    from moviestar import native_caption_reuse as reuse
+    font=tmp_path/'font.ttf';font.write_bytes(b'font')
+    tool=tmp_path/'ffmpeg';tool.write_bytes(b'ffmpeg')
+    module=tmp_path/'source'/'paint.py';module.parent.mkdir();module.write_bytes(b'paint')
+    monkeypatch.setattr(reuse,'__file__',str(module))
+    monkeypatch.setattr(reuse,'shutil',SimpleNamespace(which=lambda name:str(tool),rmtree=shutil.rmtree))
+    monkeypatch.setattr(reuse,'LOOKUP_SECONDS',0.5)
+    now=[0.0]
+    ready=threading.Event()
+    main_tid=threading.get_ident()
+    deps_done=[False]
+
+    def fake_clock():
+        current=now[0]
+        if deps_done[0] and threading.get_ident()==main_tid:
+            deps_done[0]=False
+            ready.set()
+        return current
+    monkeypatch.setattr(reuse,'perf_counter',fake_clock)
+
+    if scenario=='ffmpeg_dominant':
+        def fast_deps(jobs,deadline=None):
+            deps_done[0]=True
+            return {font}
+        def slow_ffmpeg(args,deadline):
+            assert ready.wait(2.0)
+            now[0]+=0.48
+            return 'ffmpeg version test'
+        monkeypatch.setattr(reuse,'_tool',slow_ffmpeg)
+        monkeypatch.setattr(reuse,'_font_dependencies',fast_deps)
+        def fast_stat(path):
+            now[0]+=0.04
+            return [str(path),str(path),1,1,1,1,1]
+        monkeypatch.setattr(reuse,'file_stamp',fast_stat)
+    else:
+        real_timed_call=reuse._timed_call
+        def timed_and_signal(fn,*args):
+            result=real_timed_call(fn,*args)
+            ready.set()
+            return result
+        monkeypatch.setattr(reuse,'_timed_call',timed_and_signal)
+        monkeypatch.setattr(reuse,'_tool',lambda args,deadline:'ffmpeg version test')
+        if scenario=='discovery_overrun':
+            def slow_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.55
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',slow_deps)
+            monkeypatch.setattr(reuse,'file_stamp',lambda p:pytest.fail('stat should not run after discovery overrun'))
+        elif scenario=='stat_dominant':
+            def fast_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.08
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',fast_deps)
+            def slow_stat(path):
+                now[0]+=0.45
+                return [str(path),str(path),1,1,1,1,1]
+            monkeypatch.setattr(reuse,'file_stamp',slow_stat)
+        elif scenario=='shared_budget':
+            def mid_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.26
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',mid_deps)
+            def mid_stat(path):
+                now[0]+=0.26
+                return [str(path),str(path),1,1,1,1,1]
+            monkeypatch.setattr(reuse,'file_stamp',mid_stat)
+
+    assert reuse.environment_fingerprint([]) is None
+    assert reuse._FINGERPRINT_STATE.reason==expected
+
+
+@pytest.mark.parametrize('scenario,expected',[
+    ('cold_cache','cold_cache'),
+    ('timeout_ffmpeg','timeout_ffmpeg'),
+    ('fingerprint_unavailable','fingerprint_unavailable'),
+    ('environment_unstable','environment_unstable'),
+    ('environment_changed','environment_changed'),
+    ('candidate_mismatch','candidate_mismatch'),
+    ('candidate_copy_failed','candidate_copy_failed'),
+])
+def test_caption_reuse_reports_bounded_miss_reasons(caption_session,monkeypatch,scenario,expected):
+    import subprocess
+    from types import SimpleNamespace
+    from moviestar import native_caption_reuse as reuse
+    session=caption_session
+    if scenario=='cold_cache':
+        finish(session,monkeypatch)
+        stats=session.queue.state()['displayed']['caption_reuse']
+        assert stats['candidates']==0
+        assert stats['miss_reason']==expected
+        return
+    _,images=finish(session,monkeypatch)
+    if scenario=='candidate_mismatch':
+        spec=load_spec(session.root)
+        spec['overlays'][0]['text']='Third second'
+        spec['overlays'][0]['tokens'][0]['text']='Third'
+        spec['audio_mix']['source_audio']['gain_db']-=3
+        save_spec(spec,cwd=session.root)
+    else:
+        audio_edit(session)
+    if scenario=='timeout_ffmpeg':
+        monkeypatch.setattr(reuse,'environment_fingerprint',_REAL_ENVIRONMENT_FINGERPRINT)
+        monkeypatch.setattr(reuse,'shutil',SimpleNamespace(
+            which=lambda name:shutil.which(name) or f'/fake/{name}',rmtree=shutil.rmtree))
+        def timeout_tool(args,deadline):
+            raise subprocess.TimeoutExpired(args,reuse.LOOKUP_SECONDS)
+        monkeypatch.setattr(reuse,'_tool',timeout_tool)
+        monkeypatch.setattr(reuse,'_font_dependencies',lambda jobs,deadline=None:set())
+    elif scenario=='fingerprint_unavailable':
+        monkeypatch.setattr(reuse,'environment_fingerprint',lambda jobs:None)
+    elif scenario=='environment_unstable':
+        values=iter(['a'*64,'b'*64])
+        monkeypatch.setattr(reuse,'environment_fingerprint',lambda jobs:next(values))
+    elif scenario=='environment_changed':
+        monkeypatch.setattr(reuse,'environment_fingerprint',lambda jobs:'b'*64)
+    elif scenario=='candidate_copy_failed':
+        images[0].write_bytes(b'corrupt PNG')
+    finish(session,monkeypatch)
+    stats=session.queue.state()['displayed']['caption_reuse']
+    assert stats['candidates']==1
+    assert stats['hits']==0
+    assert stats['miss_reason']==expected
+
+
+def test_caption_reuse_omits_miss_reason_on_hit_and_rejects_unknown_reasons(caption_session,monkeypatch):
+    session=caption_session
+    finish(session,monkeypatch)
+    audio_edit(session)
+    finish(session,monkeypatch)
+    stats=session.queue.state()['displayed']['caption_reuse']
+    assert stats['hits']==1 and stats['candidates']==1
+    assert 'miss_reason' not in stats
+
+    # Public state must drop any unapproved miss_reason string so paths can never leak.
+    audio_edit(session)
+    with monkeypatch.context() as fake:
+        _fake_workers(fake);session.tick()
+    request=session.directory/session.active['request_id']/'request.json'
+    build(request)
+    meta=request.parent/'caption-reuse.json'
+    payload=json.loads(meta.read_text())
+    payload['stats']['miss_reason']='/private/fonts/secret.ttf'
+    meta.write_text(json.dumps(payload))
+    with monkeypatch.context() as fake:
+        _fake_workers(fake);session.process.returncode=0;session.tick()
+    public=session.queue.state()['displayed']['caption_reuse']
+    assert 'miss_reason' not in public
+    assert '/private/fonts/secret.ttf' not in json.dumps(session.queue.state())
