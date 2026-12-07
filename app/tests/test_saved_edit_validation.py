@@ -107,3 +107,150 @@ def test_saved_read_distinguishes_controls_from_audio_presence_and_measurements(
     assert result['resolved']['loudness'] is None
     assert result['resolved']['loudness_status']=='not_measured'
     assert spec==before
+
+
+REF_B = '00000000-0000-4000-8000-000000000032'
+VIDEO_20S = [{'source_id':'speaker','asset_id':A,'media':{'duration_ms':20000,'width':640,'height':360,'audio_codec':'aac'}}]
+AUDIO_10S = [{'asset_id':B,'media':{'duration_ms':10000,'audio_codec':'pcm_s16le','sample_rate':48000,'channels':1}}]
+
+
+def _add_op(**overrides):
+    track = {'id':'narration','kind':'voiceover','asset_id':B,'reference_id':REF_B,
+             'at_ms':10000,'source_from_ms':2000,'source_to_ms':8000,
+             'gain_db':-6,'muted':False,'fade_in_ms':250,'fade_out_ms':250}
+    track.update(overrides)
+    return {'type':'audio_track_add','track':track}
+
+
+def test_audio_track_add_validates_places_and_undoes_without_touching_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = saved(); before = copy.deepcopy(spec)
+    checked = prepare_saved_edit(VIDEO_20S, spec, _add_op(), audio_assets=AUDIO_10S)
+    assert spec == before and not list(tmp_path.iterdir())
+    assert checked['changes'] is True and checked['changed_fields'] == ['audio_mix']
+    assert checked['current_undo_remaining'] == 0
+    assert checked['projected_resolved']['undo_remaining'] == 1
+    assert checked['projected_resolved']['track_count'] == 1
+    expected_track = {'id':'narration','kind':'voiceover','path':f'asset:{B}',
+        'at':'0:00:10.000','source_from':'0:00:02.000','source_to':'0:00:08.000',
+        'gain_db':-6,'muted':False,'loop':False,'fade_in':0.25,'fade_out':0.25,'ducking':None}
+    assert checked['candidate_spec']['audio_mix']['tracks'] == [expected_track]
+    assert checked['candidate_spec']['audio_mix']['source_audio'] == before['audio_mix']['source_audio']
+    assert checked['candidate_spec']['sources'] == before['sources']
+    resolved_track = checked['projected_resolved']['audio_mix']['tracks'][0]
+    assert resolved_track['placed_range']['from']['text'] == '0:00:10.000'
+    assert resolved_track['placed_range']['to']['text'] == '0:00:16.000'
+    assert resolved_track['source_range']['from']['text'] == '0:00:02.000'
+    assert resolved_track['source_range']['to']['text'] == '0:00:08.000'
+    assert resolved_track['clipped_at_result_end'] is False
+    assert resolved_track['media']['codec'] == 'pcm_s16le'
+    # Null source_to_ms uses full audio asset duration and clips cleanly at video end.
+    to_end = prepare_saved_edit(VIDEO_20S, spec, _add_op(at_ms=15000, source_from_ms=2000, source_to_ms=None), audio_assets=AUDIO_10S)
+    assert to_end['candidate_spec']['audio_mix']['tracks'][0]['source_to'] is None
+    assert to_end['projected_resolved']['audio_mix']['tracks'][0]['placed_range']['to']['text'] == '0:00:20.000'
+    assert to_end['projected_resolved']['audio_mix']['tracks'][0]['clipped_at_result_end'] is True
+    # Whole-command undo restores the exact prior mix.
+    undone = prepare_saved_edit(VIDEO_20S, checked['candidate_spec'], {'type':'undo'}, audio_assets=AUDIO_10S)
+    assert undone['changes'] is True and undone['changed_fields'] == ['audio_mix']
+    assert undone['candidate_spec'] == before
+    assert undone['projected_resolved']['track_count'] == 0
+    assert undone['projected_resolved']['undo_remaining'] == 0
+
+
+@pytest.mark.parametrize('extra', [{'loop':True}, {'loop':False}, {'ducking':{'under':['source'],'preset':'speech'}}, {'ducking':None}, {'scene':'scene_1'}])
+def test_audio_track_add_rejects_checkpoint2_fields_as_unsupported(extra):
+    spec = saved()
+    with pytest.raises(EditValidationError) as exc:
+        prepare_saved_edit(VIDEO_20S, spec, _add_op(**extra), audio_assets=AUDIO_10S)
+    assert exc.value.code == 'unsupported_feature'
+
+
+def test_audio_track_add_rejects_second_track_and_duplicate_id():
+    spec = saved()
+    added = prepare_saved_edit(VIDEO_20S, spec, _add_op(), audio_assets=AUDIO_10S)['candidate_spec']
+    with pytest.raises(EditValidationError) as dup:
+        prepare_saved_edit(VIDEO_20S, added, _add_op(), audio_assets=AUDIO_10S)
+    assert dup.value.code == 'invalid_edit'
+    with pytest.raises(EditValidationError) as second:
+        prepare_saved_edit(VIDEO_20S, added, _add_op(id='music', kind='music'), audio_assets=AUDIO_10S)
+    assert second.value.code == 'unsupported_feature'
+
+
+@pytest.mark.parametrize('op', [
+    {'type':'audio_track_add'},
+    {'type':'audio_track_add','track':'not-an-object'},
+    {'type':'audio_track_add','track':{},'extra':True},
+    _add_op(id='source'),
+    _add_op(id=''),
+    _add_op(id='bad id'),
+    _add_op(kind='sfx'),
+    _add_op(asset_id='not-a-uuid'),
+    _add_op(reference_id='not-a-uuid'),
+    _add_op(at_ms=-1),
+    _add_op(at_ms=10.5),
+    _add_op(at_ms=True),
+    _add_op(at_ms=20000),
+    _add_op(source_from_ms=-1),
+    _add_op(source_from_ms=8000, source_to_ms=8000),
+    _add_op(source_from_ms=9000, source_to_ms=8000),
+    _add_op(source_to_ms=11000),
+    _add_op(source_from_ms=10000, source_to_ms=None),
+    _add_op(gain_db=25),
+    _add_op(gain_db=-61),
+    _add_op(gain_db=float('nan')),
+    _add_op(gain_db=True),
+    _add_op(muted=0),
+    _add_op(fade_in_ms=-1),
+    _add_op(fade_in_ms=7000),
+    _add_op(fade_out_ms=7000),
+    _add_op(fade_in_ms=250.5),
+    _add_op(path='/local/file.wav'),
+])
+def test_audio_track_add_rejects_invalid_fields_and_bounds(op):
+    spec = saved(); before = copy.deepcopy(spec)
+    with pytest.raises(EditValidationError) as exc:
+        prepare_saved_edit(VIDEO_20S, spec, op, audio_assets=AUDIO_10S)
+    assert exc.value.code == 'invalid_edit'
+    assert spec == before
+
+
+def test_audio_track_add_requires_pinned_audio_asset_metadata():
+    spec = saved()
+    with pytest.raises(EditValidationError) as exc:
+        prepare_saved_edit(VIDEO_20S, spec, _add_op(), audio_assets=[])
+    assert exc.value.code == 'invalid_edit'
+
+
+@pytest.mark.parametrize('audio_ms,overrides,should_pass', [
+    (10000, {'source_from_ms':0,'source_to_ms':10000,'at_ms':0,'fade_in_ms':0,'fade_out_ms':0}, True),
+    (10000, {'source_from_ms':0,'source_to_ms':10001,'at_ms':0,'fade_in_ms':0,'fade_out_ms':0}, False),
+    (16000, {'source_from_ms':0,'source_to_ms':16001,'at_ms':0,'fade_in_ms':0,'fade_out_ms':0}, False),
+    (10000, {'at_ms':10000,'source_from_ms':2000,'source_to_ms':8000,'fade_in_ms':6000,'fade_out_ms':0}, True),
+    (10000, {'at_ms':10000,'source_from_ms':2000,'source_to_ms':8000,'fade_in_ms':6001,'fade_out_ms':0}, False),
+    (10000, {'at_ms':10000,'source_from_ms':2000,'source_to_ms':8000,'fade_in_ms':0,'fade_out_ms':6001}, False),
+    (16000, {'at_ms':0,'source_from_ms':0,'source_to_ms':16000,'fade_in_ms':16001,'fade_out_ms':0}, False),
+    (10000, {'at_ms':19999,'source_from_ms':0,'source_to_ms':5000,'fade_in_ms':1,'fade_out_ms':1}, True),
+    (10000, {'at_ms':19999,'source_from_ms':0,'source_to_ms':5000,'fade_in_ms':2,'fade_out_ms':0}, False),
+])
+def test_audio_track_add_enforces_exact_integer_ms_bounds_without_float_slack(audio_ms, overrides, should_pass):
+    spec = saved()
+    audio = [{'asset_id':B,'media':{'duration_ms':audio_ms,'audio_codec':'pcm_s16le','sample_rate':48000,'channels':1}}]
+    if should_pass:
+        checked = prepare_saved_edit(VIDEO_20S, spec, _add_op(**overrides), audio_assets=audio)
+        assert checked['changes'] is True
+    else:
+        with pytest.raises(EditValidationError) as exc:
+            prepare_saved_edit(VIDEO_20S, spec, _add_op(**overrides), audio_assets=audio)
+        assert exc.value.code == 'invalid_edit'
+
+
+def test_trim_on_placed_track_enforces_exact_integer_ms_bounds():
+    spec = saved()
+    added = prepare_saved_edit(VIDEO_20S, spec, _add_op(at_ms=10000, source_from_ms=2000, source_to_ms=8000, fade_in_ms=2000, fade_out_ms=0), audio_assets=AUDIO_10S)['candidate_spec']
+    # Trimming to 12000ms leaves placed_ms=2000ms -> fade_in_ms=2000 passes cleanly.
+    ok = prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':12000}, audio_assets=AUDIO_10S)
+    assert ok['projected_resolved']['result_duration_ms'] == 12000
+    # Trimming to 11999ms leaves placed_ms=1999ms -> fade_in_ms=2000 rejected with exact ms bound (no +1ms float slack).
+    with pytest.raises(EditValidationError) as exc:
+        prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':11999}, audio_assets=AUDIO_10S)
+    assert exc.value.code == 'invalid_edit'
