@@ -7,7 +7,7 @@ const pendingSeeks=new Set();
 let lastIndex=-1, playing=false, readyDone=false, metadataReady=false, imageReady=false,finishing=false,playGeneration=0;
 let videoGroup,reviewAudio,outputMixer,sceneClock;
 let createDecodedMedia;
-let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek,finishSettleSeek;
+let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek,finishSettleSeek,finishAttempt=null;
 const affineMotion=motion=>['rotate','scale_x','scale_y'].some(key=>Object.hasOwn(motion??{},key));
 const playbackRate=()=>packet?.playback_rate??1;
 const standalonePair=()=>!packet.cut_segment&&playbackRate()===1&&videos.length===2&&packet.samples.length>1;
@@ -142,10 +142,15 @@ function scheduleStandaloneEnd(item,now,frame){
   const remaining=(item.end-frame.mediaTime)*1000;
   const frameMs=1000/packet.fps;
   const rate=item.video.playbackRate||1;
-  // Hold installs a DOM overlay, so anchor it to BeginMainFrame commit time
-  // rather than scanout time (which lags by compositor pipeline latency).
-  const finalCommit=now+(remaining-frameMs)/rate;
   const end=frame.expectedDisplayTime+remaining/rate;
+  const finalStarts=end-frameMs/rate;
+  // Anchor the hold target to expectedDisplayTime (invariant to retroactive
+  // rVFC delivery when now > expectedDisplayTime), subtract the observed
+  // positive compositor pipeline lead, and leave a macrotask commit margin so
+  // the canvas appends before BeginMainFrame(N - 1).
+  const lead=frame.expectedDisplayTime-now;
+  item.displayLeadMs=Math.max(item.displayLeadMs??1000/60,Number.isFinite(lead)?lead:0);
+  const finalCommit=finalStarts-item.displayLeadMs-Math.min(CUT_PAINT_LEAD_MS,frameMs/2);
   const attempt=playGeneration;
   const active=()=>!disposed&&playing&&attempt===playGeneration;
   // Refresh on every callback so rate catch-up or mid-clip clock shifts
@@ -326,7 +331,7 @@ async function finishScene(){
     videos.forEach(holdEndPicture);
   }
   if(holdPair||playbackRate()!==1){freezeLastFrame();apply((packet.samples.length-1)/packet.fps);}
-  finishing=true;const attempt=playGeneration;
+  finishing=true;const attempt=playGeneration;finishAttempt=attempt;
   if(playbackRate()!==1)metrics.paused_at=performance.timeOrigin+performance.now();
   if(playing&&outputMixer)metrics.pause_context_time=audio.currentTime;
   if(speedFrame!==undefined)cancelAnimationFrame(speedFrame);
@@ -341,7 +346,7 @@ async function finishScene(){
     if(disposed||attempt!==playGeneration)return;
     await outputMixer?.drain();if(disposed||attempt!==playGeneration)return;
     metrics.settled_quality=quality();metrics.end_time=video.currentTime;metrics.finished=true;
-  }finally{finishing=false;}
+  }finally{finishing=false;finishAttempt=null;}
 }
 function complete(){
   if(!playing||video.currentTime<packet.source_end-1/packet.fps)return;
@@ -651,7 +656,7 @@ window.moviestarLiveStage={ready,metrics,
   async play(){
     if(cuts)return cuts.play();
     if(sceneClock)return sceneClock.play();
-    const settlingFinish=finishing&&(!pendingStageSeek||pendingStageSeek===finishSettleSeek);
+    const settlingFinish=finishing&&finishAttempt===playGeneration&&(!pendingStageSeek||pendingStageSeek===finishSettleSeek);
     this.pause();
     const attempt=playGeneration;
     const active=()=>!disposed&&attempt===playGeneration;
@@ -678,7 +683,7 @@ window.moviestarLiveStage={ready,metrics,
       }
       if(!active())return;
       metrics.device_ready_at=Date.now();if(packet.cut_segment&&packet.samples.length===1){freezeLastFrame();videos.filter(item=>!item.primary).forEach(freezeFollower);}
-      for(const item of videos){item.beforePlay=item.video.getVideoPlaybackQuality();delete item.reportedDrops;}
+      for(const item of videos){item.beforePlay=item.video.getVideoPlaybackQuality();delete item.reportedDrops;delete item.displayLeadMs;}
       metrics.initial_presented=videos.map(item=>({path:item.path,media_time:item.video.currentTime,...item.frame,quality:{totalVideoFrames:item.beforePlay.totalVideoFrames,droppedVideoFrames:item.beforePlay.droppedVideoFrames}}));playing=true;
       if(reviewAudio?.snapshot().prepared)await reviewAudio.play(this.time,{
         ...(pictureStartup?{presentationLead:pictureStartup.lead}:{pictureLead:1/(2*packet.fps)}),

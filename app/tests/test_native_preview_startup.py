@@ -356,6 +356,63 @@ function makeCanvas(pixel=0){
   assert.equal(vm.runInContext('playing',context),true,'Playback continues through final scanout');
 }
 
+// 2c: Retroactive rVFC (now > frame.expectedDisplayTime) and zero-margin BMF
+// race must still install the hold comfortably before BeginMainFrame(N - 1).
+for(const priorLead of [true,false]){
+  timers.clear();nowMs=1066.9;nextTimer=1;
+  const context={
+    window:{moviestarScene:{entries:[],applyMotion(){}}},
+    document:{createElement:()=>makeCanvas()},
+    location:{search:'?request=unit'},URLSearchParams,AbortController,
+    performance:{now:()=>nowMs,timeOrigin:0},Date,
+    fetch:()=>new Promise(()=>{}),
+    setTimeout(cb,ms){const id=nextTimer++;timers.set(id,{at:nowMs+Math.max(0,ms||0),fn:cb});return id;},
+    clearTimeout(id){timers.delete(id);},
+    requestAnimationFrame:cb=>cb(),console,
+  };
+  vm.createContext(context);vm.runInContext(STAGE,context);
+  vm.runInContext(`
+    const makeVideo=start=>({currentTime:start,playbackRate:1,paused:false,seeking:false,readyState:4,
+      videoWidth:640,videoHeight:360,style:{},parentElement:makeNode(),
+      pause(){this.paused=true;},requestVideoFrameCallback(){return 1;},
+      getVideoPlaybackQuality(){return{totalVideoFrames:147,droppedVideoFrames:0};}});
+    const a=makeVideo(1),b=makeVideo(2);video=a;
+    videos.push(
+      {video:a,path:['main'],start:1,end:6,fps:30,rate:1,primary:true,endFrame:makeCanvas(179)},
+      {video:b,path:['inset'],start:2,end:7,fps:30,rate:1,primary:false,endFrame:makeCanvas(209)}
+    );
+    packet={fps:30,source_start:1,source_end:6,samples:Array(150).fill({nodes:[]})};
+    videoGroup={pause(){a.pause();b.pause();},synchronize(){},async seek(){return true;}};
+    playing=true;readyDone=true;resolveReady(true);
+    const item=videos[1],media=b;
+    const observe=(now,frame)=>{${OBSERVE}};
+    globalThis.observeInset=observe;
+  `,Object.assign(context,{makeNode,makeCanvas}));
+  if(priorLead){
+    // Earlier synchronized callbacks establish +16.7ms compositor lead.
+    vm.runInContext(`
+      onFrame(1066.9,{mediaTime:6-4/30,expectedDisplayTime:1083.6,presentedFrames:146});
+      observeInset(1066.9,{mediaTime:7-4/30,expectedDisplayTime:1083.6,presentedFrames:146});
+    `,context);
+  }
+  // Last unsuppressed frame (N-3, remaining=100ms, scanout=1116.9ms -> final
+  // scanout=1183.57ms, BeginMainFrame(N-1)=1166.9ms):
+  // - primary receives non-retroactive rVFC at now=1100.2 (lead=+16.7ms)
+  // - inset receives retroactive rVFC one vsync late at now=1133.5 (lead=-16.6ms)
+  nowMs=1100.2;
+  vm.runInContext(`onFrame(1100.2,{mediaTime:6-3/30,expectedDisplayTime:1116.9,presentedFrames:147});`,context);
+  nowMs=1133.5;
+  vm.runInContext(`observeInset(1133.5,{mediaTime:7-3/30,expectedDisplayTime:1116.9,presentedFrames:147});`,context);
+  // Both holds must fire with lead margin before BeginMainFrame(N-1) at 1166.9ms
+  // (and well after BeginMainFrame(N-2) at 1133.5ms).
+  runDue(1162);
+  assert.ok(vm.runInContext('Boolean(frozenFrame)',context),
+    `Primary hold must install before BeginMainFrame(N-1) with macrotask margin (priorLead=${priorLead})`);
+  assert.ok(vm.runInContext('Boolean(videos[1].frozen)',context),
+    `Retroactive inset hold must install before BeginMainFrame(N-1) (priorLead=${priorLead})`);
+  assert.equal(vm.runInContext('playing',context),true,'Playback continues through final scanout');
+}
+
 // 2b: Unheld item.end callback arriving before endPictureTimer fires must
 // install holdEndPicture immediately, avoid sampling live out-of-trim pixels,
 // and exclude item.end from metrics.frames / metrics.video_frames.
@@ -541,6 +598,37 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
     resolveManual();
     await Promise.all([seekPromise,playPromise,finishingPromise]);
     assert.deepEqual(seeks,[149/30,2],'play() does not override manual seek(2) with seek(0)');
+    assert.equal(ctx.testGroup.plays,1);
+    assert.equal(vm.runInContext('frozenFrame',ctx),null);
+    assert.equal(vm.runInContext('videos[1].frozen',ctx),null);
+    assert.equal(api.time,2);
+  }
+
+  // 3d: Completed manual seek(2) followed by play() while a superseded
+  // finishScene() is still awaiting outputMixer.drain() must play from 2, not 0.
+  {
+    const ctx=setup();
+    const seeks=[];let resolveDrain;
+    ctx.testGroup={plays:0,pause(){},async play(){this.plays++;},async seek(at){
+      seeks.push(at);
+      vm.runInContext(`videos[0].video.currentTime=1+${at};videos[1].video.currentTime=2+${at};`,ctx);
+      return true;
+    }};
+    ctx.testMixer={drain:()=>new Promise(resolve=>resolveDrain=resolve)};
+    vm.runInContext(`videoGroup=testGroup;outputMixer=testMixer;playing=true;`,ctx);
+    const finishingPromise=vm.runInContext('finishScene()',ctx);
+    await flush();
+    // settle seek finished, finishScene() is now suspended inside outputMixer.drain()
+    assert.equal(vm.runInContext('finishing',ctx),true);
+    assert.equal(vm.runInContext('pendingStageSeek',ctx),null);
+    const api=ctx.window.moviestarLiveStage;
+    await api.seek(2);
+    assert.equal(api.time,2);
+    assert.equal(vm.runInContext('finishing',ctx),true,'drain() is still pending');
+    await api.play();
+    resolveDrain();
+    await finishingPromise;
+    assert.deepEqual(seeks,[149/30,2],'Superseded finishScene() in drain() must not reset completed seek(2) to 0');
     assert.equal(ctx.testGroup.plays,1);
     assert.equal(vm.runInContext('frozenFrame',ctx),null);
     assert.equal(vm.runInContext('videos[1].frozen',ctx),null);
