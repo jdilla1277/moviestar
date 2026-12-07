@@ -65,6 +65,75 @@ time.sleep(30)
         assert 'controlled browser stderr' in evidence['stderr_tail']
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='controlled POSIX signal handling')
+def test_discovery_timeout_freezes_snapshot_before_teardown_sigkill(tmp_path):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node is required')
+    # Live browser that ignores SIGTERM forces stopBrowser() to wait 2s then SIGKILL.
+    chrome = tmp_path / 'chrome'
+    chrome.write_text('#!' + sys.executable + '''
+import signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+profile = Path(next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--user-data-dir=')))
+(profile / 'DevToolsActivePort').write_text('12345\\n/target')
+time.sleep(30)
+''')
+    chrome.chmod(0o755)
+    profile = tmp_path / 'profile'
+    profile.mkdir()
+    trace = tmp_path / 'startup.json'
+    preload = tmp_path / 'discovery.mjs'
+    preload.write_text('globalThis.fetch = async () => new Response("starting", {status: 503});')
+    result = subprocess.run([node, str(files('moviestar').joinpath('spatial_browser.mjs')),
+        str(chrome), str(profile), '--startup-diagnostics=' + str(trace)],
+        input='{}', capture_output=True, text=True, timeout=15,
+        env={**os.environ, 'NODE_OPTIONS': '--import=' + preload.as_uri()})
+    assert result.returncode != 0
+    assert not profile.exists()
+    evidence = json.loads(trace.read_text())
+    assert evidence['phase'] == 'page_discovery'
+    assert evidence['exit_code'] is None
+    assert evidence['signal_code'] is None
+    assert 4500 <= evidence['elapsed_ms'] < 6500
+    assert 'opened no page target within 5 seconds' in evidence['error']
+    assert evidence['discovery']['http_errors'] > 1
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='controlled POSIX signal handling')
+def test_browser_signal_during_discovery_is_recorded(tmp_path):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node is required')
+    chrome = tmp_path / 'chrome'
+    chrome.write_text('#!' + sys.executable + '''
+import os, signal, sys, time
+from pathlib import Path
+profile = Path(next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--user-data-dir=')))
+(profile / 'DevToolsActivePort').write_text('12345\\n/target')
+time.sleep(0.15)
+os.kill(os.getpid(), signal.SIGTERM)
+''')
+    chrome.chmod(0o755)
+    profile = tmp_path / 'profile'
+    profile.mkdir()
+    trace = tmp_path / 'startup.json'
+    preload = tmp_path / 'discovery.mjs'
+    preload.write_text('globalThis.fetch = async () => new Response("starting", {status: 503});')
+    result = subprocess.run([node, str(files('moviestar').joinpath('spatial_browser.mjs')),
+        str(chrome), str(profile), '--startup-diagnostics=' + str(trace)],
+        input='{}', capture_output=True, text=True, timeout=10,
+        env={**os.environ, 'NODE_OPTIONS': '--import=' + preload.as_uri()})
+    assert result.returncode != 0
+    assert not profile.exists()
+    evidence = json.loads(trace.read_text())
+    assert evidence['phase'] == 'page_discovery'
+    assert evidence['signal_code'] == 'SIGTERM'
+    assert evidence['elapsed_ms'] < 4000
+    assert 'SIGTERM' in evidence['error']
+
+
 @pytest.mark.parametrize('mode', ['oneshot', 'session'])
 def test_parent_timeout_preserves_startup_trace(tmp_path, monkeypatch, mode):
     import moviestar.spatial_layout as layout

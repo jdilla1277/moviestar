@@ -34,10 +34,10 @@ const startup = {phase: 'debugging_port', started_at: new Date().toISOString(),
     invalid_responses: 0, empty_targets: 0, last_error: null}};
 let chromeError = '';
 let spawnError;
-let startupFinished = false;
+let startupFrozen = false;
 const chrome = spawn(chromePath, args, {stdio: ['ignore', 'ignore', 'pipe']});
 function snapshot() {
-  if (!diagnosticsPath) return;
+  if (!diagnosticsPath || startupFrozen) return;
   Object.assign(startup, {elapsed_ms: Math.round(performance.now() - started),
     pid: chrome.pid ?? null, exit_code: chrome.exitCode, signal_code: chrome.signalCode,
     spawn_error: spawnError?.code ?? null, stderr_tail: chromeError});
@@ -63,7 +63,7 @@ function phase(name) {
   snapshot();
 }
 chrome.once('error', error => { spawnError = error; snapshot(); });
-chrome.once('exit', () => { if (!startupFinished) snapshot(); });
+chrome.once('exit', () => snapshot());
 phase('debugging_port');
 // A helper may inherit Chrome's stderr after the browser parent exits. The
 // ChildProcess close event waits for that pipe and is not an exit signal.
@@ -76,7 +76,7 @@ chrome.stderr.on('data', chunk => {
   chromeError = (chromeError + chunk.toString()).slice(-8192);
 });
 // Heartbeats retain current elapsed time/stderr if the outer caller expires.
-const startupHeartbeat = setInterval(() => { if (!startupFinished) snapshot(); }, 250);
+const startupHeartbeat = setInterval(() => snapshot(), 250);
 startupHeartbeat.unref();
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket;
@@ -84,8 +84,9 @@ let nextId = 0;
 const pending = new Map();
 
 function startupError(reason) {
-  snapshot();
-  const detail = chromeError.trim().split('\n').filter(Boolean).slice(-2).join(' | ');
+  const detail = chromeError.replace(/\0/g, '').trim()
+    .split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-2).join(' | ')
+    .slice(-256).trim();
   return new Error(detail ? `${reason}: ${detail}` : reason);
 }
 
@@ -262,7 +263,7 @@ try {
     phase('runtime_enable');
     await send('Runtime.enable');
     phase('ready');
-    startupFinished = true;
+    startupFrozen = true;
     clearInterval(startupHeartbeat);
   });
   if (sessionMode) {
@@ -284,13 +285,15 @@ try {
   }
 } catch (error) {
   const message = error?.message || String(error);
-  if (!startupFinished) {
+  if (!startupFrozen) {
     startup.error = message.slice(0, 512);
     snapshot();
+    startupFrozen = true;
   }
   process.stderr.write(`${message}\n`);
   process.exitCode = 1;
 } finally {
+  startupFrozen = true;
   clearInterval(startupHeartbeat);
   requests?.close();
   if (sessionMode) process.stdin.pause();

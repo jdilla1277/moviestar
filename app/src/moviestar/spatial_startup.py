@@ -16,7 +16,7 @@ def _write_private_bytes(path: Path, payload: bytes) -> None:
         out.write(payload)
 
 
-def _format_stderr_excerpt(raw: object, limit: int = 512) -> str:
+def _format_stderr_excerpt(raw: object, limit: int = 256) -> str:
     text = str(raw).replace('\x00', '')
     joined = ' | '.join(line.strip() for line in text.splitlines() if line.strip())
     if len(joined) > limit:
