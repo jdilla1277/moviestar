@@ -83,10 +83,30 @@ let socket;
 let nextId = 0;
 const pending = new Map();
 
+function jsonAsciiLength(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp > 0xffff) return 12;
+  if (cp > 0x7f) return 6;
+  return JSON.stringify(ch).length - 2;
+}
+
+function boundStderrTail(text, maxJsonChars = 256) {
+  const chars = Array.from(text);
+  let used = 0;
+  let start = chars.length;
+  while (start > 0) {
+    const cost = jsonAsciiLength(chars[start - 1]);
+    if (used + cost > maxJsonChars) break;
+    used += cost;
+    start--;
+  }
+  return chars.slice(start).join('').trim();
+}
+
 function startupError(reason) {
-  const detail = chromeError.replace(/\0/g, '').trim()
-    .split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-2).join(' | ')
-    .slice(-256).trim();
+  const joined = chromeError.replace(/\0/g, '').trim()
+    .split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-2).join(' | ');
+  const detail = boundStderrTail(joined, 256);
   return new Error(detail ? `${reason}: ${detail}` : reason);
 }
 

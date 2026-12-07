@@ -2,12 +2,19 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 from tempfile import mkdtemp
 
 _MAX_SNAPSHOT_BYTES = 32768
+_MAX_WORKER_LOG_READ = 65536
 _PREFIX = 'moviestar-startup-'
 _SNAPSHOT_NAME = 'startup.json'
+_STARTUP_REASON_RE = re.compile(
+    r'(Chrome (?:exited before opening [^:]+|failed to spawn [^:]+'
+    r'|did not open a debugging port within 30 seconds'
+    r'|opened no page target within 5 seconds [^:]+)): '
+)
 
 
 def _write_private_bytes(path: Path, payload: bytes) -> None:
@@ -16,12 +23,44 @@ def _write_private_bytes(path: Path, payload: bytes) -> None:
         out.write(payload)
 
 
+def _json_str_len(text: str) -> int:
+    return len(json.dumps(text)) - 2
+
+
+def _trim_json_tail(text: str, max_json_chars: int) -> str:
+    if max_json_chars <= 0:
+        return ''
+    if _json_str_len(text) <= max_json_chars:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _json_str_len(text[mid:]) <= max_json_chars:
+            hi = mid
+        else:
+            lo = mid + 1
+    return text[lo:].lstrip()
+
+
+def _trim_json_head(text: str, max_json_chars: int) -> str:
+    if max_json_chars <= 0:
+        return ''
+    if _json_str_len(text) <= max_json_chars:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _json_str_len(text[:mid]) <= max_json_chars:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip()
+
+
 def _format_stderr_excerpt(raw: object, limit: int = 256) -> str:
     text = str(raw).replace('\x00', '')
     joined = ' | '.join(line.strip() for line in text.splitlines() if line.strip())
-    if len(joined) > limit:
-        return joined[-limit:].lstrip()
-    return joined
+    return _trim_json_tail(joined, limit)
 
 
 def format_startup_detail(path: Path | None) -> str:
@@ -45,6 +84,104 @@ def format_startup_detail(path: Path | None) -> str:
     except (OSError, ValueError, TypeError, AttributeError):
         detail = '; startup evidence unavailable'
     return detail + f'; startup diagnostics: {path}'
+
+
+def _parse_json_error_envelope(text: str) -> dict | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    for candidate in (stripped, stripped.splitlines()[-1].strip()):
+        if not candidate.startswith('{'):
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get('error'), str):
+            return parsed
+    return None
+
+
+def read_worker_error(log_path: Path, *, max_read_bytes: int = _MAX_WORKER_LOG_READ) -> str:
+    """Read a worker log tail without slicing a structured JSON error envelope in half."""
+    try:
+        with log_path.open('rb') as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_read_bytes))
+            text = handle.read().decode('utf-8', errors='replace')
+    except OSError:
+        return 'Preview generation stopped.'
+    if not text:
+        return 'Preview generation stopped.'
+    envelope = _parse_json_error_envelope(text)
+    if envelope is not None:
+        return json.dumps(envelope)
+    return text
+
+
+def _shorten_error_message(message: str, budget: int) -> str:
+    if _json_str_len(message) <= budget:
+        return message
+    # 1. Drop optional inline Chrome stderr (full stderr lives in startup.json).
+    marker = '; Chrome stderr: '
+    if marker in message:
+        before, rest = message.split(marker, 1)
+        diag_marker = '; startup diagnostics: '
+        if diag_marker in rest:
+            _, tail = rest.split(diag_marker, 1)
+            message = f'{before}{diag_marker}{tail}'
+        else:
+            message = before
+        if _json_str_len(message) <= budget:
+            return message
+
+    # 2. Shorten optional driver stderr detail after the primary startup reason.
+    startup_idx = message.find('; startup ')
+    head = message[:startup_idx] if startup_idx != -1 else message
+    suffix = message[startup_idx:] if startup_idx != -1 else ''
+    match = _STARTUP_REASON_RE.search(head)
+    if match:
+        reason_prefix = head[:match.end(1)]
+        detail = head[match.end():]
+        available = budget - _json_str_len(reason_prefix) - _json_str_len(suffix) - 2
+        if available > 0:
+            trimmed = _trim_json_tail(detail, available)
+            message = f'{reason_prefix}: {trimmed}{suffix}' if trimmed else f'{reason_prefix}{suffix}'
+        else:
+            message = f'{reason_prefix}{suffix}'
+        if _json_str_len(message) <= budget:
+            return message
+
+    # 3. General fallback: preserve reason head and diagnostics path suffix.
+    diag_idx = message.rfind('; startup diagnostics: ')
+    if diag_idx != -1:
+        protected = message[diag_idx:]
+        prefix = message[:diag_idx]
+        if _json_str_len(protected) + 3 <= budget:
+            head_budget = budget - _json_str_len(protected) - 3
+            return f'{_trim_json_head(prefix, head_budget)}...{protected}'
+    return _trim_json_head(message, max(0, budget - 3)) + ('...' if budget >= 3 else '')
+
+
+def bound_preview_error(error: str, *, limit: int = 2000) -> str:
+    """Keep a published preview error within limit while preserving valid JSON envelopes."""
+    if len(error) <= limit:
+        return error
+    envelope = _parse_json_error_envelope(error)
+    if envelope is None:
+        return error[-limit:]
+    serialized = json.dumps(envelope)
+    if len(serialized) <= limit:
+        return serialized
+    shell = {**envelope, 'error': ''}
+    if len(json.dumps(shell)) > limit:
+        shell = {'error': ''}
+        if 'command' in envelope:
+            shell['command'] = envelope['command']
+    budget = max(0, limit - len(json.dumps(shell)))
+    shell['error'] = _shorten_error_message(envelope['error'], budget)
+    return json.dumps(shell)
 
 
 def _create_persistent_dir(*, exclude_root: Path | None = None) -> Path | None:
@@ -109,14 +246,7 @@ def promote_preview_startup_diagnostics(temp_dir: Path, error: str) -> str:
     if not candidates:
         return error
 
-    envelope = None
-    try:
-        parsed = json.loads(error)
-        if isinstance(parsed, dict) and isinstance(parsed.get('error'), str):
-            envelope = parsed
-    except ValueError:
-        pass
-
+    envelope = _parse_json_error_envelope(error)
     target = envelope['error'] if envelope is not None else error
     matched_any = False
     exclude_root = temp_dir.parent

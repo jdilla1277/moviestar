@@ -588,7 +588,8 @@ except SpatialLayoutError as exc:
 
 
 @pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
-def test_failed_preview_with_noisy_chrome_stderr_preserves_reason_json_and_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('kind', 'payload'), [('ascii', 'x' * 6000), ('non_ascii', '診' * 300)])
+def test_failed_preview_with_noisy_chrome_stderr_preserves_reason_json_and_snapshot(tmp_path, monkeypatch, kind, payload):
     import moviestar.local_preview as module
 
     home = tmp_path / 'home'
@@ -597,7 +598,7 @@ def test_failed_preview_with_noisy_chrome_stderr_preserves_reason_json_and_snaps
     chrome = tmp_path / 'noisy-chrome'
     chrome.write_text('#!' + sys.executable + '''
 import sys
-sys.stderr.write('x' * 6000 + 'TAIL_MARKER\\n')
+sys.stderr.write(''' + repr(payload + 'TAIL_MARKER\n') + ''')
 sys.stderr.flush()
 sys.exit(1)
 ''')
@@ -632,6 +633,7 @@ except SpatialLayoutError as exc:
         published = session.queue.state()['latest']
         assert published['status'] == 'failed'
         assert not (directory / request).exists()
+        assert len(published['error']) <= 2000
         envelope = json.loads(published['error'])
         assert envelope['command'] == 'watch'
         assert 'Chrome exited before opening a debugging port (exit=1, signal=null)' in envelope['error']
@@ -641,8 +643,66 @@ except SpatialLayoutError as exc:
         assert promoted.is_relative_to(home / '.moviestar' / 'diagnostics' / 'startup')
         evidence = json.loads(promoted.read_text())
         assert evidence['exit_code'] == 1
-        assert len(evidence['stderr_tail']) >= 6000
+        assert payload in evidence['stderr_tail']
         assert 'TAIL_MARKER' in evidence['stderr_tail']
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX worker groups required')
+def test_oversized_json_worker_envelope_preserves_structure_reason_and_diagnostics_path(tmp_path, monkeypatch):
+    import moviestar.local_preview as module
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    script = '''
+import json, sys
+from moviestar.spatial_startup import StartupDiagnostics
+startup = StartupDiagnostics()
+startup.path.write_text(json.dumps({'phase': 'debugging_port', 'elapsed_ms': 15, 'exit_code': 1, 'stderr_tail': '診' * 300 + 'TAIL_MARKER'}))
+noisy = '診' * 300 + 'TAIL_MARKER'
+message = (
+    f'browser session driver closed its output: '
+    f'Chrome exited before opening a debugging port (exit=1, signal=null): {noisy}; '
+    f'startup phase=debugging_port, elapsed_ms=15; Chrome stderr: {noisy}; '
+    f'startup diagnostics: {startup.path}'
+)
+print(json.dumps({'error': message, 'command': 'watch'}), flush=True)
+sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        assert len((directory / request / 'worker.log').read_text()) > 3500
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert not (directory / request).exists()
+        assert len(published['error']) <= 2000
+        envelope = json.loads(published['error'])
+        assert envelope['command'] == 'watch'
+        assert 'Chrome exited before opening a debugging port (exit=1, signal=null)' in envelope['error']
+        assert 'startup phase=debugging_port, elapsed_ms=15' in envelope['error']
+        assert 'TAIL_MARKER' in envelope['error']
+        promoted = Path(envelope['error'].rsplit('startup diagnostics: ', 1)[1].strip())
+        assert promoted.is_file()
+        assert promoted.is_relative_to(home / '.moviestar' / 'diagnostics' / 'startup')
+        evidence = json.loads(promoted.read_text())
+        assert evidence['exit_code'] == 1
+        assert '診' * 300 in evidence['stderr_tail']
     finally:
         session.stopped.set()
         session.run()
