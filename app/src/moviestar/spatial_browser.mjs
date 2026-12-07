@@ -24,7 +24,7 @@ const args = [
 if (process.getuid?.() === 0 || process.env.MOVIESTAR_CHROME_NO_SANDBOX === '1') {
   args.unshift('--no-sandbox');
 }
-// Only startup metadata is recorded: no scene requests, HTML, or CDP payloads.
+// Only lifecycle metadata is recorded: no scene requests, HTML, or CDP payloads.
 const diagnosticsArg = process.argv.find(arg => arg.startsWith('--startup-diagnostics='));
 const diagnosticsPath = diagnosticsArg ? diagnosticsArg.slice('--startup-diagnostics='.length) : '';
 const started = performance.now();
@@ -34,13 +34,39 @@ const startup = {phase: 'debugging_port', started_at: new Date().toISOString(),
     invalid_responses: 0, empty_targets: 0, last_error: null}};
 let chromeError = '';
 let spawnError;
-let startupFrozen = false;
+let startupReady = false;
+let snapshotFrozen = false;
+let requestCount = 0;
+let activeRequest = null;
+let requestHeartbeat = null;
+let shutdownState = null;
+let shutdownHeartbeat = null;
 const chrome = spawn(chromePath, args, {stdio: ['ignore', 'ignore', 'pipe']});
 function snapshot() {
-  if (!diagnosticsPath || startupFrozen) return;
+  if (!diagnosticsPath || snapshotFrozen) return;
   Object.assign(startup, {elapsed_ms: Math.round(performance.now() - started),
     pid: chrome.pid ?? null, exit_code: chrome.exitCode, signal_code: chrome.signalCode,
     spawn_error: spawnError?.code ?? null, stderr_tail: chromeError});
+  if (activeRequest) {
+    startup.request = {
+      index: activeRequest.index,
+      id: activeRequest.id,
+      stage: activeRequest.stage,
+      capture_target: activeRequest.capture_target,
+      elapsed_ms: activeRequest.finished_elapsed_ms ?? Math.round(performance.now() - activeRequest.started_perf),
+      cdp: {...activeRequest.cdp},
+      ...(activeRequest.error ? {error: activeRequest.error} : {}),
+    };
+  }
+  if (shutdownState) {
+    startup.shutdown = {
+      stage: shutdownState.stage,
+      elapsed_ms: shutdownState.finished_elapsed_ms ?? Math.round(performance.now() - shutdownState.started_perf),
+      ...(shutdownState.graceful_close ? {graceful_close: shutdownState.graceful_close} : {}),
+      profile_removed: shutdownState.profile_removed,
+      ...(shutdownState.error ? {error: shutdownState.error} : {}),
+    };
+  }
   try {
     // A parent watchdog may kill Node at any instruction. Atomic replacement
     // leaves the previous complete snapshot readable in that case.
@@ -56,6 +82,68 @@ function snapshot() {
     writeFileSync(diagnosticsPath + '.tmp', encoded, {mode: 0o600});
     renameSync(diagnosticsPath + '.tmp', diagnosticsPath);
   } catch {} // Diagnostics cannot change rendering or cleanup outcomes.
+}
+function clearRequestHeartbeat() {
+  if (requestHeartbeat) {
+    clearInterval(requestHeartbeat);
+    requestHeartbeat = null;
+  }
+}
+function clearShutdownHeartbeat() {
+  if (shutdownHeartbeat) {
+    clearInterval(shutdownHeartbeat);
+    shutdownHeartbeat = null;
+  }
+}
+function beginRequest(id = null) {
+  clearRequestHeartbeat();
+  activeRequest = {
+    index: ++requestCount,
+    id,
+    stage: 'emulation',
+    capture_target: null,
+    started_perf: performance.now(),
+    finished_elapsed_ms: null,
+    cdp: {
+      pending_count: pending.size,
+      pending_method: null,
+      pending_id: null,
+      last_sent_method: null,
+      last_sent_id: null,
+      last_completed_method: null,
+      last_completed_id: null,
+      last_completed_ms: null,
+    },
+    error: null,
+  };
+  // Only stalled requests (>250ms) write heartbeats; fast frames do zero disk I/O.
+  requestHeartbeat = setInterval(() => snapshot(), 250);
+  requestHeartbeat.unref();
+}
+function requestStage(stage, captureTarget = null) {
+  if (!activeRequest) return;
+  activeRequest.stage = stage;
+  activeRequest.capture_target = captureTarget;
+}
+function finishRequest() {
+  clearRequestHeartbeat();
+  if (!activeRequest) return;
+  activeRequest.stage = 'complete';
+  activeRequest.capture_target = null;
+  activeRequest.finished_elapsed_ms = Math.round(performance.now() - activeRequest.started_perf);
+}
+function failRequest(error) {
+  clearRequestHeartbeat();
+  if (snapshotFrozen) return;
+  const message = (error?.message || String(error)).slice(0, 512);
+  if (activeRequest && activeRequest.stage !== 'complete') {
+    activeRequest.finished_elapsed_ms = Math.round(performance.now() - activeRequest.started_perf);
+    activeRequest.error = message;
+  } else {
+    startup.error = message;
+  }
+  snapshot();
+  snapshotFrozen = true;
 }
 function phase(name) {
   startup.phase = name;
@@ -82,6 +170,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket;
 let nextId = 0;
 const pending = new Map();
+const pendingMeta = new Map();
 
 function jsonAsciiLength(ch) {
   const cp = ch.codePointAt(0);
@@ -171,10 +260,29 @@ async function waitForTarget(port) {
   throw startupError(`Chrome opened no page target within 5 seconds (${lastError})`);
 }
 
+function syncPendingCdp() {
+  if (!activeRequest) return;
+  activeRequest.cdp.pending_count = pending.size;
+  const first = pendingMeta.entries().next();
+  if (first.done) {
+    activeRequest.cdp.pending_method = null;
+    activeRequest.cdp.pending_id = null;
+  } else {
+    activeRequest.cdp.pending_id = first.value[0];
+    activeRequest.cdp.pending_method = first.value[1].method;
+  }
+}
+
 function send(method, params = {}) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     pending.set(id, {resolve, reject});
+    pendingMeta.set(id, {method, started_perf: performance.now()});
+    if (activeRequest) {
+      activeRequest.cdp.last_sent_method = method;
+      activeRequest.cdp.last_sent_id = id;
+      syncPendingCdp();
+    }
     socket.send(JSON.stringify({id, method, params}));
   });
 }
@@ -192,10 +300,12 @@ async function evaluate(expression) {
 
 
 async function renderRequest(request) {
+  requestStage('emulation');
   await send('Emulation.setDeviceMetricsOverride', {
     width: request.canvas.width, height: request.canvas.height,
     deviceScaleFactor: 1, mobile: false,
   });
+  requestStage('render');
   const measured = await evaluate(`(${render.toString()})(${JSON.stringify(request)})`);
   // Measure at authored CSS dimensions, then scale paint without reflowing
   // captions, responsive layouts or crops. Reports stay in logical coordinates.
@@ -203,10 +313,15 @@ async function renderRequest(request) {
     const {width,height}=request.raster_canvas;
     if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>request.canvas.width||height>request.canvas.height)
       throw Error('invalid preview raster dimensions');
+    requestStage('raster_scale');
     await evaluate(`document.body.style.transformOrigin='0 0';document.body.style.transform='scale(${width/request.canvas.width},${height/request.canvas.height})'`);
   }
-  async function capture(path) {
-    if (request.paint_dir) await evaluate('window.moviestarRepaint()');
+  async function capture(path, target) {
+    if (request.paint_dir) {
+      requestStage('repaint', target);
+      await evaluate('window.moviestarRepaint()');
+    }
+    requestStage('screenshot', target);
     const screenshot = await send('Page.captureScreenshot', {
       format: 'png', captureBeyondViewport: false, fromSurface: true,
       ...(request.raster_canvas?{clip:{x:0,y:0,...request.raster_canvas,scale:1}}:{}),
@@ -214,22 +329,26 @@ async function renderRequest(request) {
     writeFileSync(path, Buffer.from(screenshot.result.data, 'base64'));
   }
   if (request.paint_dir) {
-    await capture(join(request.paint_dir, 'base.png'));
+    await capture(join(request.paint_dir, 'base.png'), 'base');
     for (const plane of measured.video_planes) {
+      requestStage('video_view', 'video_white');
       await evaluate(`window.moviestarVideoView(${JSON.stringify(plane.id)}, 'white')`);
-      await capture(join(request.paint_dir, `${plane.id}-white.png`));
+      await capture(join(request.paint_dir, `${plane.id}-white.png`), 'video_white');
+      requestStage('video_view', 'black');
       await evaluate("window.moviestarVideoView(null, 'black')");
     }
     if (request.reference_path) {
+      requestStage('video_view', 'reference');
       await evaluate("window.moviestarVideoView(null, 'reference')");
-      await capture(request.reference_path);
+      await capture(request.reference_path, 'reference');
     }
     if (request.layout_output_path) {
+      requestStage('label_view', 'layout');
       await evaluate('window.moviestarLabelView()');
-      await capture(request.layout_output_path);
+      await capture(request.layout_output_path, 'layout');
     }
   } else if (request.output_path) {
-    await capture(request.output_path);
+    await capture(request.output_path, 'output');
   }
   return measured;
 }
@@ -269,12 +388,22 @@ try {
       const waiter = pending.get(message.id);
       if (!waiter) return;
       pending.delete(message.id);
+      const meta = pendingMeta.get(message.id);
+      pendingMeta.delete(message.id);
+      if (activeRequest && meta) {
+        activeRequest.cdp.last_completed_method = meta.method;
+        activeRequest.cdp.last_completed_id = message.id;
+        activeRequest.cdp.last_completed_ms = Math.round(performance.now() - meta.started_perf);
+        syncPendingCdp();
+      }
       if (message.error) waiter.reject(new Error(message.error.message));
       else waiter.resolve(message);
     });
     const rejectPending = () => {
       for (const waiter of pending.values()) waiter.reject(new Error('Chrome debugging connection closed'));
       pending.clear();
+      pendingMeta.clear();
+      syncPendingCdp();
     };
     socket.addEventListener('close', rejectPending);
     socket.addEventListener('error', rejectPending);
@@ -283,7 +412,7 @@ try {
     phase('runtime_enable');
     await send('Runtime.enable');
     phase('ready');
-    startupFrozen = true;
+    startupReady = true;
     clearInterval(startupHeartbeat);
   });
   if (sessionMode) {
@@ -292,34 +421,74 @@ try {
       try {
         envelope = JSON.parse(line);
         if (!Number.isInteger(envelope.id) || !envelope.request) throw new Error('invalid browser session request');
+        beginRequest(envelope.id);
         const result = await withDeadline(() => renderRequest(envelope.request));
+        finishRequest();
         process.stdout.write(JSON.stringify({id: envelope.id, result}) + '\n');
       } catch (error) {
+        failRequest(error);
         process.stdout.write(JSON.stringify({id: envelope?.id, error: error.message}) + '\n');
         process.exitCode = 1;
         break;
       }
     }
   } else {
-    process.stdout.write(JSON.stringify(await withDeadline(() => renderRequest(request))));
+    beginRequest(null);
+    const result = await withDeadline(() => renderRequest(request));
+    finishRequest();
+    process.stdout.write(JSON.stringify(result));
   }
 } catch (error) {
   const message = error?.message || String(error);
-  if (!startupFrozen) {
-    startup.error = message.slice(0, 512);
-    snapshot();
-    startupFrozen = true;
+  if (!snapshotFrozen) {
+    if (startupReady && activeRequest) {
+      failRequest(error);
+    } else {
+      startup.error = message.slice(0, 512);
+      snapshot();
+      snapshotFrozen = true;
+    }
   }
   process.stderr.write(`${message}\n`);
   process.exitCode = 1;
 } finally {
-  startupFrozen = true;
   clearInterval(startupHeartbeat);
+  clearRequestHeartbeat();
   requests?.close();
   if (sessionMode) process.stdin.pause();
+  // Only track shutdown when startup and requests succeeded; primary failures stay frozen.
+  if (!snapshotFrozen && startupReady) {
+    shutdownState = {
+      stage: 'stop_browser',
+      started_perf: performance.now(),
+      finished_elapsed_ms: null,
+      graceful_close: null,
+      profile_removed: false,
+      error: null,
+    };
+    shutdownHeartbeat = setInterval(() => snapshot(), 250);
+    shutdownHeartbeat.unref();
+  } else {
+    snapshotFrozen = true;
+  }
   const cleanupChild = spawnError ? {pid: null, exitCode: 1, signalCode: null, stderr: chrome.stderr} : chrome;
   const cleanupError = await stopBrowser(cleanupChild, chromeExited, profile, undefined,
-    socket?.readyState === WebSocket.OPEN ? () => send('Browser.close') : undefined);
+    socket?.readyState === WebSocket.OPEN ? () => send('Browser.close') : undefined,
+    {onDiagnostics: diag => {
+      if (!shutdownState) return;
+      shutdownState.graceful_close = diag.graceful_close;
+      shutdownState.profile_removed = diag.profile_removed;
+    }});
+  clearShutdownHeartbeat();
+  if (shutdownState) {
+    shutdownState.finished_elapsed_ms = Math.round(performance.now() - shutdownState.started_perf);
+    if (cleanupError) {
+      shutdownState.stage = 'failed';
+      shutdownState.error = cleanupError.message.slice(0, 512);
+      snapshot();
+    }
+  }
+  snapshotFrozen = true;
   try { socket?.close(); } catch {}
   if (cleanupError && !process.exitCode) {
     process.stderr.write(`Chrome profile cleanup failed: ${cleanupError.message}\n`);

@@ -13,10 +13,11 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 
 from moviestar.spatial_layout import SpatialLayoutError, _chrome_path
-from moviestar.spatial_startup import StartupDiagnostics
+from moviestar.spatial_startup import StartupDiagnostics, format_stderr_excerpt
 from moviestar.spatial_paint import PaintCache
 
 _REQUEST_TIMEOUT = 60
+_SHUTDOWN_TIMEOUT = 4
 _MAX_RESPONSE = 16 * 1024 * 1024
 
 
@@ -128,7 +129,7 @@ class BrowserSession:
                     except (OSError, ValueError):
                         pass
                 try:
-                    process.wait(timeout=4)
+                    process.wait(timeout=_SHUTDOWN_TIMEOUT)
                 except subprocess.TimeoutExpired:
                     if not abort:
                         shutdown_error = 'browser session shutdown timed out'
@@ -213,8 +214,16 @@ class BrowserSession:
             is_browser_error = isinstance(exc, (SpatialLayoutError, OSError))
             self.close(abort=True, keep_startup=is_browser_error)
             if is_browser_error:
+                reason = str(exc)
                 detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
-                suffix = f': {detail[-1]}' if detail and 'closed its output' in str(exc) else ''
+                suffix = ''
+                if detail:
+                    if 'closed its output' in reason:
+                        suffix = f': {detail[-1]}'
+                    elif 'timed out' in reason:
+                        excerpt = format_stderr_excerpt(detail[-1])
+                        if excerpt:
+                            suffix = f': {excerpt}'
                 if self._startup:
                     suffix += self._startup.failure_detail()
                 raise SpatialLayoutError(f'{exc}{suffix}') from exc

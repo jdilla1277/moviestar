@@ -18,7 +18,7 @@ import subprocess
 from importlib.resources import files
 from tempfile import TemporaryDirectory
 
-from moviestar.spatial_startup import StartupDiagnostics
+from moviestar.spatial_startup import StartupDiagnostics, format_stderr_excerpt
 from moviestar.spatial_motion import SpatialMotionError, sample_motion
 from moviestar.spatial_format import SpatialFormatError, expand_properties, matches_canvas, validate_format_rules
 from moviestar.spatial_regions import SpatialRegionError, inspect_reserved_regions, validate_reserved_regions
@@ -358,6 +358,9 @@ def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | Non
             "artifact": str(output_path.resolve()) if output_path else None}
 
 
+_CLEANUP_TIMEOUT = 2
+
+
 def _run_browser(request: dict) -> dict:
     """Run the shared page used by measurement and rendered frame preparation."""
     chrome = _chrome_path()
@@ -378,8 +381,38 @@ def _run_browser(request: dict) -> dict:
             if process.poll() is None:
                 process.kill()
 
+    def _decode_chunk(chunk):
+        if not chunk:
+            return ''
+        return chunk.decode('utf-8', errors='replace') if isinstance(chunk, bytes) else str(chunk)
+
+    def _cleanup_after_abort(process, initial_stderr=None):
+        kill_owned_browser(process)
+        chunks = [_decode_chunk(initial_stderr)] if initial_stderr else []
+        try:
+            _, tail_stderr = process.communicate(timeout=_CLEANUP_TIMEOUT)
+            if tail_stderr:
+                chunks.append(_decode_chunk(tail_stderr))
+        except subprocess.TimeoutExpired as cleanup_exc:
+            if cleanup_exc.stderr:
+                chunks.append(_decode_chunk(cleanup_exc.stderr))
+            kill_owned_browser(process)
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except (OSError, ValueError):
+                    pass
+        return '\n'.join(c for c in chunks if c)
+
     startup = StartupDiagnostics()
     retained = False
+    timeout_stderr = ''
     try:
         try:
             # The parent owns both the profile and a separate process group, so a
@@ -390,16 +423,20 @@ def _run_browser(request: dict) -> dict:
                     start_new_session=os.name == 'posix')
                 try:
                     stdout, stderr = process.communicate(input=json.dumps(request), timeout=60)
+                except subprocess.TimeoutExpired as exc:
+                    timeout_stderr = _cleanup_after_abort(process, exc.stderr)
+                    raise
                 except BaseException:
-                    kill_owned_browser(process)
-                    process.communicate()
+                    _cleanup_after_abort(process)
                     raise
                 # The driver can exit while Chrome helpers still hold inherited
                 # pipes. Reap the owned group before releasing the profile.
                 kill_owned_browser(process)
         except (OSError, subprocess.TimeoutExpired) as exc:
             retained = True
-            raise SpatialLayoutError(f"browser layout failed: {exc}{startup.failure_detail()}") from exc
+            excerpt = format_stderr_excerpt(timeout_stderr) if timeout_stderr else ''
+            extra = f': {excerpt}' if excerpt else ''
+            raise SpatialLayoutError(f"browser layout failed: {exc}{extra}{startup.failure_detail()}") from exc
         if process.returncode:
             detail = stderr.strip().splitlines()[-1] if stderr.strip() else 'unknown browser error'
             retained = True

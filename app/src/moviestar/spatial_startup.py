@@ -13,7 +13,9 @@ _SNAPSHOT_NAME = 'startup.json'
 _STARTUP_REASON_RE = re.compile(
     r'(Chrome (?:exited before opening [^:]+|failed to spawn [^:]+'
     r'|did not open a debugging port within 30 seconds'
-    r'|opened no page target within 5 seconds [^:]+)): '
+    r'|opened no page target within 5 seconds [^:]+)'
+    r'|browser session timed out after [^:]+'
+    r'|browser layout failed: [^:;]+): '
 )
 
 
@@ -57,7 +59,7 @@ def _trim_json_head(text: str, max_json_chars: int) -> str:
     return text[:lo].rstrip()
 
 
-def _format_stderr_excerpt(raw: object, limit: int = 256) -> str:
+def format_stderr_excerpt(raw: object, limit: int = 256) -> str:
     text = str(raw).replace('\x00', '')
     joined = ' | '.join(line.strip() for line in text.splitlines() if line.strip())
     return _trim_json_tail(joined, limit)
@@ -77,8 +79,22 @@ def format_startup_detail(path: Path | None) -> str:
             raise ValueError('startup snapshot must be an object')
         phase = str(data.get('phase', 'unknown'))[:80]
         elapsed = str(data.get('elapsed_ms', 'unknown'))[:40]
-        stderr = _format_stderr_excerpt(data.get('stderr_tail', ''))
+        stderr = format_stderr_excerpt(data.get('stderr_tail', ''))
         detail = f'; startup phase={phase}, elapsed_ms={elapsed}'
+        request = data.get('request')
+        if isinstance(request, dict):
+            req_index = str(request.get('index', '?'))[:20]
+            req_stage = str(request.get('stage', 'unknown'))[:40]
+            req_elapsed = str(request.get('elapsed_ms', 'unknown'))[:40]
+            detail += f', request=#{req_index} stage={req_stage} elapsed_ms={req_elapsed}'
+            cdp = request.get('cdp')
+            if isinstance(cdp, dict) and cdp.get('pending_method'):
+                method = str(cdp['pending_method'])[:60]
+                pending_id = str(cdp.get('pending_id', '?'))[:20]
+                detail += f' pending={method}#{pending_id}'
+        shutdown = data.get('shutdown')
+        if isinstance(shutdown, dict) and shutdown.get('stage'):
+            detail += f", shutdown={str(shutdown['stage'])[:40]}"
         if stderr:
             detail += '; Chrome stderr: ' + stderr
     except (OSError, ValueError, TypeError, AttributeError):
