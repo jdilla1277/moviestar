@@ -323,23 +323,21 @@ def test_environment_fingerprint_timeout_attribution(tmp_path,monkeypatch,scenar
     monkeypatch.setattr(reuse,'shutil',SimpleNamespace(which=lambda name:str(tool),rmtree=shutil.rmtree))
     monkeypatch.setattr(reuse,'LOOKUP_SECONDS',0.5)
     now=[0.0]
-    monkeypatch.setattr(reuse,'perf_counter',lambda:now[0])
     ready=threading.Event()
+    main_tid=threading.get_ident()
+    deps_done=[False]
 
-    if scenario=='discovery_overrun':
-        def fast_ffmpeg(args,deadline):
+    def fake_clock():
+        current=now[0]
+        if deps_done[0] and threading.get_ident()==main_tid:
+            deps_done[0]=False
             ready.set()
-            return 'ffmpeg version test'
-        def slow_deps(jobs,deadline=None):
-            assert ready.wait(2.0)
-            now[0]+=0.55
-            return {font}
-        monkeypatch.setattr(reuse,'_tool',fast_ffmpeg)
-        monkeypatch.setattr(reuse,'_font_dependencies',slow_deps)
-        monkeypatch.setattr(reuse,'file_stamp',lambda p:pytest.fail('stat should not run after discovery overrun'))
-    elif scenario=='ffmpeg_dominant':
+        return current
+    monkeypatch.setattr(reuse,'perf_counter',fake_clock)
+
+    if scenario=='ffmpeg_dominant':
         def fast_deps(jobs,deadline=None):
-            ready.set()
+            deps_done[0]=True
             return {font}
         def slow_ffmpeg(args,deadline):
             assert ready.wait(2.0)
@@ -351,34 +349,41 @@ def test_environment_fingerprint_timeout_attribution(tmp_path,monkeypatch,scenar
             now[0]+=0.04
             return [str(path),str(path),1,1,1,1,1]
         monkeypatch.setattr(reuse,'file_stamp',fast_stat)
-    elif scenario=='stat_dominant':
-        def fast_ffmpeg(args,deadline):
+    else:
+        real_timed_call=reuse._timed_call
+        def timed_and_signal(fn,*args):
+            result=real_timed_call(fn,*args)
             ready.set()
-            return 'ffmpeg version test'
-        def fast_deps(jobs,deadline=None):
-            assert ready.wait(2.0)
-            now[0]+=0.08
-            return {font}
-        monkeypatch.setattr(reuse,'_tool',fast_ffmpeg)
-        monkeypatch.setattr(reuse,'_font_dependencies',fast_deps)
-        def slow_stat(path):
-            now[0]+=0.45
-            return [str(path),str(path),1,1,1,1,1]
-        monkeypatch.setattr(reuse,'file_stamp',slow_stat)
-    elif scenario=='shared_budget':
-        def fast_ffmpeg(args,deadline):
-            ready.set()
-            return 'ffmpeg version test'
-        def mid_deps(jobs,deadline=None):
-            assert ready.wait(2.0)
-            now[0]+=0.26
-            return {font}
-        monkeypatch.setattr(reuse,'_tool',fast_ffmpeg)
-        monkeypatch.setattr(reuse,'_font_dependencies',mid_deps)
-        def mid_stat(path):
-            now[0]+=0.26
-            return [str(path),str(path),1,1,1,1,1]
-        monkeypatch.setattr(reuse,'file_stamp',mid_stat)
+            return result
+        monkeypatch.setattr(reuse,'_timed_call',timed_and_signal)
+        monkeypatch.setattr(reuse,'_tool',lambda args,deadline:'ffmpeg version test')
+        if scenario=='discovery_overrun':
+            def slow_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.55
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',slow_deps)
+            monkeypatch.setattr(reuse,'file_stamp',lambda p:pytest.fail('stat should not run after discovery overrun'))
+        elif scenario=='stat_dominant':
+            def fast_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.08
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',fast_deps)
+            def slow_stat(path):
+                now[0]+=0.45
+                return [str(path),str(path),1,1,1,1,1]
+            monkeypatch.setattr(reuse,'file_stamp',slow_stat)
+        elif scenario=='shared_budget':
+            def mid_deps(jobs,deadline=None):
+                assert ready.wait(2.0)
+                now[0]+=0.26
+                return {font}
+            monkeypatch.setattr(reuse,'_font_dependencies',mid_deps)
+            def mid_stat(path):
+                now[0]+=0.26
+                return [str(path),str(path),1,1,1,1,1]
+            monkeypatch.setattr(reuse,'file_stamp',mid_stat)
 
     assert reuse.environment_fingerprint([]) is None
     assert reuse._FINGERPRINT_STATE.reason==expected
