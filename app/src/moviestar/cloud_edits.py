@@ -296,9 +296,12 @@ def register_edits(cloud):
     def edits():
         """Read, validate, save and undo Cloud edit settings.
 
-        Owned personal projects with ready owned video references only. An
-        unsaved baseline is labelled explicitly; it is not a saved revision.
-        Saved audio mixes support gain/mute dry runs. Separately enabled one-source gain/mute saves use apply, alongside trim/undo. Use show --revision for exact older state.
+        Owned personal projects with ready owned video references (and attached
+        ready owned audio references). An unsaved baseline is labelled
+        explicitly; it is not a saved revision. Saved audio mixes support
+        gain/mute dry runs. Separately enabled source gain/mute and placed-track
+        (audio_track_add) saves use apply, alongside trim/undo. Use
+        show --revision for exact older state.
         Saved instructions are verified by read-back; rendering is separate.
         These commands do not select or modify a local project.
         """
@@ -386,11 +389,13 @@ def register_edits(cloud):
         Read and validate first. Use the current revision as expected_base_revision,
         or null before the first save. Undo body operation is {"type":"undo"}.
         Audio operation {"type":"audio_source","gain_db":-6} or muted:true/false
-        requires separate service/account enrollment, one saved owned video
-        and no added tracks. Placing one fixed-time track uses
-        {"type":"audio_track_add","track":{...}} with separate enrollment and a
-        ready owned audio reference; looping, ducking and scene attachment are
-        not supported yet. Omitted settings and source routing stay unchanged.
+        requires separate service/account enrollment and one saved owned video
+        (with at most one fixed-time placed track). Placing one fixed-time track
+        uses {"type":"audio_track_add","track":{...}} with separate enrollment,
+        no preexisting added tracks, and an attached ready owned audio reference
+        (on an unsaved baseline or saved mix); looping, ducking and scene
+        attachment are not supported yet. Omitted settings and source routing
+        stay unchanged.
         A second trim uses the current edited source clock. On a lost response,
         run apply PROJECT_ID --recover; do not refresh the base or invent a key.
         A confirmed command reports saved ranges and exact revision. Its
