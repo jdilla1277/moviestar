@@ -272,17 +272,20 @@ function syncPendingCdp() {
     activeRequest.cdp.pending_method = first.value[1].method;
   }
 }
+function onCdpSend(id, method) {
+  pendingMeta.set(id, {method, started_perf: performance.now()});
+  if (activeRequest) {
+    activeRequest.cdp.last_sent_method = method;
+    activeRequest.cdp.last_sent_id = id;
+    syncPendingCdp();
+  }
+}
 
 function send(method, params = {}) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     pending.set(id, {resolve, reject});
-    pendingMeta.set(id, {method, started_perf: performance.now()});
-    if (activeRequest) {
-      activeRequest.cdp.last_sent_method = method;
-      activeRequest.cdp.last_sent_id = id;
-      syncPendingCdp();
-    }
+    if (typeof onCdpSend === 'function') onCdpSend(id, method);
     socket.send(JSON.stringify({id, method, params}));
   });
 }
@@ -300,12 +303,13 @@ async function evaluate(expression) {
 
 
 async function renderRequest(request) {
-  requestStage('emulation');
+  const mark = typeof requestStage === 'function' ? requestStage : () => {};
+  mark('emulation');
   await send('Emulation.setDeviceMetricsOverride', {
     width: request.canvas.width, height: request.canvas.height,
     deviceScaleFactor: 1, mobile: false,
   });
-  requestStage('render');
+  mark('render');
   const measured = await evaluate(`(${render.toString()})(${JSON.stringify(request)})`);
   // Measure at authored CSS dimensions, then scale paint without reflowing
   // captions, responsive layouts or crops. Reports stay in logical coordinates.
@@ -313,15 +317,15 @@ async function renderRequest(request) {
     const {width,height}=request.raster_canvas;
     if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>request.canvas.width||height>request.canvas.height)
       throw Error('invalid preview raster dimensions');
-    requestStage('raster_scale');
+    mark('raster_scale');
     await evaluate(`document.body.style.transformOrigin='0 0';document.body.style.transform='scale(${width/request.canvas.width},${height/request.canvas.height})'`);
   }
   async function capture(path, target) {
     if (request.paint_dir) {
-      requestStage('repaint', target);
+      mark('repaint', target);
       await evaluate('window.moviestarRepaint()');
     }
-    requestStage('screenshot', target);
+    mark('screenshot', target);
     const screenshot = await send('Page.captureScreenshot', {
       format: 'png', captureBeyondViewport: false, fromSurface: true,
       ...(request.raster_canvas?{clip:{x:0,y:0,...request.raster_canvas,scale:1}}:{}),
@@ -331,19 +335,19 @@ async function renderRequest(request) {
   if (request.paint_dir) {
     await capture(join(request.paint_dir, 'base.png'), 'base');
     for (const plane of measured.video_planes) {
-      requestStage('video_view', 'video_white');
+      mark('video_view', 'video_white');
       await evaluate(`window.moviestarVideoView(${JSON.stringify(plane.id)}, 'white')`);
       await capture(join(request.paint_dir, `${plane.id}-white.png`), 'video_white');
-      requestStage('video_view', 'black');
+      mark('video_view', 'black');
       await evaluate("window.moviestarVideoView(null, 'black')");
     }
     if (request.reference_path) {
-      requestStage('video_view', 'reference');
+      mark('video_view', 'reference');
       await evaluate("window.moviestarVideoView(null, 'reference')");
       await capture(request.reference_path, 'reference');
     }
     if (request.layout_output_path) {
-      requestStage('label_view', 'layout');
+      mark('label_view', 'layout');
       await evaluate('window.moviestarLabelView()');
       await capture(request.layout_output_path, 'layout');
     }
