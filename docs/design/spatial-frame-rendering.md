@@ -73,6 +73,39 @@ desktop browser; it does not change startup, request, or fidelity budgets.
 Intermittent cold desktop Chrome startup failures observed before frame
 measurement are tracked separately in [#86](https://github.com/jdilla1277/moviestar/issues/86).
 
+### Startup failure evidence
+
+The shared browser driver records startup milestones, discovery attempt counts,
+Chrome executable/flags/PID/exit status, startup error text, and a bounded
+stderr tail. On failure, the Python one-shot and persistent-session callers
+include the last startup phase and a `startup diagnostics:` path in the error.
+In-flight JSON snapshots live in a private `moviestar-startup-*` directory in
+the caller's `TMPDIR`, outside Chrome's profile directory, so profile cleanup
+and the parent watchdog do not erase them. Each snapshot is at most 32 KiB and
+replaced atomically; successful calls/sessions, interrupted calls/sessions, and
+non-browser caller errors remove their snapshot directory. Local preview workers
+inherit request-local `TMPDIR`, so superseded or cancelled previews clean up
+without leaving snapshots in the user's home directory; when `PreviewSession`
+publishes a `failed` preview, it promotes the bounded snapshot into a private
+directory under `~/.moviestar/diagnostics/startup/` (falling back to the
+supervisor's temporary directory if home resolution fails) and updates the
+published error path before removing the request folder. Unwritable diagnostics
+storage or an unresolvable home directory never prevents launching Chrome.
+Failure artifacts remain for inspection and can be deleted at the reported
+path's parent directory after investigation. They contain local paths and
+browser stderr; review them before sharing. No scene request, authored HTML or
+CDP payload is deliberately logged.
+
+Startup evidence stops at `ready`; a later rendering or shutdown failure can
+therefore report startup as complete without identifying the later stall. The
+30-second port, 5-second discovery and 60-second request budgets, browser
+selection, output staging and render behavior are unchanged. Signal exits and
+spawn errors are reported promptly instead of becoming generic port timeouts.
+This improves evidence for #86; it does not establish the cause of the original
+intermittent desktop-Chrome failures. Local CLI and installed Cloud workers use
+the same packaged driver/callers; live installed-worker acceptance remains
+separate from local tests.
+
 ## Spatial transition stills
 
 `spatial_transition.py` compiles a result-time description with owned scene layers,

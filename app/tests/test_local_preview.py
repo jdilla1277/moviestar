@@ -357,3 +357,352 @@ def test_duplicate_project_session_rejected_even_on_different_ports(project, tmp
             module.serve(tmp_path, 0, .4, port=0, open_browser=False, ready=lambda _: None)
     monkeypatch.setattr(module, "_serve_session", inside)
     module.serve(tmp_path, 0, .4, port=0, open_browser=False, ready=lambda _: None)
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
+@pytest.mark.parametrize('format_kind', ['plain', 'json_envelope'])
+def test_failed_preview_keeps_reported_startup_snapshot_after_supervisor_cleanup(tmp_path, monkeypatch, format_kind):
+    import shutil
+    import moviestar.local_preview as module
+
+    false = shutil.which('false')
+    assert false
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    emit = ('print(json.dumps({"error": str(exc), "command": "watch"}), flush=True)'
+            if format_kind == 'json_envelope'
+            else 'print(str(exc), file=sys.stderr, flush=True)')
+    script = '''
+import json, sys
+import moviestar.spatial_session as module
+from moviestar.spatial_layout import SpatialLayoutError
+module._chrome_path = lambda: ''' + repr(false) + '''
+try:
+    with module.BrowserSession(own_process_group=False) as session:
+        session.run({})
+except SpatialLayoutError as exc:
+    ''' + emit + '''
+    sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        raw_log = (directory / request / 'worker.log').read_text()
+        log_error = json.loads(raw_log)['error'] if format_kind == 'json_envelope' else raw_log
+        in_flight = Path(log_error.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert in_flight.is_file(), 'The worker must retain the initial failure evidence'
+        assert in_flight.is_relative_to(directory / request / 'tmp')
+        assert list(home.rglob('startup.json')) == []
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert not (directory / request).exists(), 'Disposable request files still get cleaned up'
+        published_error = (json.loads(published['error'])['error']
+                           if format_kind == 'json_envelope' else published['error'])
+        promoted = Path(published_error.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert promoted.is_file(), 'Published failure path must survive request cleanup'
+        assert promoted.is_relative_to(home / '.moviestar' / 'diagnostics' / 'startup')
+        evidence = json.loads(promoted.read_text())
+        assert evidence['phase'] == 'debugging_port'
+        assert evidence['exit_code'] == 1
+        assert not promoted.is_relative_to(directory)
+        assert promoted.parent.stat().st_mode & 0o777 == 0o700
+        assert promoted.stat().st_mode & 0o777 == 0o600
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Chrome required')
+def test_superseded_healthy_preview_leaves_no_startup_snapshot_in_home(tmp_path, monkeypatch):
+    import moviestar.local_preview as module
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    wanted = [snapshot('A')]
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: wanted[0])
+    monkeypatch.setattr(module, 'CANCEL_SECONDS', .5)
+    ready_marker = tmp_path / 'ready.json'
+    original_popen = subprocess.Popen
+    script = '''
+import json, sys, time
+from pathlib import Path
+from moviestar.spatial_session import BrowserSession
+ready = Path(''' + repr(str(ready_marker)) + ''')
+if ready.exists():
+    time.sleep(60)
+with BrowserSession(own_process_group=False) as session:
+    session.run({'canvas': {'width': 64, 'height': 64}, 'root_style': {}, 'nodes': []})
+    ready.write_text(str(session._startup.path))
+    time.sleep(60)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        first_request = session.active['request_id']
+        deadline = time.monotonic() + 30
+        while not ready_marker.exists() and time.monotonic() < deadline:
+            assert session.process.poll() is None, (directory / first_request / 'worker.log').read_text()
+            time.sleep(.05)
+        assert ready_marker.exists()
+        in_flight = Path(ready_marker.read_text())
+        assert json.loads(in_flight.read_text())['phase'] == 'ready'
+        assert in_flight.is_relative_to(directory / first_request / 'tmp')
+        assert list(home.rglob('startup.json')) == []
+
+        wanted[0] = snapshot('B')
+        deadline = time.monotonic() + 10
+        while session.queue.get(first_request)['status'] != 'superseded' and time.monotonic() < deadline:
+            session.tick()
+            time.sleep(.05)
+        assert session.queue.get(first_request)['status'] == 'superseded'
+        assert not (directory / first_request).exists()
+        assert not in_flight.exists()
+        assert list(home.rglob('startup.json')) == []
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
+def test_superseded_failing_preview_does_not_promote_startup_snapshot(tmp_path, monkeypatch):
+    import shutil
+    import moviestar.local_preview as module
+
+    false = shutil.which('false')
+    assert false
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    wanted = [snapshot('A')]
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: wanted[0])
+    original_popen = subprocess.Popen
+    script = '''
+import sys
+import moviestar.spatial_session as module
+from moviestar.spatial_layout import SpatialLayoutError
+module._chrome_path = lambda: ''' + repr(false) + '''
+try:
+    with module.BrowserSession(own_process_group=False) as session:
+        session.run({})
+except SpatialLayoutError as exc:
+    print(str(exc), file=sys.stderr, flush=True)
+    sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        first_request = session.active['request_id']
+        session.process.wait(timeout=10)
+        # Newer edit arrives before the supervisor reaps the failed worker.
+        wanted[0] = snapshot('B')
+        session.tick()
+        assert session.queue.get(first_request)['status'] == 'superseded'
+        assert not (directory / first_request).exists()
+        assert list(home.rglob('startup.json')) == []
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
+def test_failed_preview_with_missing_home_still_publishes_and_retains_snapshot(tmp_path, monkeypatch):
+    import shutil
+    import tempfile
+    import moviestar.local_preview as module
+
+    false = shutil.which('false')
+    assert false
+    fallback_tmp = tmp_path / 'supervisor-tmp'
+    fallback_tmp.mkdir()
+    monkeypatch.delenv('HOME', raising=False)
+    monkeypatch.setenv('TMPDIR', str(fallback_tmp))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: (_ for _ in ()).throw(
+        RuntimeError('Could not determine home directory.'))))
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    script = '''
+import sys
+import moviestar.spatial_session as module
+from moviestar.spatial_layout import SpatialLayoutError
+module._chrome_path = lambda: ''' + repr(false) + '''
+try:
+    with module.BrowserSession(own_process_group=False) as session:
+        session.run({})
+except SpatialLayoutError as exc:
+    print(str(exc), file=sys.stderr, flush=True)
+    sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert not (directory / request).exists()
+        promoted = Path(published['error'].rsplit('startup diagnostics: ', 1)[1].strip())
+        assert promoted.is_file()
+        assert promoted.is_relative_to(fallback_tmp)
+        assert not promoted.is_relative_to(directory)
+        assert json.loads(promoted.read_text())['exit_code'] == 1
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix' or not browser_available(), reason='POSIX worker groups and Node required')
+@pytest.mark.parametrize(('kind', 'payload'), [('ascii', 'x' * 6000), ('non_ascii', '診' * 300)])
+def test_failed_preview_with_noisy_chrome_stderr_preserves_reason_json_and_snapshot(tmp_path, monkeypatch, kind, payload):
+    import moviestar.local_preview as module
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    chrome = tmp_path / 'noisy-chrome'
+    chrome.write_text('#!' + sys.executable + '''
+import sys
+sys.stderr.write(''' + repr(payload + 'TAIL_MARKER\n') + ''')
+sys.stderr.flush()
+sys.exit(1)
+''')
+    chrome.chmod(0o755)
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    script = '''
+import json, sys
+import moviestar.spatial_session as module
+from moviestar.spatial_layout import SpatialLayoutError
+module._chrome_path = lambda: ''' + repr(str(chrome)) + '''
+try:
+    with module.BrowserSession(own_process_group=False) as session:
+        session.run({})
+except SpatialLayoutError as exc:
+    print(json.dumps({'error': str(exc), 'command': 'watch'}), flush=True)
+    sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert not (directory / request).exists()
+        assert len(published['error']) <= 2000
+        envelope = json.loads(published['error'])
+        assert envelope['command'] == 'watch'
+        assert 'Chrome exited before opening a debugging port (exit=1, signal=null)' in envelope['error']
+        assert 'TAIL_MARKER' in envelope['error']
+        promoted = Path(envelope['error'].rsplit('startup diagnostics: ', 1)[1].strip())
+        assert promoted.is_file()
+        assert promoted.is_relative_to(home / '.moviestar' / 'diagnostics' / 'startup')
+        evidence = json.loads(promoted.read_text())
+        assert evidence['exit_code'] == 1
+        assert payload in evidence['stderr_tail']
+        assert 'TAIL_MARKER' in evidence['stderr_tail']
+    finally:
+        session.stopped.set()
+        session.run()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX worker groups required')
+def test_oversized_json_worker_envelope_preserves_structure_reason_and_diagnostics_path(tmp_path, monkeypatch):
+    import moviestar.local_preview as module
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setattr(module, 'read_snapshot', lambda *_: snapshot('A'))
+    original_popen = subprocess.Popen
+    script = '''
+import json, sys
+from moviestar.spatial_startup import StartupDiagnostics
+startup = StartupDiagnostics()
+startup.path.write_text(json.dumps({'phase': 'debugging_port', 'elapsed_ms': 15, 'exit_code': 1, 'stderr_tail': '診' * 300 + 'TAIL_MARKER'}))
+noisy = '診' * 300 + 'TAIL_MARKER'
+message = (
+    f'browser session driver closed its output: '
+    f'Chrome exited before opening a debugging port (exit=1, signal=null): {noisy}; '
+    f'startup phase=debugging_port, elapsed_ms=15; Chrome stderr: {noisy}; '
+    f'startup diagnostics: {startup.path}'
+)
+print(json.dumps({'error': message, 'command': 'watch'}), flush=True)
+sys.exit(1)
+'''
+
+    def launch(*args, **kwargs):
+        return original_popen([sys.executable, '-c', script], **kwargs)
+
+    monkeypatch.setattr(module.subprocess, 'Popen', launch)
+    directory = tmp_path / 'previews'
+    directory.mkdir()
+    session = PreviewSession(tmp_path, 0, 5, directory)
+    try:
+        session.tick()
+        request = session.active['request_id']
+        session.process.wait(timeout=10)
+        assert len((directory / request / 'worker.log').read_text()) > 3500
+        session.tick()
+        published = session.queue.state()['latest']
+        assert published['status'] == 'failed'
+        assert not (directory / request).exists()
+        assert len(published['error']) <= 2000
+        envelope = json.loads(published['error'])
+        assert envelope['command'] == 'watch'
+        assert 'Chrome exited before opening a debugging port (exit=1, signal=null)' in envelope['error']
+        assert 'startup phase=debugging_port, elapsed_ms=15' in envelope['error']
+        assert 'TAIL_MARKER' in envelope['error']
+        promoted = Path(envelope['error'].rsplit('startup diagnostics: ', 1)[1].strip())
+        assert promoted.is_file()
+        assert promoted.is_relative_to(home / '.moviestar' / 'diagnostics' / 'startup')
+        evidence = json.loads(promoted.read_text())
+        assert evidence['exit_code'] == 1
+        assert '診' * 300 in evidence['stderr_tail']
+    finally:
+        session.stopped.set()
+        session.run()
