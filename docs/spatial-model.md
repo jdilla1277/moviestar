@@ -1516,7 +1516,11 @@ declaration changes remain separate contract work.
 
 Replacing the timeline with `moviestar scenes set` retains visual trees for
 scene IDs that remain and removes trees owned by deleted scenes in the same
-undoable revision.
+undoable revision. If moving a scene's start leaves a previously aligned spatial
+video element from the same footage on its earlier source range, `scenes set`
+(including `--dry-run`) emits a structured `spatial_video_source_out_of_sync`
+warning with realignment guidance while leaving independently timed cutaways
+and end-only trims unflagged.
 
 
 ## Media framing inside components

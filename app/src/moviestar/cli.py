@@ -13194,7 +13194,10 @@ def scenes_set(
 
     Timing contract: deleting a scene reports its scene-bound overlays
     under ``overlays_detached``. Shortening a scene keeps the overlapping part
-    visible and reports any clipped scene-bound overlays.
+    visible and reports any clipped scene-bound overlays. Moving a spatial
+    scene's start warns with ``spatial_video_source_out_of_sync`` when a
+    previously aligned video element using the same footage stays on its old
+    source range; independently timed cutaways and end-only trims stay quiet.
 
     Frame alignment (native preview): scene ranges keep up to 12 fractional
     digits. Rounding a cut to milliseconds can move the boundary off the
@@ -13329,7 +13332,12 @@ def scenes_set(
         duration_s = scene_plan["composition_duration"]
         slots_count = scene_plan["slots_count"]
         from moviestar.frame_grid import scene_boundary_warnings
-        frame_warnings = scene_boundary_warnings(resolve_project(project, new_spec))
+        from moviestar.spatial_model import spatial_video_sync_warnings
+        new_timeline = resolve_project(project, new_spec)
+        frame_warnings = scene_boundary_warnings(new_timeline)
+        spatial_sync_warnings = spatial_video_sync_warnings(
+            project, spec, new_spec, new_timeline=new_timeline
+        )
     except _SceneFileSchemaError as exc:
         assert scene_file is not None
         _scene_file_validation_exit(scene_file, exc.errors)
@@ -13413,6 +13421,7 @@ def scenes_set(
         code="scene_result_clock_changed_overlays_stale",
         change_label="scene change",
     )
+    _add_warnings(result, spatial_sync_warnings)
     click.echo(json.dumps(result, indent=2))
 
 

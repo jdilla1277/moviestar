@@ -232,6 +232,11 @@ the pictures. Source audio routed by a scene's `audio_from` is a separate case. 
 attachment that follows scenes, see the next section.
 
 `scenes set` warns about stored captions remaining at their old positions.
+When moving a spatial scene's start leaves a previously aligned video element
+from the same footage on its old source range, `scenes set` (including
+`--dry-run`) emits a `spatial_video_source_out_of_sync` warning naming the
+scene, element, source times, and realignment command; independently timed
+cutaways and end-only trims produce no mismatch warning.
 Do not interpret the absence of an audio warning as confirmation of sync.
 If shortening or removing a scene would leave an external track starting at
 or after the new ending, the command rejects the whole edit, including in
