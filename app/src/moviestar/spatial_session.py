@@ -39,6 +39,7 @@ class BrowserSession:
         self._stopping = Event()
         self._lock = Lock()
         self._counter = 0
+        self._acknowledged_counter = 0
         self._readers = []
         self._writer = None
         self._paint_cache = PaintCache()
@@ -161,7 +162,10 @@ class BrowserSession:
             if self._profile is not None:
                 self._profile.cleanup()
         if shutdown_error:
-            detail = self._startup.failure_detail() if self._startup else ''
+            detail = self._startup.failure_detail(
+                closing=True,
+                acknowledged_request_id=self._acknowledged_counter or None,
+            ) if self._startup else ''
             raise SpatialLayoutError(shutdown_error + detail)
         if self._startup and not keep_startup:
             self._startup.discard()
@@ -213,6 +217,7 @@ class BrowserSession:
             if not isinstance(response.get('result'), dict):
                 raise SpatialLayoutError('browser session returned an invalid response result')
             self._writer.join(timeout=1)
+            self._acknowledged_counter = self._counter
             self._paint_cache.store(request, response['result'])
             return response['result']
         except BaseException as exc:

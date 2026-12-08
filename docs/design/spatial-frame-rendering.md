@@ -107,10 +107,14 @@ request failures freeze the snapshot before teardown so cleanup signals never
 overwrite failure state. When a persistent session times out, the caller checks
 the snapshot's request ID against the current envelope ID so an earlier
 completed request's heartbeat is labeled as earlier rather than blamed as the
-current stall. Both the one-shot `_run_browser` and persistent `BrowserSession`
-request and shutdown watchdogs surface bounded driver stderr on timeout
-alongside the request/shutdown summary, and `_run_browser` bounds its post-abort
-cleanup wait so an inherited pipe cannot hang cleanup. The 30-second port,
+current stall, and closing after an acknowledged result similarly labels any
+prior request snapshot as the last request observation without reporting its
+pending CDP call. Both the one-shot `_run_browser` and persistent
+`BrowserSession` request and shutdown watchdogs surface bounded UTF-8-tolerant
+driver stderr on timeout alongside the request/shutdown summary, and
+`_run_browser` uses binary pipes and bounds its post-abort cleanup wait so
+undecodable stderr bytes or an inherited pipe cannot replace the timeout or hang
+cleanup. The 30-second port,
 5-second discovery, 60-second request and 4-second shutdown budgets, browser
 selection, output staging and render behavior are unchanged. Signal exits and
 spawn errors are reported promptly instead of becoming generic port timeouts.

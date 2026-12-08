@@ -381,21 +381,23 @@ def _run_browser(request: dict) -> dict:
             if process.poll() is None:
                 process.kill()
 
-    def _decode_chunk(chunk):
+    def _to_bytes(chunk):
         if not chunk:
-            return ''
-        return chunk.decode('utf-8', errors='replace') if isinstance(chunk, bytes) else str(chunk)
+            return b''
+        return bytes(chunk) if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode('utf-8', errors='replace')
 
     def _cleanup_after_abort(process, initial_stderr=None):
         kill_owned_browser(process)
-        chunks = [_decode_chunk(initial_stderr)] if initial_stderr else []
+        captured = _to_bytes(initial_stderr)
         try:
             _, tail_stderr = process.communicate(timeout=_CLEANUP_TIMEOUT)
-            if tail_stderr:
-                chunks.append(_decode_chunk(tail_stderr))
+            tail = _to_bytes(tail_stderr)
+            if tail:
+                captured = tail if not captured or tail.startswith(captured) else captured + tail
         except subprocess.TimeoutExpired as cleanup_exc:
-            if cleanup_exc.stderr:
-                chunks.append(_decode_chunk(cleanup_exc.stderr))
+            tail = _to_bytes(cleanup_exc.stderr)
+            if tail:
+                captured = tail if not captured or tail.startswith(captured) else captured + tail
             kill_owned_browser(process)
             try:
                 process.wait(timeout=1)
@@ -408,7 +410,7 @@ def _run_browser(request: dict) -> dict:
                         pipe.close()
                 except (OSError, ValueError):
                     pass
-        return '\n'.join(c for c in chunks if c)
+        return captured.decode('utf-8', errors='replace')
 
     startup = StartupDiagnostics()
     retained = False
@@ -417,12 +419,14 @@ def _run_browser(request: dict) -> dict:
         try:
             # The parent owns both the profile and a separate process group, so a
             # timed-out/crashed Node driver cannot strand Chrome or its profile.
+            # Binary pipes prevent undecodable stderr bytes or truncated UTF-8 at
+            # termination from replacing a timeout with UnicodeDecodeError.
             with TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True) as profile:
                 process = subprocess.Popen([node, str(script), chrome, profile, startup.argument], stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=os.name == 'posix')
                 try:
-                    stdout, stderr = process.communicate(input=json.dumps(request), timeout=60)
+                    stdout, stderr = process.communicate(input=json.dumps(request).encode('utf-8'), timeout=60)
                 except subprocess.TimeoutExpired as exc:
                     timeout_stderr = _cleanup_after_abort(process, exc.stderr)
                     raise
@@ -438,7 +442,8 @@ def _run_browser(request: dict) -> dict:
             extra = f': {excerpt}' if excerpt else ''
             raise SpatialLayoutError(f"browser layout failed: {exc}{extra}{startup.failure_detail()}") from exc
         if process.returncode:
-            detail = stderr.strip().splitlines()[-1] if stderr.strip() else 'unknown browser error'
+            stderr_text = _to_bytes(stderr).decode('utf-8', errors='replace').strip()
+            detail = stderr_text.splitlines()[-1] if stderr_text else 'unknown browser error'
             retained = True
             raise SpatialLayoutError(f"browser layout failed: {detail}{startup.failure_detail()}")
         try:

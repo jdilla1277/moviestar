@@ -404,3 +404,109 @@ time.sleep(30)
     message = str(exc_info.value)
     assert 'EOF_SHUTDOWN_MARKER' in message
     assert len(json.dumps({'error': message, 'command': 'watch'})) < 2000
+
+
+def test_oneshot_timeout_tolerates_undecodable_and_truncated_utf8_stderr(tmp_path, monkeypatch):
+    import moviestar.spatial_layout as layout
+
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    driver = tmp_path / 'spatial_browser.mjs'
+    driver.write_text('''
+import json, sys, time
+from pathlib import Path
+trace = Path(next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--startup-diagnostics=')))
+trace.write_text(json.dumps({
+    'phase': 'ready',
+    'elapsed_ms': 12,
+    'request': {'index': 1, 'id': None, 'stage': 'render', 'elapsed_ms': 250},
+}))
+sys.stderr.buffer.write(b'\\xffUNDECODABLE_STDERR_MARKER\\xe8\\xa8')
+sys.stderr.buffer.flush()
+time.sleep(30)
+''')
+    original = subprocess.Popen
+
+    class ShortDeadline(original):
+        def communicate(self, input=None, timeout=None):
+            return super().communicate(input=input, timeout=0.4 if timeout == 60 else timeout)
+
+    monkeypatch.setattr(layout.subprocess, 'Popen', ShortDeadline)
+    monkeypatch.setattr(layout, '_chrome_path', lambda: '/unused-chrome')
+    monkeypatch.setattr(layout.shutil, 'which', lambda name: sys.executable)
+    monkeypatch.setattr(layout, 'files', lambda package: tmp_path)
+
+    trace_path = None
+    try:
+        with pytest.raises(SpatialLayoutError, match='timed out') as exc_info:
+            layout._run_browser({})
+        message = str(exc_info.value)
+        assert 'UNDECODABLE_STDERR_MARKER' in message
+        assert 'startup diagnostics: ' in message
+        trace_path = Path(message.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert trace_path.is_file()
+        evidence = json.loads(trace_path.read_text())
+        assert evidence['phase'] == 'ready'
+        assert evidence['request']['stage'] == 'render'
+    finally:
+        if trace_path and trace_path.parent.exists():
+            shutil.rmtree(trace_path.parent, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process stop/kill control')
+def test_session_shutdown_timeout_after_acknowledged_request_omits_stale_pending_cdp(tmp_path, monkeypatch):
+    import moviestar.spatial_session as sessions
+
+    if not shutil.which('node'):
+        pytest.skip('Node is required')
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    chrome = tmp_path / 'chrome'
+    _write_fake_chrome(chrome, ignore_sigterm=False)
+    preload = tmp_path / 'slow-ack-then-close.mjs'
+    preload.write_text('''
+globalThis.fetch = async () => Response.json([{type: 'page', webSocketDebuggerUrl: 'ws://owned-target'}]);
+globalThis.WebSocket = class extends EventTarget {
+  static OPEN = 1;
+  constructor() { super(); this.readyState = 1; queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+  send(data) {
+    const {id, method} = JSON.parse(data);
+    const delay = method === 'Runtime.evaluate' ? 420 : 0;
+    const result = method === 'Runtime.evaluate'
+      ? {result: {value: {boxes: [], diagnostics: [], scene_layout: {}, video_planes: [], media_planes: []}}}
+      : {};
+    setTimeout(() => this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({id, result})})), delay);
+  }
+  close() {}
+};
+''')
+    monkeypatch.setenv('NODE_OPTIONS', '--import=' + preload.as_uri())
+    monkeypatch.setattr(sessions, '_chrome_path', lambda: str(chrome))
+    monkeypatch.setattr(sessions, '_REQUEST_TIMEOUT', 2.0)
+    monkeypatch.setattr(sessions, '_SHUTDOWN_TIMEOUT', 0.4)
+
+    trace_path = None
+    session = sessions.BrowserSession()
+    try:
+        with session:
+            # Request 1 takes 420ms (>250ms heartbeat), leaving a pending CDP heartbeat on disk.
+            assert session.run({'canvas': {'width': 320, 'height': 180}})['boxes'] == []
+            snapshot_before_close = json.loads(session._startup.path.read_text())
+            assert snapshot_before_close['request']['id'] == 1
+            assert snapshot_before_close['request']['cdp']['pending_method'] == 'Runtime.evaluate'
+            os.kill(session._process.pid, signal.SIGSTOP)
+            with pytest.raises(SpatialLayoutError, match='shutdown timed out') as exc_info:
+                session.close()
+        message = str(exc_info.value)
+        assert 'last request observation=#1' in message
+        assert 'pending=' not in message
+        trace_path = Path(message.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert trace_path.is_file()
+    finally:
+        if session._process is not None:
+            try:
+                os.kill(session._process.pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        if trace_path and trace_path.parent.exists():
+            shutil.rmtree(trace_path.parent, ignore_errors=True)
