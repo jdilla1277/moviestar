@@ -291,6 +291,7 @@ from moviestar.transcribe import (
     resolve_cached_model,
     transcribe_file,
     transcribe_ranges,
+    unreliable_vocabulary_replacements,
 )
 from moviestar.feedback import feedback
 from moviestar.subscribe import subscribe as subscribe_command
@@ -4125,6 +4126,10 @@ def retranscribe(
     words inside the window are replaced and the rest are kept, so windows
     can be added one at a time.
 
+    If a window returns only vocabulary terms and leaves prior words in a
+    flagged coverage gap, the command reports an error and keeps the
+    stored transcript. Retry without --vocabulary.
+
     Walks up to find the nearest ``moviestar/`` workspace, so it
     works from any subdir of the project.
     """
@@ -4246,6 +4251,15 @@ def retranscribe(
                     windows,
                     source_duration=float(source["duration"]["seconds"]),
                     **whisper_options,
+                )
+            diagnostics = unreliable_vocabulary_replacements(transcript, ranged_transcript)
+            if diagnostics:
+                _error_exit_with_hint(
+                    "retranscribe",
+                    "Whisper returned only vocabulary terms in a range with "
+                    "missing speech coverage. The stored transcript was preserved.",
+                    "Retry the requested ranges without --vocabulary.",
+                    diagnostics=diagnostics,
                 )
             transcript = merge_range_transcript(
                 transcript, ranged_transcript,

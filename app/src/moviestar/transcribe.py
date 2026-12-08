@@ -12,9 +12,12 @@ every word's `speaker` field is `None`.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import time
+import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -1036,6 +1039,69 @@ def _seconds(entry: dict, key: str) -> float:
     return float(entry[key]["seconds"])
 
 
+def _word_midpoint(word: dict) -> float:
+    return (_seconds(word, "start") + _seconds(word, "end")) / 2
+
+
+def _vocabulary_tokens(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()))
+
+
+def _contains_only_vocabulary(words: list[dict], phrases: set[tuple[str, ...]]) -> bool:
+    tokens = _vocabulary_tokens(" ".join(word["text"] for word in words))
+    # Track every valid phrase boundary so terms can share a prefix.
+    boundaries = {0}
+    for start in range(len(tokens)):
+        if start in boundaries:
+            boundaries.update(
+                start + len(phrase) for phrase in phrases
+                if tokens[start:start + len(phrase)] == phrase
+            )
+    return bool(tokens) and len(tokens) in boundaries
+
+
+def unreliable_vocabulary_replacements(base: dict | None, ranged: dict) -> list[dict]:
+    """Find prompt-only windows that would delete prior words in coverage gaps."""
+    vocabulary = ranged.get("vocabulary") or []
+    if not base or not base.get("words") or not vocabulary:
+        return []
+    coverage_warnings = [
+        warning for warning in ranged.get("warnings") or []
+        if warning.get("code") == "speech_energy_without_words"
+    ]
+    if not coverage_warnings:
+        return []
+
+    phrases = {_vocabulary_tokens(term) for term in vocabulary} - {()}
+    existing_midpoints = sorted(_word_midpoint(word) for word in base["words"])
+    diagnostics = []
+    for window in ranged["transcribed_ranges"]:
+        start, end = _seconds(window, "from"), _seconds(window, "to")
+        gaps = []
+        for warning in coverage_warnings:
+            gap_start = max(start, _seconds(warning, "from"))
+            gap_end = min(end, _seconds(warning, "to"))
+            first = bisect_left(existing_midpoints, gap_start)
+            if first < len(existing_midpoints) and existing_midpoints[first] < gap_end:
+                gaps.append(warning)
+        if not gaps:
+            continue
+
+        words = [word for word in ranged["words"] if start <= _word_midpoint(word) < end]
+        if _contains_only_vocabulary(words, phrases):
+            diagnostics.append({
+                "code": "unreliable_vocabulary_replacement",
+                "severity": "error",
+                "source_id": ranged["source_id"],
+                "from": window["from"],
+                "to": window["to"],
+                "vocabulary": vocabulary,
+                "replacement_word_count": len(words),
+                "coverage_warnings": gaps,
+            })
+    return diagnostics
+
+
 def _outside_windows_warnings(
     warnings: list[dict], windows: list[tuple[float, float]]
 ) -> list[dict]:
@@ -1082,7 +1148,7 @@ def merge_range_transcript(base: dict | None, ranged: dict) -> dict:
     ]
 
     def outside(entry: dict) -> bool:
-        middle = (_seconds(entry, "start") + _seconds(entry, "end")) / 2
+        middle = _word_midpoint(entry)
         return not any(start <= middle < end for start, end in windows)
 
     kept_words = [w for w in base.get("words") or [] if outside(w)]
@@ -1096,7 +1162,7 @@ def merge_range_transcript(base: dict | None, ranged: dict) -> dict:
         for p_start, p_end in pieces:
             piece_words = [
                 w for w in kept_words
-                if p_start <= (_seconds(w, "start") + _seconds(w, "end")) / 2 <= p_end
+                if p_start <= _word_midpoint(w) <= p_end
             ]
             if piece_words:
                 segments.append(

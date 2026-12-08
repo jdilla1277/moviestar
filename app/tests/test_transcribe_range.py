@@ -488,8 +488,9 @@ class TestCli:
         assert on_disk["backend"] == "imported-captions"
         assert on_disk["coverage"] == "full"
 
+    @pytest.mark.parametrize("vocabulary_args", [[], ["--vocabulary", "new"]])
     def test_retranscribe_range_merges_into_the_existing_transcript(
-        self, loaded_project, test_video, tmp_path, fake_whisper
+        self, loaded_project, test_video, tmp_path, fake_whisper, vocabulary_args
     ):
         loaded_project(test_video, frames=False)
         inject_synthetic_transcript(
@@ -503,7 +504,7 @@ class TestCli:
             cli,
             [
                 "retranscribe", "--model", "tiny", "--no-speech-check",
-                "--range", "1", "1.5", "--quiet",
+                "--range", "1", "1.5", "--quiet", *vocabulary_args,
             ],
         )
 
@@ -515,6 +516,72 @@ class TestCli:
             (tmp_path / "moviestar" / "transcripts" / "src_0.json").read_text()
         )
         assert _words(on_disk) == [("keep", 0.1), ("new", pytest.approx(1.1))]
+
+    @pytest.mark.parametrize("prompt_only", [True, False])
+    def test_retranscribe_range_checks_vocabulary_against_coverage(
+        self, loaded_project, speech_wav, tmp_path, fake_whisper, prompt_only
+    ):
+        video = tmp_path / "synthetic.mp4"
+        _ffmpeg(
+            "-f", "lavfi", "-i", "color=size=160x120:rate=10:duration=16",
+            "-stream_loop", "-1", "-i", speech_wav,
+            "-c:v", "libx264", "-c:a", "aac", "-shortest", str(video),
+        )
+        loaded_project(video, frames=False)
+        original = [
+            ("before", 0.1, 0.3),
+            ("prior", 2, 2.3),
+            ("speech", 8, 8.3),
+            ("here", 12, 12.3),
+            ("after", 15.2, 15.5),
+        ]
+        inject_synthetic_transcript(
+            tmp_path, [make_word(*w) for w in original],
+            [make_segment(*w) for w in original],
+        )
+        project_dir = tmp_path / "moviestar"
+        transcript_path = project_dir / "transcripts" / "src_0.json"
+        project_path = project_dir / "project.json"
+        transcript_before = transcript_path.read_bytes()
+        project_before = project_path.read_bytes()
+        _FakeWhisper.words = [("FLOCK,", 0.1, 0.3), ("Atlanta.", 0.4, 0.6)]
+        if not prompt_only:
+            _FakeWhisper.words.insert(1, ("visited", 0.3, 0.4))
+
+        result = CliRunner().invoke(
+            cli,
+            [
+                "retranscribe", "--model", "tiny", "--no-speech-check",
+                "--range", "1", "15", "--vocabulary", "Flock,Atlanta", "--quiet",
+            ],
+        )
+
+        assert fake_whisper.windows == [pytest.approx(14.0)]
+        assert "Flock, Atlanta" in fake_whisper.options[0]["initial_prompt"]
+        data = json.loads(result.stdout)
+        if prompt_only:
+            assert result.exit_code == 1, data
+            assert_error_envelope(data, command="retranscribe")
+            [diagnostic] = data["diagnostics"]
+            assert diagnostic["code"] == "unreliable_vocabulary_replacement"
+            assert diagnostic["source_id"] == "src_0"
+            assert (diagnostic["from"]["seconds"], diagnostic["to"]["seconds"]) == (1, 15)
+            assert diagnostic["replacement_word_count"] == 2
+            assert diagnostic["coverage_warnings"][0]["code"] == "speech_energy_without_words"
+            assert transcript_path.read_bytes() == transcript_before
+            assert project_path.read_bytes() == project_before
+        else:
+            assert result.exit_code == 0, data
+            assert data["status"] == "retranscribed"
+            assert data["warnings"][0]["code"] == "speech_energy_without_words"
+            on_disk = json.loads(transcript_path.read_bytes())
+            assert _words(on_disk) == [
+                ("before", 0.1), ("FLOCK,", 1.1), ("visited", 1.3),
+                ("Atlanta.", 1.4), ("after", 15.2),
+            ]
+            previous_words = json.loads(transcript_before)["words"]
+            assert on_disk["words"][0] == previous_words[0]
+            assert on_disk["words"][-1] == previous_words[-1]
 
 
 @pytest.mark.parametrize("command", ["load", "retranscribe"])
