@@ -115,3 +115,49 @@ def test_mask_arithmetic_is_bounded_by_visible_media_area(tmp_path,composition,m
     monkeypatch.setattr(compositor,'_accumulate',accumulate)
     spatial_render._compose(tmp_path,canvas,planes,videos,tmp_path/'actual.png')
     assert sum(areas)==3*(10*7+8*4)
+
+
+def test_realistic_opaque_colored_and_overlapping_masks_match_ffmpeg(tmp_path):
+    from moviestar.spatial_paint import PaintCache
+    from tests.test_spatial_paint_cache import request
+
+    width, height = 41, 31
+    rng = np.random.default_rng(20261207)
+    base = np.zeros((height, width, 3), dtype=np.uint8)
+    base[:6, :] = [18, 34, 56]          # Pure background header band.
+    base[20:26, 8:33] = [240, 120, 15]  # Colored foreground caption fill/stroke.
+
+    white0 = base.copy()
+    white0[6:28, 2:27] = 255            # Pure opaque single-plane video region.
+    white0[20:26, 8:27] = [255, 140, 90]  # Per-channel colored partial mask over base.
+
+    white1 = base.copy()
+    white1[10:29, 18:39] = 255          # Overlaps plane 0 on [10:28, 18:27]!
+    white1[20:26, 18:33] = [245, 200, 40]
+
+    _write_png(tmp_path / 'base.png', base)
+    _write_png(tmp_path / 'video0-white.png', white0)
+    _write_png(tmp_path / 'video1-white.png', white1)
+
+    planes = [
+        {'id': 'video0', 'path': ['scene', 'video0'], 'rect': {'x': -5, 'y': 4, 'width': 35, 'height': 26}},
+        {'id': 'video1', 'path': ['scene', 'video1'], 'rect': {'x': 16, 'y': 8, 'width': 28, 'height': 25}},
+    ]
+    canvas = {'width': width, 'height': height}
+    cache = PaintCache()
+    cache.store(request(tmp_path), {'video_planes': planes, 'diagnostics': []})
+
+    for step in range(3):
+        src0 = tmp_path / f'src0-{step}.png'
+        src1 = tmp_path / f'src1-{step}.png'
+        _write_png(src0, rng.integers(0, 256, (19, 23, 3), dtype=np.uint8))
+        _write_png(src1, rng.integers(0, 256, (17, 21, 3), dtype=np.uint8))
+        videos = {'video0': {'decoded': src0}, 'video1': {'decoded': src1}}
+        expected = tmp_path / f'expected-{step}.png'
+        actual_uncached = tmp_path / f'uncached-{step}.png'
+        REFERENCE(tmp_path, canvas, planes, videos, expected)
+        spatial_render._compose(tmp_path, canvas, planes, videos, actual_uncached)
+        cached_frame = spatial_render._compose(tmp_path, canvas, planes, videos, None, paint_cache=cache)
+        expected_rgb = _rgb(expected)
+        assert np.array_equal(_rgb(actual_uncached), expected_rgb)
+        assert np.array_equal(cached_frame.to_ndarray(format='rgb24'), expected_rgb)

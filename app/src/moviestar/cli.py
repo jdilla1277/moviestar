@@ -291,6 +291,7 @@ from moviestar.transcribe import (
     resolve_cached_model,
     transcribe_file,
     transcribe_ranges,
+    unreliable_vocabulary_replacements,
 )
 from moviestar.feedback import feedback
 from moviestar.subscribe import subscribe as subscribe_command
@@ -4125,6 +4126,10 @@ def retranscribe(
     words inside the window are replaced and the rest are kept, so windows
     can be added one at a time.
 
+    If a window echoes the vocabulary prompt or its terms and leaves prior
+    words in a flagged coverage gap, the command reports an error and keeps
+    the stored transcript. Retry without --vocabulary.
+
     Walks up to find the nearest ``moviestar/`` workspace, so it
     works from any subdir of the project.
     """
@@ -4246,6 +4251,15 @@ def retranscribe(
                     windows,
                     source_duration=float(source["duration"]["seconds"]),
                     **whisper_options,
+                )
+            diagnostics = unreliable_vocabulary_replacements(transcript, ranged_transcript)
+            if diagnostics:
+                _error_exit_with_hint(
+                    "retranscribe",
+                    "Whisper echoed the vocabulary prompt or its terms in a range with "
+                    "missing speech coverage. The stored transcript was preserved.",
+                    "Retry the requested ranges without --vocabulary.",
+                    diagnostics=diagnostics,
                 )
             transcript = merge_range_transcript(
                 transcript, ranged_transcript,
@@ -13184,6 +13198,26 @@ def scenes_set(
     scene's start warns with ``spatial_video_source_out_of_sync`` when a
     previously aligned video element using the same footage stays on its old
     source range; independently timed cutaways and end-only trims stay quiet.
+
+    Frame alignment (native preview): scene ranges keep up to 12 fractional
+    digits. Rounding a cut to milliseconds can move the boundary off the
+    output frame grid and trigger a ``native_scene_boundary_off_grid`` warning
+    (for example, frame 1019 at 30 fps starts at 1019 / 30 = 33.966666... s,
+    so ``0:00:33.967`` is off-grid while ``0:00:33.966666666667`` stays on the
+    frame grid). Author precise boundaries from the start, or use
+    ``suggested`` from the ``native_scene_boundary_off_grid`` warning; timing
+    is never snapped automatically. ``suggested`` is on the finished
+    composition's ``result`` clock, not a source timestamp: copy
+    ``suggested.text`` directly into ``--to`` / ``slots[*].to`` only for the
+    first scene when ``from`` is ``0:00:00``; otherwise adjust ``to`` to
+    ``slot_from + (suggested.seconds - scene_result_start)`` so the scene end
+    lands on ``suggested``. The same precise timecode string works in scene
+    JSON files and repeated flags:
+
+    \b
+      moviestar scenes set --canvas short --scene intro=single \\
+        --slot intro:main=holden --from 0:00:00 --to 0:00:33.966666666667 \\
+        --audio-from intro=holden --dry-run
     """
     flag_input_used = bool(
         scene_args
