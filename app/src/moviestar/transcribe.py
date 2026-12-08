@@ -1087,10 +1087,10 @@ def unreliable_vocabulary_replacements(base: dict | None, ranged: dict) -> list[
         if not gaps:
             continue
 
-        # Segment text keeps the decoder's original spacing, including terms
-        # that span multiple timed entries in scripts written without spaces.
-        tokens = _vocabulary_tokens(" ".join(
-            segment["text"] for segment in ranged["segments"]
+        # Preserve the decoder's whitespace even across segments. A boundary
+        # can split a single term, while an actual space still separates words.
+        tokens = _vocabulary_tokens("".join(
+            (segment["text"] or "") for segment in ranged["segments"]
             if start <= _midpoint(segment) < end
         ))
         if tokens == prompt_tokens or _contains_only_vocabulary(tokens, phrases):

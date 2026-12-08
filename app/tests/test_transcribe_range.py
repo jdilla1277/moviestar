@@ -38,7 +38,7 @@ class _FakeWhisper:
     """Answers every window with the same window-relative words."""
 
     words: list[tuple[str, float, float]] = []
-    segment_text: str | None = None
+    segments: list[tuple[str, list[tuple[str, float, float]]]] = []
     windows: list[float] = []
     instances: list = []
     options: list[dict] = []
@@ -57,9 +57,9 @@ class _FakeWhisper:
                 self.word, self.start, self.end, self.probability = text, start, end, 0.9
 
         class _Segment:
-            def __init__(self, words, text):
+            def __init__(self, text, words):
                 self.words = [_Word(*w) for w in words]
-                self.text = text if text is not None else " ".join(w[0] for w in words)
+                self.text = text
                 self.start = words[0][1]
                 self.end = words[-1][2]
 
@@ -67,7 +67,10 @@ class _FakeWhisper:
             duration = seconds
             language = "en"
 
-        return iter([_Segment(self.words, self.segment_text)] if self.words else []), _Info()
+        segments = self.segments
+        if not segments and self.words:
+            segments = [(" ".join(word[0] for word in self.words), self.words)]
+        return (_Segment(text, words) for text, words in segments), _Info()
 
 
 @pytest.fixture
@@ -75,7 +78,7 @@ def fake_whisper(monkeypatch):
     import faster_whisper
 
     _FakeWhisper.words = [("hello", 0.5, 0.9), ("there", 1.0, 1.4)]
-    _FakeWhisper.segment_text = None
+    _FakeWhisper.segments = []
     _FakeWhisper.windows = []
     _FakeWhisper.instances = []
     _FakeWhisper.options = []
@@ -519,7 +522,9 @@ class TestCli:
         )
         assert _words(on_disk) == [("keep", 0.1), ("new", pytest.approx(1.1))]
 
-    @pytest.mark.parametrize("case", ["terms-only", "full-prompt", "split-term", "speech"])
+    @pytest.mark.parametrize("case", [
+        "terms-only", "full-prompt", "split-term", "split-segments", "speech", "english-boundary",
+    ])
     def test_retranscribe_range_checks_vocabulary_against_coverage(
         self, loaded_project, speech_wav, tmp_path, fake_whisper, case
     ):
@@ -546,22 +551,30 @@ class TestCli:
         project_path = project_dir / "project.json"
         transcript_before = transcript_path.read_bytes()
         project_before = project_path.read_bytes()
-        vocabulary = "東京都" if case == "split-term" else "Flock,Atlanta"
+        vocabulary = "Flock,Atlanta"
+        fake_whisper.words = [("FLOCK,", 0.1, 0.3), ("Atlanta.", 0.4, 0.6)]
+        if case == "speech":
+            fake_whisper.words.insert(1, ("visited", 0.3, 0.4))
+        elif case in {"split-term", "split-segments"}:
+            vocabulary = "東京都"
+            fake_whisper.words = [("東京", 0.1, 0.3), ("都", 0.4, 0.6)]
+            fake_whisper.segments = [("東京都。", fake_whisper.words)]
+            if case == "split-segments":
+                fake_whisper.segments = [("東京", fake_whisper.words[:1]), ("都。", fake_whisper.words[1:])]
+        elif case == "english-boundary":
+            vocabulary = "NewYork"
+            fake_whisper.words = [("New", 0.1, 0.3), ("York", 0.4, 0.6)]
+            fake_whisper.segments = [("New", fake_whisper.words[:1]), (" York", fake_whisper.words[1:])]
+
         prompt = (
             "This recording mentions the following names and terms: "
             + vocabulary.replace(",", ", ") + "."
         )
-        fake_whisper.words = [("FLOCK,", 0.1, 0.3), ("Atlanta.", 0.4, 0.6)]
-        if case == "speech":
-            fake_whisper.words.insert(1, ("visited", 0.3, 0.4))
-        elif case == "full-prompt":
+        if case == "full-prompt":
             fake_whisper.words = [
                 (word, index * 0.1, (index + 1) * 0.1)
                 for index, word in enumerate(prompt.split())
             ]
-        elif case == "split-term":
-            fake_whisper.words = [("東京", 0.1, 0.3), ("都", 0.4, 0.6)]
-            fake_whisper.segment_text = "東京都。"
 
         result = CliRunner().invoke(
             cli,
@@ -574,7 +587,7 @@ class TestCli:
         assert fake_whisper.windows == [pytest.approx(14.0)]
         assert fake_whisper.options[0]["initial_prompt"] == prompt
         data = json.loads(result.stdout)
-        if case != "speech":
+        if case not in {"speech", "english-boundary"}:
             assert result.exit_code == 1, data
             assert_error_envelope(data, command="retranscribe")
             [diagnostic] = data["diagnostics"]
@@ -590,10 +603,11 @@ class TestCli:
             assert data["status"] == "retranscribed"
             assert data["warnings"][0]["code"] == "speech_energy_without_words"
             on_disk = json.loads(transcript_path.read_bytes())
-            assert _words(on_disk) == [
-                ("before", 0.1), ("FLOCK,", 1.1), ("visited", 1.3),
-                ("Atlanta.", 1.4), ("after", 15.2),
-            ]
+            replacement_words = (
+                [("New", 1.1), ("York", 1.4)] if case == "english-boundary"
+                else [("FLOCK,", 1.1), ("visited", 1.3), ("Atlanta.", 1.4)]
+            )
+            assert _words(on_disk) == [("before", 0.1), *replacement_words, ("after", 15.2)]
             previous_words = json.loads(transcript_before)["words"]
             assert on_disk["words"][0] == previous_words[0]
             assert on_disk["words"][-1] == previous_words[-1]
