@@ -27,6 +27,7 @@ AI agents. Start with the path that matches your task:
   and source-blind editing evidence.
 - [CI media setup](ci-media-setup.md) — Ubuntu FFmpeg package provenance,
   verified download caching, setup deadlines and failure-path checks.
+- [v0.9.0 release notes](releases/v0.9.0.md) — editable spatial scenes, responsive layouts and local preview.
 - [v0.8.6 release notes](releases/v0.8.6.md) — reliable cut boundaries, consistent
   caption colors, bounded loudness reads and expanded Cloud workflows.
 - [v0.8.5 release notes](releases/v0.8.5.md) — truthful frame clocks, complete
