@@ -38,7 +38,11 @@ def _capability(command, endpoint, credential, action):
         _fail('edits_unavailable')
     if action and value.get(action + '_available') is not True:
         _fail('edits_unavailable')
-    return {**value, **({'rendering': body['rendering']} if isinstance(body.get('rendering'), dict) else {})}
+    return {
+        **value,
+        **({'rendering': body['rendering']} if isinstance(body.get('rendering'), dict) else {}),
+        **({'audio_inspection': body['audio_inspection']} if isinstance(body.get('audio_inspection'), dict) else {}),
+    }
 
 
 def _service_error(body, **extra):

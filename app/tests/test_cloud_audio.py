@@ -355,3 +355,91 @@ def test_cloud_audio_inspect_cancel(tmp_path):
         assert json.loads(res.output)['job']['state'] == 'cancelled'
     finally:
         server.shutdown()
+
+
+def test_cloud_audio_inspect_show_cancelled_and_non_empty_headers(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+    mode = {'kind': 'cancelled'}
+
+    def handle(method, path, headers, raw):
+        if method == 'GET' and path.endswith(f'/audio-inspections/{JOB}'):
+            if mode['kind'] == 'cancelled':
+                j = _job('cancelled')
+                return 200, {'Content-Type': 'application/json'}, json.dumps({
+                    'job': j, 'project_id': PROJECT, 'revision_id': REVISION, 'current_revision': REVISION,
+                }).encode()
+            j = _job('succeeded', wav)
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': j, 'project_id': PROJECT, 'revision_id': REVISION, 'current_revision': REVISION,
+                'report': {'artifact': {'size_bytes': len(wav), 'sha256': sha}},
+            }).encode()
+        if method == 'POST' and path.endswith('/download'):
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': _job('succeeded', wav),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {
+                    'method': 'GET',
+                    'url': f'{base}/storage/section.wav',
+                    'required_headers': {'X-Injected': 'bad'},
+                    'expires_at': expires,
+                },
+            }).encode()
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        cancelled = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(tmp_path / 'c')],
+            env=_env(tmp_path, base),
+        )
+        assert cancelled.exit_code == 1
+        assert json.loads(cancelled.output)['error']['code'] == 'audio_inspection_cancelled'
+
+        mode['kind'] = 'bad_headers'
+        bad_headers = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(tmp_path / 'h')],
+            env=_env(tmp_path, base),
+        )
+        assert bad_headers.exit_code == 1
+        assert json.loads(bad_headers.output)['error']['code'] == 'invalid_response'
+    finally:
+        server.shutdown()
+
+
+def test_cloud_edits_capabilities_preserves_audio_inspection_block(tmp_path):
+    def handle(method, path, headers, raw):
+        assert method == 'GET' and path == '/api/v1/account/cloud/capabilities'
+        return 200, {'Content-Type': 'application/json'}, json.dumps({
+            'contract_version': 'm33.3-personal-projects-1',
+            'project_access': 'owner_only',
+            'operations': ['projects:read'],
+            'editing': {'contract_version': 'cloud-editing-v1', 'read_available': True, 'validation_available': True},
+            'rendering': {'contract_version': 'personal-preview-1', 'submission_available': True},
+            'audio_inspection': {
+                'contract_version': 'personal-audio-inspection-1',
+                'profile': 'audio-inspection-pcm-v1',
+                'submission_available': True,
+                'max_processing_ms': 300000,
+                'max_output_bytes': 67108864,
+            },
+        }).encode()
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        res = runner.invoke(cli, ['cloud', 'edits', 'capabilities'], env=_env(tmp_path, base))
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert payload['audio_inspection']['profile'] == 'audio-inspection-pcm-v1'
+        assert payload['audio_inspection']['max_output_bytes'] == 67108864
+    finally:
+        server.shutdown()

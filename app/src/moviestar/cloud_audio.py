@@ -162,7 +162,7 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
             or dl.get('size_bytes') != artifact['size_bytes']
             or dl.get('sha256') != artifact['sha256']
             or not isinstance(grant, dict) or grant.get('method') != 'GET'
-            or not isinstance(grant.get('required_headers'), dict)
+            or grant.get('required_headers') != {}
             or not isinstance(grant.get('url'), str) or not isinstance(grant.get('expires_at'), str)):
         fail('invalid_response', 'The audio inspection download grant did not match the verified WAV artifact.')
 
@@ -183,7 +183,7 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
         sha = hashlib.sha256()
         size = 0
         header = bytearray()
-        req = Request(grant['url'], headers=dict(grant['required_headers']))
+        req = Request(grant['url'])
         with os.fdopen(fd, 'wb') as out_stream, build_opener(_NoRedirectHandler()).open(req, timeout=120) as response:
             if response.status != 200 or response.headers.get_content_type() != 'audio/wav':
                 raise ValueError('Unexpected audio transfer')
@@ -226,10 +226,12 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
             wav_path.unlink(missing_ok=True)
         fail('download_failed', 'The verified WAV or report could not be saved. Reopen the same job ID to retry without creating new work.')
     finally:
-        if wav_temp is not None:
-            wav_temp.unlink(missing_ok=True)
-        if report_temp is not None:
-            report_temp.unlink(missing_ok=True)
+        for temp_path in (wav_temp, report_temp):
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def register_audio(cloud):
@@ -329,7 +331,8 @@ def register_audio(cloud):
             return
         job = body['job']
         if job['state'] in ('failed', 'cancelled'):
-            fail(job.get('failure_code') or 'audio_inspection_failed',
+            fallback = 'audio_inspection_cancelled' if job['state'] == 'cancelled' else 'audio_inspection_failed'
+            fail(job.get('failure_code') or fallback,
                  'This audio inspection job ended without an artifact. Review the failure before deliberately requesting new work.',
                  job=job)
         if job['state'] != 'succeeded':
