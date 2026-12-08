@@ -38,6 +38,7 @@ class _FakeWhisper:
     """Answers every window with the same window-relative words."""
 
     words: list[tuple[str, float, float]] = []
+    segment_text: str | None = None
     windows: list[float] = []
     instances: list = []
     options: list[dict] = []
@@ -56,9 +57,9 @@ class _FakeWhisper:
                 self.word, self.start, self.end, self.probability = text, start, end, 0.9
 
         class _Segment:
-            def __init__(self, words):
+            def __init__(self, words, text):
                 self.words = [_Word(*w) for w in words]
-                self.text = " ".join(w[0] for w in words)
+                self.text = text if text is not None else " ".join(w[0] for w in words)
                 self.start = words[0][1]
                 self.end = words[-1][2]
 
@@ -66,7 +67,7 @@ class _FakeWhisper:
             duration = seconds
             language = "en"
 
-        return iter([_Segment(self.words)] if self.words else []), _Info()
+        return iter([_Segment(self.words, self.segment_text)] if self.words else []), _Info()
 
 
 @pytest.fixture
@@ -74,6 +75,7 @@ def fake_whisper(monkeypatch):
     import faster_whisper
 
     _FakeWhisper.words = [("hello", 0.5, 0.9), ("there", 1.0, 1.4)]
+    _FakeWhisper.segment_text = None
     _FakeWhisper.windows = []
     _FakeWhisper.instances = []
     _FakeWhisper.options = []
@@ -517,9 +519,9 @@ class TestCli:
         )
         assert _words(on_disk) == [("keep", 0.1), ("new", pytest.approx(1.1))]
 
-    @pytest.mark.parametrize("prompt_only", [True, False])
+    @pytest.mark.parametrize("case", ["terms-only", "full-prompt", "split-term", "speech"])
     def test_retranscribe_range_checks_vocabulary_against_coverage(
-        self, loaded_project, speech_wav, tmp_path, fake_whisper, prompt_only
+        self, loaded_project, speech_wav, tmp_path, fake_whisper, case
     ):
         video = tmp_path / "synthetic.mp4"
         _ffmpeg(
@@ -544,29 +546,42 @@ class TestCli:
         project_path = project_dir / "project.json"
         transcript_before = transcript_path.read_bytes()
         project_before = project_path.read_bytes()
-        _FakeWhisper.words = [("FLOCK,", 0.1, 0.3), ("Atlanta.", 0.4, 0.6)]
-        if not prompt_only:
-            _FakeWhisper.words.insert(1, ("visited", 0.3, 0.4))
+        vocabulary = "東京都" if case == "split-term" else "Flock,Atlanta"
+        prompt = (
+            "This recording mentions the following names and terms: "
+            + vocabulary.replace(",", ", ") + "."
+        )
+        fake_whisper.words = [("FLOCK,", 0.1, 0.3), ("Atlanta.", 0.4, 0.6)]
+        if case == "speech":
+            fake_whisper.words.insert(1, ("visited", 0.3, 0.4))
+        elif case == "full-prompt":
+            fake_whisper.words = [
+                (word, index * 0.1, (index + 1) * 0.1)
+                for index, word in enumerate(prompt.split())
+            ]
+        elif case == "split-term":
+            fake_whisper.words = [("東京", 0.1, 0.3), ("都", 0.4, 0.6)]
+            fake_whisper.segment_text = "東京都。"
 
         result = CliRunner().invoke(
             cli,
             [
                 "retranscribe", "--model", "tiny", "--no-speech-check",
-                "--range", "1", "15", "--vocabulary", "Flock,Atlanta", "--quiet",
+                "--range", "1", "15", "--vocabulary", vocabulary, "--quiet",
             ],
         )
 
         assert fake_whisper.windows == [pytest.approx(14.0)]
-        assert "Flock, Atlanta" in fake_whisper.options[0]["initial_prompt"]
+        assert fake_whisper.options[0]["initial_prompt"] == prompt
         data = json.loads(result.stdout)
-        if prompt_only:
+        if case != "speech":
             assert result.exit_code == 1, data
             assert_error_envelope(data, command="retranscribe")
             [diagnostic] = data["diagnostics"]
             assert diagnostic["code"] == "unreliable_vocabulary_replacement"
             assert diagnostic["source_id"] == "src_0"
             assert (diagnostic["from"]["seconds"], diagnostic["to"]["seconds"]) == (1, 15)
-            assert diagnostic["replacement_word_count"] == 2
+            assert diagnostic["replacement_word_count"] == len(fake_whisper.words)
             assert diagnostic["coverage_warnings"][0]["code"] == "speech_energy_without_words"
             assert transcript_path.read_bytes() == transcript_before
             assert project_path.read_bytes() == project_before

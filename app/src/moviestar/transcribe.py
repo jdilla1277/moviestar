@@ -1039,16 +1039,15 @@ def _seconds(entry: dict, key: str) -> float:
     return float(entry[key]["seconds"])
 
 
-def _word_midpoint(word: dict) -> float:
-    return (_seconds(word, "start") + _seconds(word, "end")) / 2
+def _midpoint(entry: dict) -> float:
+    return (_seconds(entry, "start") + _seconds(entry, "end")) / 2
 
 
 def _vocabulary_tokens(text: str) -> tuple[str, ...]:
     return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()))
 
 
-def _contains_only_vocabulary(words: list[dict], phrases: set[tuple[str, ...]]) -> bool:
-    tokens = _vocabulary_tokens(" ".join(word["text"] for word in words))
+def _contains_only_vocabulary(tokens: tuple[str, ...], phrases: set[tuple[str, ...]]) -> bool:
     # Track every valid phrase boundary so terms can share a prefix.
     boundaries = {0}
     for start in range(len(tokens)):
@@ -1073,7 +1072,8 @@ def unreliable_vocabulary_replacements(base: dict | None, ranged: dict) -> list[
         return []
 
     phrases = {_vocabulary_tokens(term) for term in vocabulary} - {()}
-    existing_midpoints = sorted(_word_midpoint(word) for word in base["words"])
+    prompt_tokens = _vocabulary_tokens(_build_vocabulary_prompt(vocabulary) or "")
+    existing_midpoints = sorted(_midpoint(word) for word in base["words"])
     diagnostics = []
     for window in ranged["transcribed_ranges"]:
         start, end = _seconds(window, "from"), _seconds(window, "to")
@@ -1087,8 +1087,13 @@ def unreliable_vocabulary_replacements(base: dict | None, ranged: dict) -> list[
         if not gaps:
             continue
 
-        words = [word for word in ranged["words"] if start <= _word_midpoint(word) < end]
-        if _contains_only_vocabulary(words, phrases):
+        # Segment text keeps the decoder's original spacing, including terms
+        # that span multiple timed entries in scripts written without spaces.
+        tokens = _vocabulary_tokens(" ".join(
+            segment["text"] for segment in ranged["segments"]
+            if start <= _midpoint(segment) < end
+        ))
+        if tokens == prompt_tokens or _contains_only_vocabulary(tokens, phrases):
             diagnostics.append({
                 "code": "unreliable_vocabulary_replacement",
                 "severity": "error",
@@ -1096,7 +1101,9 @@ def unreliable_vocabulary_replacements(base: dict | None, ranged: dict) -> list[
                 "from": window["from"],
                 "to": window["to"],
                 "vocabulary": vocabulary,
-                "replacement_word_count": len(words),
+                "replacement_word_count": sum(
+                    start <= _midpoint(word) < end for word in ranged["words"]
+                ),
                 "coverage_warnings": gaps,
             })
     return diagnostics
@@ -1148,7 +1155,7 @@ def merge_range_transcript(base: dict | None, ranged: dict) -> dict:
     ]
 
     def outside(entry: dict) -> bool:
-        middle = _word_midpoint(entry)
+        middle = _midpoint(entry)
         return not any(start <= middle < end for start, end in windows)
 
     kept_words = [w for w in base.get("words") or [] if outside(w)]
@@ -1162,7 +1169,7 @@ def merge_range_transcript(base: dict | None, ranged: dict) -> dict:
         for p_start, p_end in pieces:
             piece_words = [
                 w for w in kept_words
-                if p_start <= _word_midpoint(w) <= p_end
+                if p_start <= _midpoint(w) <= p_end
             ]
             if piece_words:
                 segments.append(

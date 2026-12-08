@@ -4126,9 +4126,9 @@ def retranscribe(
     words inside the window are replaced and the rest are kept, so windows
     can be added one at a time.
 
-    If a window returns only vocabulary terms and leaves prior words in a
-    flagged coverage gap, the command reports an error and keeps the
-    stored transcript. Retry without --vocabulary.
+    If a window echoes the vocabulary prompt or its terms and leaves prior
+    words in a flagged coverage gap, the command reports an error and keeps
+    the stored transcript. Retry without --vocabulary.
 
     Walks up to find the nearest ``moviestar/`` workspace, so it
     works from any subdir of the project.
@@ -4256,7 +4256,7 @@ def retranscribe(
             if diagnostics:
                 _error_exit_with_hint(
                     "retranscribe",
-                    "Whisper returned only vocabulary terms in a range with "
+                    "Whisper echoed the vocabulary prompt or its terms in a range with "
                     "missing speech coverage. The stored transcript was preserved.",
                     "Retry the requested ranges without --vocabulary.",
                     diagnostics=diagnostics,
