@@ -180,12 +180,13 @@ class MediaSession:
         from moviestar.spatial_render import _decode
         path = self._check(path)
         if path in self._images:
-            entry = self._images.pop(path)
+            entry = self._images[path]
             cached, current_size, uri = entry
             if uri is not None:
-                self._images[path] = entry
+                self._images.move_to_end(path)
                 return uri
             uri = _encode_image_uri(cached.read_bytes())
+            self._images.pop(path)
             extra = len(uri)
             if current_size + extra <= self.image_budget:
                 self._evict_images_for(extra)

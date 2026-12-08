@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 
 
 _UNIFORM_MEDIA_FIELDS = {'scene_time_s', 'translate_x', 'translate_y', 'scale', 'opacity'}
@@ -50,7 +51,20 @@ class PaintCache:
         self._generation = 0
         self._streaming_dir = None
         self._scratch = None
+        self._paint_scratch = None
         self.clear()
+
+    def paint_scratch(self) -> Path:
+        if self._paint_scratch is None:
+            self._paint_scratch = TemporaryDirectory(prefix='moviestar-paint-session-')
+        return Path(self._paint_scratch.name)
+
+    def _prune_streaming_paint_dir(self, paint_dir: str) -> None:
+        folder = Path(paint_dir)
+        (folder / 'base.png').unlink(missing_ok=True)
+        for stale in folder.glob('video*-white.png'):
+            stale.unlink(missing_ok=True)
+        self._synced_dir = None
 
     def _clear_entry(self):
         self._generation += 1
@@ -61,12 +75,15 @@ class PaintCache:
         self.decoded_bytes = 0
         self._synced_dir = None
         if self._scratch is not None:
-            self._scratch.invalidate_base()
+            self._scratch.clear_buffers()
 
     def clear(self):
         self._clear_entry()
         self._streaming_dir = None
         self._scratch = None
+        if self._paint_scratch is not None:
+            self._paint_scratch.cleanup()
+            self._paint_scratch = None
 
     def pixels(self, path, key, load, *, with_meta=False):
         """Borrow read-only channels of this entry, never source video pixels.
@@ -136,6 +153,7 @@ class PaintCache:
         for node in _walk(request.get('nodes', [])):
             media = node.get('media_motion')
             if (node.get('motion')
+                    or ('image' in node and not isinstance(node['image'], str))
                     or (media and (not isinstance(media, dict) or set(media) != _UNIFORM_MEDIA_FIELDS))
                     or any(node.get('video', {}).get(k) for k in ('raster_image', 'reference_image'))):
                 return None
@@ -153,12 +171,16 @@ class PaintCache:
         return sha256(json.dumps(visual, separators=(',', ':'), allow_nan=False).encode()).digest()
 
     def restore(self, request):
+        paint_dir = request.get('paint_dir')
         if self._entry is None:
+            if self._streaming_dir is not None and paint_dir == self._streaming_dir:
+                self._prune_streaming_paint_dir(paint_dir)
             return None
         key, report, artifacts = self._entry
         if self.key(request) != key:
+            if self._streaming_dir is not None and paint_dir == self._streaming_dir:
+                self._prune_streaming_paint_dir(paint_dir)
             return None
-        paint_dir = request['paint_dir']
         if not (self._streaming_dir is not None
                 and paint_dir == self._streaming_dir
                 and paint_dir == self._synced_dir):

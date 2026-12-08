@@ -360,19 +360,21 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
         if diagnostic.get('severity') == 'error':
             raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}")
     from contextlib import nullcontext
-    use_session_scratch = (_pixel_sink is not None and media_session is not None
+    paint_cache = getattr(browser_session, '_paint_cache', None)
+    use_session_scratch = (_pixel_sink is not None and browser_session is not None
+                           and paint_cache is not None and media_session is not None
                            and output_path is None and layout_output_path is None
                            and reference_path is None)
-    paint_cache = getattr(browser_session, '_paint_cache', None)
-    scratch_context = (nullcontext(media_session.frame_scratch()) if use_session_scratch
+    scratch_context = (nullcontext(paint_cache.paint_scratch()) if use_session_scratch
                        else TemporaryDirectory(prefix='moviestar-frame-'))
     scratch_files: list[Path] = []
     with scratch_context as directory:
         temporary = Path(directory)
+        asset_directory = media_session.frame_scratch() if use_session_scratch else temporary
         if paint_cache is not None:
             paint_cache._streaming_dir = str(temporary) if use_session_scratch else None
         try:
-            videos = _prepare_assets(spec, frame, prepared, root, temporary,
+            videos = _prepare_assets(spec, frame, prepared, root, asset_directory,
                                      reference=reference_path is not None, media_session=media_session,
                                      pixels=_pixel_sink is not None,
                                      _scratch_files=scratch_files if use_session_scratch else None)
@@ -411,6 +413,8 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
             if reference_path:
                 _publish(temporary / 'reference.png', reference_path.resolve())
         finally:
+            if paint_cache is not None:
+                paint_cache._streaming_dir = None
             for asset_file in scratch_files:
                 asset_file.unlink(missing_ok=True)
     return {'view': 'rendered', 'canvas': prepared['canvas'], 'boxes': measured['boxes'],

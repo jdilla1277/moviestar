@@ -320,3 +320,31 @@ def test_static_image_data_uri_is_memoized_within_budget_and_detects_mutations(p
             assert uri == sample_uri
             assert bounded._image_bytes <= bounded.image_budget
     assert len(b64_calls) == 3
+
+
+def test_image_data_read_failure_after_decode_preserves_image_budget_accounting(project, tmp_path, monkeypatch):
+    logo = tmp_path / 'logo.png'
+    with MediaSession() as session:
+        session.decode(logo, tmp_path / 'decoded.png')
+        cached_path = session._images[logo.resolve()][0]
+        before_bytes = session._image_bytes
+        assert before_bytes > 0
+
+        real_read_bytes = Path.read_bytes
+        def fail_once(self):
+            if self == cached_path:
+                raise OSError('simulated transient disk read failure')
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, 'read_bytes', fail_once)
+        with pytest.raises(OSError, match='simulated transient disk read failure'):
+            session.image_data(logo)
+
+        assert logo.resolve() in session._images
+        assert session._image_bytes == before_bytes
+        assert session._image_bytes == sum(entry[1] for entry in session._images.values())
+
+        monkeypatch.setattr(Path, 'read_bytes', real_read_bytes)
+        uri = session.image_data(logo)
+        assert uri.startswith('data:image/png;base64,')
+        assert session._image_bytes == sum(entry[1] for entry in session._images.values())

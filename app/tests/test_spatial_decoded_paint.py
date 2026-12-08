@@ -187,3 +187,67 @@ def test_cached_paint_derives_mask_once_and_skips_occluded_regions(tmp_path, mon
     assert cache.decoded_bytes == 3 * 2 * (width * height * 3)
     cache.clear()
     assert cache.decoded_bytes == 0
+
+
+def test_paint_channels_and_paint_mask_do_not_collide_in_paint_cache(tmp_path, composition):
+    canvas, planes, videos = composition((37, 29), [(3, 2, 10, 7)])
+    bounds = (3, 2, 13, 9)
+    mask_path = tmp_path / 'video0-white.png'
+    expected_rgb = compositor.compose(tmp_path, canvas, planes, videos, None).to_ndarray(format='rgb24')
+    expected_raw = compositor._paint_channels(mask_path, 37, 29, bounds)
+
+    # Order 1: _paint_channels populates raw foreground first, then compose() loads _paint_mask.
+    cache_first_raw = PaintCache()
+    cache_first_raw.store(request(tmp_path), {'video_planes': planes, 'diagnostics': []})
+    cached_raw = compositor._paint_channels(mask_path, 37, 29, bounds, paint_cache=cache_first_raw)
+    assert all(np.array_equal(a, b) for a, b in zip(cached_raw, expected_raw))
+    actual_after_raw = compositor.compose(tmp_path, canvas, planes, videos, None,
+                                          paint_cache=cache_first_raw).to_ndarray(format='rgb24')
+    assert np.array_equal(actual_after_raw, expected_rgb)
+
+    # Order 2: compose() populates _paint_mask first, then _paint_channels loads raw foreground.
+    cache_first_mask = PaintCache()
+    cache_first_mask.store(request(tmp_path), {'video_planes': planes, 'diagnostics': []})
+    actual_first_mask = compositor.compose(tmp_path, canvas, planes, videos, None,
+                                           paint_cache=cache_first_mask).to_ndarray(format='rgb24')
+    assert np.array_equal(actual_first_mask, expected_rgb)
+    raw_after_mask = compositor._paint_channels(mask_path, 37, 29, bounds, paint_cache=cache_first_mask)
+    assert all(np.array_equal(a, b) for a, b in zip(raw_after_mask, expected_raw))
+
+
+def test_composer_scratch_respects_zero_budgets_and_releases_frames_on_invalidation(tmp_path, composition):
+    canvas, planes, videos = composition((37, 29), [(0, 0, 37, 29)])
+    expected = compositor.compose(tmp_path, canvas, planes, videos, None).to_ndarray(format='rgb24')
+
+    for zero_cache in (PaintCache(max_bytes=0), PaintCache(max_decoded_bytes=0)):
+        zero_cache.store(request(tmp_path), {'video_planes': planes, 'diagnostics': []})
+        actual = compositor.compose(tmp_path, canvas, planes, videos, None,
+                                    paint_cache=zero_cache).to_ndarray(format='rgb24')
+        assert np.array_equal(actual, expected)
+        assert zero_cache._scratch is None
+
+    uncacheable = PaintCache()
+    moving_req = request(tmp_path)
+    moving_req['nodes'][0]['motion'] = {'scale': 1}
+    uncacheable.store(moving_req, {'video_planes': planes, 'diagnostics': []})
+    assert uncacheable._entry is None
+    actual_moving = compositor.compose(tmp_path, canvas, planes, videos, None,
+                                       paint_cache=uncacheable).to_ndarray(format='rgb24')
+    assert np.array_equal(actual_moving, expected)
+    assert uncacheable._scratch is None
+
+    # Active cache keeps at most one placed buffer per plane slot and drops frame buffers on invalidation.
+    cache = PaintCache()
+    cache.store(request(tmp_path), {'video_planes': planes, 'diagnostics': []})
+    for width_crop in (20, 22, 24, 26):
+        planes[0]['rect'] = {'x': 0, 'y': 0, 'width': width_crop, 'height': 18}
+        ref = compositor.compose(tmp_path, canvas, planes, videos, None).to_ndarray(format='rgb24')
+        got = compositor.compose(tmp_path, canvas, planes, videos, None, paint_cache=cache).to_ndarray(format='rgb24')
+        assert np.array_equal(got, ref)
+        assert len(cache._scratch._placed) <= 1
+
+    # Re-storing a new entry (e.g., transitioning to a 0-video scene) releases native frame buffers.
+    cache.store(request(tmp_path, scene_id='end-card', nodes=[]), {'video_planes': [], 'diagnostics': []})
+    assert cache._scratch.result is None
+    assert not cache._scratch._placed
+    assert cache._scratch._buf_a is None and cache._scratch._buf_b is None

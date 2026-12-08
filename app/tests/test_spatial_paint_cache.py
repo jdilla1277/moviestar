@@ -209,6 +209,22 @@ def test_large_image_data_uri_uses_compact_digest_in_paint_key(tmp_path, monkeyp
     assert dumped == [len(dumped) and dumped[0]] and dumped[0] < 1024
 
 
+@pytest.mark.parametrize('bad_image', [
+    {'__sha256__': 'a' * 64},
+    None,
+    123,
+    ['data:image/png;base64,AAAA'],
+])
+def test_non_string_image_field_fails_closed_in_paint_key(tmp_path, bad_image):
+    from hashlib import sha256
+
+    payload = 'data:image/png;base64,' + ('A' * 4096)
+    malformed = request(tmp_path / 'malformed')
+    digest_value = {'__sha256__': sha256(payload.encode('utf-8')).hexdigest()} if isinstance(bad_image, dict) else bad_image
+    malformed['nodes'].append({'kind': 'image', 'path': ['scene', 'logo'], 'children': [], 'image': digest_value})
+    assert PaintCache.key(malformed) is None
+
+
 def test_streaming_zero_plane_frames_reuse_session_scratch_and_decoded_base(project, tmp_path, monkeypatch):
     import base64
     import numpy as np
@@ -292,12 +308,13 @@ def test_streaming_zero_plane_frames_reuse_session_scratch_and_decoded_base(proj
                 assert paint_writes == [], 'Streaming hits in session scratch must not rewrite base.png'
             png_reads.clear()
             paint_writes.clear()
-        scratch_dir = getattr(media, '_frame_scratch', None)
-        assert scratch_dir is not None and Path(scratch_dir.name).is_dir()
+            assert browser._paint_cache._streaming_dir is None
+        paint_scratch = getattr(browser._paint_cache, '_paint_scratch', None)
+        assert paint_scratch is not None and Path(paint_scratch.name).is_dir()
         assert browser._counter == 1
     assert frame_tempdirs == [], 'Streaming pixels must reuse session scratch instead of per-frame tempdirs'
     assert len(b64_calls) == 1, 'Static image asset must be base64-encoded once per MediaSession'
-    assert not Path(scratch_dir.name).exists()
+    assert not Path(paint_scratch.name).exists()
 
 
 def test_streaming_moving_video_subtree_cleans_per_frame_scratch_assets(project, tmp_path):
@@ -334,3 +351,77 @@ def test_streaming_moving_video_subtree_cleans_per_frame_scratch_assets(project,
             assert np.array_equal(actual, expected_rgb)
             scratch_path = media.frame_scratch()
             assert list(scratch_path.glob('asset-*.png')) == []
+
+
+def test_shared_media_session_isolates_browser_paint_dirs_and_prunes_stale_masks(project, tmp_path):
+    from copy import deepcopy
+    import numpy as np
+    from moviestar import spatial_composite, spatial_render
+    from moviestar.spatial_layout import browser_available
+    from moviestar.spatial_media import MediaSession
+    from moviestar.spatial_session import BrowserSession
+    from tests.test_spatial_render import _frame
+
+    if not browser_available():
+        pytest.skip('Chrome and Node required')
+
+    spec_a, metadata = project
+    # Scene B is a distinct zero-video solid card sharing the same MediaSession.
+    spec_b = deepcopy(spec_a)
+    spec_b['spatial']['scenes']['interview'] = {'layout': {
+        'background_color': '#dd1144',
+        'children': [
+            {'id': 'banner', 'type': 'text', 'content': {'text': 'Other session scene'},
+             'layout': {'position': 'absolute', 'left': 12, 'top': 12, 'width': 200, 'height': 40},
+             'style': {'font_size': 18, 'color': '#ffffff'}},
+        ],
+    }}
+    canvas = {'width': 320, 'height': 180}
+
+    ref_png = tmp_path / 'expected-a-1.png'
+    spatial_render.render_spatial_frame(spec_a, _frame(spec_a, metadata, 0.15), canvas,
+                                        output_path=ref_png, project_root=tmp_path)
+    expected_a1 = spatial_composite._read_png(ref_png).reformat(format='rgb24').to_ndarray(format='rgb24')
+
+    with MediaSession() as shared_media, BrowserSession() as browser_a, BrowserSession() as browser_b:
+        # Force browser_a to read paint_dir files from disk on cache hits (as on oversized 4K scenes).
+        browser_a._paint_cache.max_decoded_bytes = 0
+
+        # 1. Populate browser_a's PaintCache at t=0.05s (has video0/video1/video2 masks).
+        spatial_render.render_spatial_pixels(
+            spec_a, _frame(spec_a, metadata, 0.05), canvas,
+            project_root=tmp_path, browser_session=browser_a, media_session=shared_media,
+        )
+        assert browser_a._paint_cache._streaming_dir is None
+        dir_a = Path(browser_a._paint_cache._paint_scratch.name)
+        assert list(dir_a.glob('video*-white.png'))
+
+        # 2. Interleave browser_b and a browser_session=None render sharing shared_media.
+        spatial_render.render_spatial_pixels(
+            spec_b, _frame(spec_b, metadata, 0.05), canvas,
+            project_root=tmp_path, browser_session=browser_b, media_session=shared_media,
+        )
+        pictures = []
+        spatial_render.render_spatial_frame(
+            spec_b, _frame(spec_b, metadata, 0.05), canvas,
+            output_path=None, project_root=tmp_path,
+            browser_session=None, media_session=shared_media, _pixel_sink=pictures.append,
+        )
+
+        # 3. Cache hit in browser_a at t=0.15s must still read browser_a's own intact paint_dir!
+        actual_a1 = spatial_render.render_spatial_pixels(
+            spec_a, _frame(spec_a, metadata, 0.15), canvas,
+            project_root=tmp_path, browser_session=browser_a, media_session=shared_media,
+        ).to_ndarray(format='rgb24')
+        assert np.array_equal(actual_a1, expected_a1)
+        assert browser_a._counter == 1
+
+        # 4. Transitioning browser_a to a 0-video scene must prune stale video*-white.png files.
+        spatial_render.render_spatial_pixels(
+            spec_b, _frame(spec_b, metadata, 0.05), canvas,
+            project_root=tmp_path, browser_session=browser_a, media_session=shared_media,
+        )
+        assert (dir_a / 'base.png').is_file()
+        assert list(dir_a.glob('video*-white.png')) == []
+
+    assert not dir_a.exists()

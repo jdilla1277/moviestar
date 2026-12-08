@@ -6,7 +6,6 @@ the exact scaled rectangle. Mask math retains the old 16-bit intermediates.
 Placement and row-sized arithmetic buffers cover only visible media rectangles.
 """
 
-from collections import OrderedDict
 from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
@@ -16,16 +15,15 @@ import numpy as np
 
 
 _ROWS = 128
-_MAX_SCRATCH_SLOTS = 8
 
 
 class _ComposerScratch:
     """Session-owned native swscale contexts and bounded row buffers."""
 
     def __init__(self):
-        self._scalers = OrderedDict()
-        self._to_gbrp16 = OrderedDict()
-        self._placed = OrderedDict()
+        self._scalers = {}
+        self._to_gbrp16 = {}
+        self._placed = {}
         self.to_rgb24 = av.video.reformatter.VideoReformatter()
         self.result = None
         self.generation = None
@@ -39,28 +37,41 @@ class _ComposerScratch:
         self.base_token = None
         self.dirty_boxes = []
 
+    def clear_buffers(self):
+        self.invalidate_base()
+        self._placed.clear()
+        self._to_gbrp16.clear()
+        self._scalers.clear()
+        self.result = None
+        self._buf_a = None
+        self._buf_b = None
+
+    def prune_slots(self, active_slots: int):
+        for table in (self._scalers, self._to_gbrp16, self._placed):
+            for slot in [s for s in table if s >= active_slots]:
+                del table[slot]
+
     @staticmethod
-    def _lru_get(table, key, factory):
-        item = table.pop(key, None)
-        if item is None:
-            if len(table) >= _MAX_SCRATCH_SLOTS:
-                table.popitem(last=False)
-            item = factory()
-        table[key] = item
+    def _slot_get(table, slot: int, dims: tuple[int, int], factory):
+        existing = table.get(slot)
+        if existing is not None and existing[0] == dims:
+            return existing[1]
+        item = factory()
+        table[slot] = (dims, item)
         return item
 
     def scaler(self, slot: int, width: int, height: int):
-        return self._lru_get(self._scalers, (slot, width, height), av.video.reformatter.VideoReformatter)
+        return self._slot_get(self._scalers, slot, (width, height), av.video.reformatter.VideoReformatter)
 
     def to_gbrp16(self, slot: int, width: int, height: int):
-        return self._lru_get(self._to_gbrp16, (slot, width, height), av.video.reformatter.VideoReformatter)
+        return self._slot_get(self._to_gbrp16, slot, (width, height), av.video.reformatter.VideoReformatter)
 
     def placed_frame(self, slot: int, width: int, height: int):
         def make():
             frame = av.VideoFrame(width, height, format='rgb24')
             np.frombuffer(frame.planes[0], dtype=np.uint8).fill(0)
             return frame
-        return self._lru_get(self._placed, (slot, width, height), make)
+        return self._slot_get(self._placed, slot, (width, height), make)
 
     def result_frame(self, width: int, height: int):
         if self.result is None or (self.result.width, self.result.height) != (width, height):
@@ -373,7 +384,7 @@ def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None,
         subslice = _mask_subslice(masks)
         return tuple(masks), (subslice, _mask_bands(masks, base_channels, bounds, subslice))
     channels, meta = (load() if paint_cache is None else
-                      paint_cache.pixels(path, ((width, height), bounds), load, with_meta=True))
+                      paint_cache.pixels(path, ('mask', (width, height), bounds), load, with_meta=True))
     subslice, bands = meta if meta is not None else (None, None)
     return _PreparedMask(channels, subslice, bands=bands, scratch=scratch)
 
@@ -381,13 +392,16 @@ def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None,
 def compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, output: Path | None,
             *, paint_cache=None):
     width, height = canvas['width'], canvas['height']
+    base_channels = _paint_channels(temporary / 'base.png', width, height, paint_cache=paint_cache)
     scratch = None
-    if paint_cache is not None:
+    if (paint_cache is not None
+            and getattr(paint_cache, '_entry', None) is not None
+            and getattr(paint_cache, 'max_bytes', 0) > 0
+            and getattr(paint_cache, 'max_decoded_bytes', 0) > 0):
         scratch = getattr(paint_cache, '_scratch', None)
         if scratch is None:
             scratch = _ComposerScratch()
             paint_cache._scratch = scratch
-    base_channels = _paint_channels(temporary / 'base.png', width, height, paint_cache=paint_cache)
     if scratch is not None:
         result = scratch.result_frame(width, height)
         accumulators = _channels(result)
@@ -440,7 +454,8 @@ def compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, out
             del media
         del prepared_mask, scaled
 
-    if scratch is not None:
+    if scratch is not None and getattr(paint_cache, '_scratch', None) is scratch:
+        scratch.prune_slots(len(planes))
         scratch.dirty_boxes = next_dirty
         scratch.base_token = base_channels
         scratch.generation = getattr(paint_cache, '_generation', None)
