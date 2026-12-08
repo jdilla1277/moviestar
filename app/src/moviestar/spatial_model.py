@@ -864,3 +864,372 @@ def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: lis
             visit(node.get("children", []))
 
     visit(nodes)
+
+
+def _scene_dialogue_ranges(spec: dict, timeline: ResolvedProject) -> dict[str, dict]:
+    """Return each placed scene's routed dialogue source and source-time bounds."""
+    from moviestar.spec import parse_timecode_string
+
+    spans_by_scene: dict[str, list] = {}
+    for span in timeline.spans:
+        if span.scene_id:
+            spans_by_scene.setdefault(span.scene_id, []).append(span)
+
+    result: dict[str, dict] = {}
+    composition = spec.get("composition") or []
+    for scene_id, scene_spans in spans_by_scene.items():
+        first_span = scene_spans[0]
+        source_id = first_span.audio.source_id
+        if source_id is None:
+            continue
+        slices = [sl for span in scene_spans for sl in span.audio.slices]
+        if slices:
+            start_s, end_s = float(slices[0][0]), float(slices[-1][1])
+        elif first_span.audio.anchor_s is not None:
+            start_s = end_s = float(first_span.audio.anchor_s)
+        else:
+            authored = (
+                composition[first_span.scene_index]
+                if 0 <= first_span.scene_index < len(composition)
+                else {}
+            )
+            slot = next(
+                (item for item in authored.get("slots", []) if item.get("source") == source_id),
+                None,
+            )
+            if slot is None:
+                continue
+            start_s = parse_timecode_string(slot["source_from"], "slot.source_from")
+            end_s = parse_timecode_string(slot["source_to"], "slot.source_to")
+        result[scene_id] = {
+            "scene_name": first_span.scene_name,
+            "source_id": source_id,
+            "start_s": round(start_s, 12),
+            "end_s": round(end_s, 12),
+        }
+    return result
+
+
+def _alignment_tolerance_s(project: dict, asset_id: str, timeline: ResolvedProject) -> float:
+    """One frame on the coarser of source/output cadence, plus 1ms timecode rounding."""
+    rates: list[float] = []
+    if _finite_number(timeline.output_fps) and timeline.output_fps > 0:
+        rates.append(float(timeline.output_fps))
+    for source in project.get("sources", []):
+        if source.get("id") != asset_id:
+            continue
+        fps = source.get("fps")
+        if _finite_number(fps) and float(fps) > 0:
+            rates.append(float(fps))
+    fps = min(rates) if rates else 30.0
+    return (1.0 / fps) + 1e-3
+
+
+def _resolve_video_binding_target(
+    spec: dict, scene_id: str, node: dict
+) -> tuple[str, list[str] | None, str | None]:
+    """Identify the authoring surface owning a spatial video element's content."""
+    content_binding = node.get("content_binding")
+    if isinstance(content_binding, dict) and isinstance(content_binding.get("input"), str):
+        return "scene.bind", None, content_binding["input"]
+
+    spatial = spec.get("spatial") or {}
+    scene = (spatial.get("scenes") or {}).get(scene_id) or {}
+    definitions = spatial.get("definitions") or {}
+    path = list(node.get("occurrence_path") or [])
+    if len(path) < 2:
+        return "apply", None, None
+
+    children = (scene.get("layout") or {}).get("children") or []
+    instance_node = None
+    instance_depth = None
+    for depth, identity in enumerate(path[1:], start=1):
+        match = next(
+            (
+                item
+                for item in children
+                if isinstance(item, dict)
+                and item.get("id", item.get("instance_id")) == identity
+            ),
+            None,
+        )
+        if match is None:
+            return "apply", None, None
+        if "instance_id" in match:
+            instance_node = match
+            instance_depth = depth
+            break
+        children = match.get("children") or []
+
+    if instance_node is None or instance_depth is None:
+        return "apply", None, None
+
+    instance_path = path[: instance_depth + 1]
+    remaining = path[instance_depth + 1 :]
+    if not remaining:
+        return "apply", None, None
+
+    definition = definitions.get(instance_node.get("definition_id"))
+    if not isinstance(definition, dict):
+        return "apply", None, None
+
+    origin: dict[str, str | None] = {
+        entry["name"]: entry["name"]
+        for entry in definition.get("inputs", [])
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+    customizations = instance_node.get("customizations") or []
+    cur_children = definition.get("children") or []
+    rel_prefix: list[str] = []
+    leaf = None
+
+    for step_index, identity in enumerate(remaining):
+        candidates = list(cur_children) + [
+            edit["node"]
+            for edit in customizations
+            if isinstance(edit, dict)
+            and edit.get("op") == "child_add"
+            and edit.get("path") == rel_prefix
+            and isinstance(edit.get("node"), dict)
+        ]
+        match = next(
+            (
+                item
+                for item in candidates
+                if isinstance(item, dict)
+                and item.get("id", item.get("instance_id")) == identity
+            ),
+            None,
+        )
+        if match is None:
+            return "apply", None, None
+        rel_prefix.append(identity)
+        if step_index == len(remaining) - 1:
+            leaf = match
+            break
+        if "instance_id" in match:
+            nested_def = definitions.get(match.get("definition_id"))
+            if not isinstance(nested_def, dict):
+                return "apply", None, None
+            bindings = match.get("bindings") or {}
+            next_origin: dict[str, str | None] = {}
+            for entry in nested_def.get("inputs", []):
+                if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+                    continue
+                name = entry["name"]
+                supplied = bindings.get(name)
+                if isinstance(supplied, dict) and isinstance(supplied.get("forward"), str):
+                    next_origin[name] = origin.get(supplied["forward"])
+                else:
+                    next_origin[name] = None
+            origin = next_origin
+            cur_children = nested_def.get("children") or []
+        else:
+            cur_children = match.get("children") or []
+
+    if isinstance(leaf, dict):
+        authored_content = leaf.get("content")
+        if isinstance(authored_content, dict) and isinstance(authored_content.get("input"), str):
+            root_input = origin.get(authored_content["input"])
+            if root_input is not None:
+                return "input.bind", instance_path, root_input
+    return "apply", None, None
+
+
+def spatial_video_sync_warnings(
+    project: dict,
+    old_spec: dict,
+    new_spec: dict,
+    *,
+    old_timeline: ResolvedProject | None = None,
+    new_timeline: ResolvedProject | None = None,
+) -> list[dict]:
+    """Warn when a scene start trim leaves a previously aligned spatial video out of sync.
+
+    Preserves independently timed cutaways (different asset, or same asset already
+    offset by more than one frame before the edit) and emits nothing for end-only
+    trims or reorders that keep dialogue and picture starts aligned.
+    """
+    from moviestar.resolved import ResolvedProjectError, resolve_project
+    from moviestar.spec import SpecValidationError
+    from moviestar.timecodes import format_timecode
+
+    old_spatial_scenes = (old_spec.get("spatial") or {}).get("scenes") or {}
+    new_spatial_scenes = (new_spec.get("spatial") or {}).get("scenes") or {}
+    if not old_spatial_scenes or not new_spatial_scenes:
+        return []
+
+    try:
+        if old_timeline is None:
+            old_timeline = resolve_project(project, old_spec)
+        if new_timeline is None:
+            new_timeline = resolve_project(project, new_spec)
+    except (ResolvedProjectError, SpecValidationError):
+        return []
+
+    if old_timeline.shape != "scenes" or new_timeline.shape != "scenes":
+        return []
+
+    old_dialogue = _scene_dialogue_ranges(old_spec, old_timeline)
+    new_dialogue = _scene_dialogue_ranges(new_spec, new_timeline)
+    source_durations = {
+        source["id"]: float(source["duration"]["seconds"])
+        for source in project.get("sources", [])
+        if isinstance(source, dict)
+        and isinstance(source.get("id"), str)
+        and isinstance(source.get("duration"), dict)
+        and _finite_number(source["duration"].get("seconds"))
+    }
+
+    def iter_video_nodes(nodes: list[dict]):
+        for node in nodes:
+            if node.get("type") == "video":
+                yield node
+            yield from iter_video_nodes(node.get("children") or [])
+
+    warnings: list[dict] = []
+    for scene_id, new_info in new_dialogue.items():
+        if scene_id not in new_spatial_scenes or scene_id not in old_spatial_scenes:
+            continue
+        old_info = old_dialogue.get(scene_id)
+        if old_info is None or old_info["source_id"] != new_info["source_id"]:
+            continue
+        if abs(new_info["start_s"] - old_info["start_s"]) <= TIMING_EPSILON_S:
+            continue
+        try:
+            expanded = expand_spatial_scene(new_spec, scene_id)
+        except SpatialModelError:
+            continue
+
+        asset_id = new_info["source_id"]
+        tolerance_s = _alignment_tolerance_s(project, asset_id, new_timeline)
+        scene_name = new_info["scene_name"]
+        scene_label = (
+            f"{scene_name!r}"
+            if scene_name == scene_id
+            else f"{scene_name!r} (id {scene_id!r})"
+        )
+
+        for node in iter_video_nodes(expanded["children"]):
+            content = node.get("content")
+            if not isinstance(content, dict) or content.get("asset_id") != asset_id:
+                continue
+            source = content.get("source")
+            if source is None:
+                duration = source_durations.get(asset_id)
+                if duration is None:
+                    continue
+                pic_start_s, pic_end_s = 0.0, round(duration, 12)
+            else:
+                pic_start_s = round(float(source["start"]), 12)
+                pic_end_s = round(float(source["end"]), 12)
+
+            old_diff = abs(pic_start_s - old_info["start_s"])
+            new_diff = abs(pic_start_s - new_info["start_s"])
+            if old_diff > tolerance_s or new_diff <= tolerance_s:
+                continue
+
+            occurrence_path = list(node["occurrence_path"])
+            element_id = occurrence_path[-1]
+            path_str = "/".join(occurrence_path)
+            offset_s = round(pic_start_s - new_info["start_s"], 6)
+            direction = "behind" if offset_s < 0 else "ahead of"
+            pic_from = format_timecode(pic_start_s)["text"]
+            pic_to = format_timecode(pic_end_s)["text"]
+            dlg_from = format_timecode(new_info["start_s"])["text"]
+            dlg_to = format_timecode(new_info["end_s"])["text"]
+            suggested_end_s = (
+                new_info["end_s"]
+                if new_info["end_s"] > new_info["start_s"]
+                else round(new_info["start_s"] + 0.001, 12)
+            )
+            suggested_value = {
+                "asset_id": asset_id,
+                "source": {"start": new_info["start_s"], "end": suggested_end_s},
+            }
+
+            binding_kind, instance_path, input_name = _resolve_video_binding_target(
+                new_spec, scene_id, node
+            )
+            if binding_kind == "scene.bind" and input_name is not None:
+                realign = {
+                    "method": "composition model edit",
+                    "request": {
+                        "op": "scene.bind",
+                        "target": {"scene_id": scene_id},
+                        "input": input_name,
+                        "value": suggested_value,
+                    },
+                }
+                hint = (
+                    f"Realign video element {element_id!r} by running "
+                    f"'moviestar composition model edit' with op 'scene.bind' for "
+                    f"scene {scene_id!r}, input {input_name!r}, and source "
+                    f"{dlg_from}-{dlg_to} (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+            elif binding_kind == "input.bind" and instance_path is not None and input_name is not None:
+                realign = {
+                    "method": "composition model edit",
+                    "request": {
+                        "op": "input.bind",
+                        "target": {"occurrence_path": instance_path},
+                        "input": input_name,
+                        "value": suggested_value,
+                    },
+                }
+                hint = (
+                    f"Realign video element {element_id!r} by running "
+                    f"'moviestar composition model edit' with op 'input.bind' on "
+                    f"target {'/'.join(instance_path)!r}, input {input_name!r}, "
+                    f"and source {dlg_from}-{dlg_to} (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+            else:
+                realign = {
+                    "method": "composition model apply",
+                    "occurrence_path": occurrence_path,
+                    "content": suggested_value,
+                }
+                hint = (
+                    f"Realign video element {element_id!r} ({path_str}) by updating "
+                    f"its content.source to {dlg_from}-{dlg_to} and applying with "
+                    f"'moviestar composition model apply' (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+
+            warnings.append(
+                {
+                    "code": "spatial_video_source_out_of_sync",
+                    "severity": "warning",
+                    "scene_id": scene_id,
+                    "scene": scene_name,
+                    "element_id": element_id,
+                    "occurrence_path": occurrence_path,
+                    "asset_id": asset_id,
+                    "picture_source": {
+                        "start_s": pic_start_s,
+                        "end_s": pic_end_s,
+                        "from": pic_from,
+                        "to": pic_to,
+                    },
+                    "dialogue_source": {
+                        "start_s": new_info["start_s"],
+                        "end_s": new_info["end_s"],
+                        "from": dlg_from,
+                        "to": dlg_to,
+                    },
+                    "previous_dialogue_source_start_s": old_info["start_s"],
+                    "offset_s": offset_s,
+                    "realign": realign,
+                    "message": (
+                        f"Scene {scene_label} video element {element_id!r} ({path_str}) "
+                        f"stays on source {pic_from}-{pic_to} ({pic_start_s:.3f}s) "
+                        f"while dialogue from {asset_id!r} now starts at {dlg_from} "
+                        f"({new_info['start_s']:.3f}s) — picture is "
+                        f"{abs(offset_s):.3f}s {direction} dialogue."
+                    ),
+                    "hint": hint,
+                }
+            )
+    return warnings
