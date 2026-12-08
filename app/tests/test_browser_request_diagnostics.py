@@ -12,7 +12,7 @@ from importlib.resources import files
 
 import pytest
 
-from moviestar.spatial_layout import SpatialLayoutError
+from moviestar.spatial_layout import SpatialLayoutError, browser_available
 
 
 def _write_fake_chrome(path: Path, *, ignore_sigterm: bool = True) -> None:
@@ -98,7 +98,8 @@ globalThis.WebSocket = class extends EventTarget {
     assert req_trace['cdp']['pending_count'] == 1
     assert isinstance(req_trace['cdp']['pending_id'], int) and req_trace['cdp']['pending_id'] >= 3
     assert req_trace['cdp']['last_completed_method'] == expected_prev
-    assert 'timed out' in req_trace['error']
+    assert req_trace['error_kind'] == 'request_timeout'
+    assert 'error' not in req_trace
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX process-group ownership')
@@ -282,3 +283,124 @@ globalThis.WebSocket = class extends EventTarget {
     finally:
         if trace_path and trace_path.parent.exists():
             shutil.rmtree(trace_path.parent, ignore_errors=True)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process stop/kill control')
+def test_session_timeout_does_not_misidentify_earlier_completed_request(tmp_path, monkeypatch):
+    import moviestar.spatial_session as sessions
+
+    if not shutil.which('node'):
+        pytest.skip('Node is required')
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    chrome = tmp_path / 'chrome'
+    _write_fake_chrome(chrome, ignore_sigterm=False)
+    preload = tmp_path / 'slow-first.mjs'
+    preload.write_text('''
+globalThis.fetch = async () => Response.json([{type: 'page', webSocketDebuggerUrl: 'ws://owned-target'}]);
+globalThis.WebSocket = class extends EventTarget {
+  static OPEN = 1;
+  constructor() { super(); this.readyState = 1; queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+  send(data) {
+    const {id, method} = JSON.parse(data);
+    const delay = method === 'Runtime.evaluate' ? 400 : 0;
+    const result = method === 'Runtime.evaluate'
+      ? {result: {value: {boxes: [], diagnostics: [], scene_layout: {}, video_planes: [], media_planes: []}}}
+      : {};
+    setTimeout(() => this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify({id, result})})), delay);
+  }
+  close() {}
+};
+''')
+    monkeypatch.setenv('NODE_OPTIONS', '--import=' + preload.as_uri())
+    monkeypatch.setattr(sessions, '_chrome_path', lambda: str(chrome))
+    monkeypatch.setattr(sessions, '_REQUEST_TIMEOUT', 2.0)
+
+    trace_path = None
+    with sessions.BrowserSession() as session:
+        # Request 1 takes 400ms (>250ms heartbeat), leaving a request #1 snapshot on disk.
+        assert session.run({'canvas': {'width': 320, 'height': 180}})['boxes'] == []
+        monkeypatch.setattr(sessions, '_REQUEST_TIMEOUT', 0.4)
+        os.kill(session._process.pid, signal.SIGSTOP)
+        try:
+            with pytest.raises(SpatialLayoutError, match='timed out') as exc_info:
+                session.run({'canvas': {'width': 320, 'height': 180}})
+        finally:
+            try:
+                os.kill(session._process.pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+    message = str(exc_info.value)
+    assert 'request=#2' in message
+    assert 'earlier request=#1' in message
+    assert 'pending=Runtime.evaluate#' not in message
+    trace_path = Path(message.rsplit('startup diagnostics: ', 1)[1].strip())
+    assert trace_path.is_file()
+    shutil.rmtree(trace_path.parent, ignore_errors=True)
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+@pytest.mark.parametrize('mode', ['oneshot', 'session'])
+def test_failed_render_keeps_actionable_caller_error_without_leaking_scene_values_to_snapshot(
+    tmp_path, monkeypatch, mode
+):
+    import moviestar.spatial_layout as layout
+    import moviestar.spatial_session as sessions
+
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    request = {
+        'canvas': {'width': 120, 'height': 80},
+        'root_style': {'background-color': 'REVIEW_SCENE_CANARY'},
+        'nodes': [],
+    }
+    trace_path = None
+    try:
+        with pytest.raises(SpatialLayoutError, match='REVIEW_SCENE_CANARY') as exc_info:
+            if mode == 'oneshot':
+                layout._run_browser(request)
+            else:
+                with sessions.BrowserSession() as session:
+                    session.run(request)
+        message = str(exc_info.value)
+        trace_path = Path(message.rsplit('startup diagnostics: ', 1)[1].strip())
+        assert trace_path.is_file()
+        raw = trace_path.read_text()
+        assert 'REVIEW_SCENE_CANARY' not in raw
+        evidence = json.loads(raw)
+        assert evidence['phase'] == 'ready'
+        assert evidence['request']['stage'] == 'render'
+        assert evidence['request']['cdp']['last_completed_method'] == 'Runtime.evaluate'
+        assert evidence['request']['error_kind'] == 'browser_evaluation_error'
+        assert 'error' not in evidence['request']
+    finally:
+        if trace_path and trace_path.parent.exists():
+            shutil.rmtree(trace_path.parent, ignore_errors=True)
+
+
+def test_session_shutdown_timeout_surfaces_captured_driver_stderr(tmp_path, monkeypatch):
+    import moviestar.spatial_session as sessions
+
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.setattr(tempfile, 'tempdir', None)
+    driver = tmp_path / 'spatial_browser.mjs'
+    driver.write_text('''
+import json, sys, time
+for line in sys.stdin:
+    envelope = json.loads(line)
+    print(json.dumps({'id': envelope['id'], 'result': {'boxes': []}}), flush=True)
+sys.stderr.write('診' * 300 + 'EOF_SHUTDOWN_MARKER\\n')
+sys.stderr.flush()
+time.sleep(30)
+''')
+    monkeypatch.setattr(sessions, '_chrome_path', lambda: '/unused-chrome')
+    monkeypatch.setattr(sessions.shutil, 'which', lambda name: sys.executable)
+    monkeypatch.setattr(sessions, 'files', lambda package: tmp_path)
+    monkeypatch.setattr(sessions, '_SHUTDOWN_TIMEOUT', 0.4)
+
+    with pytest.raises(SpatialLayoutError, match='shutdown timed out') as exc_info:
+        with sessions.BrowserSession() as session:
+            assert session.run({}) == {'boxes': []}
+    message = str(exc_info.value)
+    assert 'EOF_SHUTDOWN_MARKER' in message
+    assert len(json.dumps({'error': message, 'command': 'watch'})) < 2000

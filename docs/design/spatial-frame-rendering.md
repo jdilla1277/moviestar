@@ -98,22 +98,26 @@ CDP payload is deliberately logged.
 
 After `ready`, the driver tracks active request metadata in memory—request
 index/ID, render substage (`emulation`, `render`, `raster_scale`, `repaint`,
-`screenshot`, `video_view`, `label_view`), symbolic capture target, and
-pending/last-completed CDP method and ID—without extra disk writes on fast
-healthy frames (<250 ms). A 250 ms heartbeat snapshots stalled requests and
-stalled shutdowns (`stop_browser`), and primary startup or request failures
-freeze the snapshot before teardown so cleanup signals never overwrite failure
-state. Both the one-shot `_run_browser` and persistent `BrowserSession.run`
-watchdogs surface bounded driver stderr on timeout alongside the request/shutdown
-summary, and `_run_browser` bounds its post-abort cleanup wait so an inherited
-pipe cannot hang cleanup. The 30-second port, 5-second discovery, 60-second
-request and 4-second shutdown budgets, browser selection, output staging and
-render behavior are unchanged. Signal exits and spawn errors are reported
-promptly instead of becoming generic port timeouts. This improves evidence for
-#86 and #410; it does not establish the cause of the original intermittent
-desktop-Chrome failures. Local CLI and installed Cloud workers use the same
-packaged driver/callers; live installed-worker acceptance remains separate from
-local tests.
+`screenshot`, `video_view`, `label_view`), symbolic capture target, controlled
+`error_kind` category (never raw render/validation text that could contain
+authored scene values), and pending/last-completed CDP method and ID—without
+extra disk writes on fast healthy frames (<250 ms). A 250 ms heartbeat snapshots
+stalled requests and stalled shutdowns (`stop_browser`), and primary startup or
+request failures freeze the snapshot before teardown so cleanup signals never
+overwrite failure state. When a persistent session times out, the caller checks
+the snapshot's request ID against the current envelope ID so an earlier
+completed request's heartbeat is labeled as earlier rather than blamed as the
+current stall. Both the one-shot `_run_browser` and persistent `BrowserSession`
+request and shutdown watchdogs surface bounded driver stderr on timeout
+alongside the request/shutdown summary, and `_run_browser` bounds its post-abort
+cleanup wait so an inherited pipe cannot hang cleanup. The 30-second port,
+5-second discovery, 60-second request and 4-second shutdown budgets, browser
+selection, output staging and render behavior are unchanged. Signal exits and
+spawn errors are reported promptly instead of becoming generic port timeouts.
+This improves evidence for #86 and #410; it does not establish the cause of the
+original intermittent desktop-Chrome failures. Local CLI and installed Cloud
+workers use the same packaged driver/callers; live installed-worker acceptance
+remains separate from local tests.
 
 ## Spatial transition stills
 

@@ -55,7 +55,7 @@ function snapshot() {
       capture_target: activeRequest.capture_target,
       elapsed_ms: activeRequest.finished_elapsed_ms ?? Math.round(performance.now() - activeRequest.started_perf),
       cdp: {...activeRequest.cdp},
-      ...(activeRequest.error ? {error: activeRequest.error} : {}),
+      ...(activeRequest.error_kind ? {error_kind: activeRequest.error_kind} : {}),
     };
   }
   if (shutdownState) {
@@ -114,7 +114,7 @@ function beginRequest(id = null) {
       last_completed_id: null,
       last_completed_ms: null,
     },
-    error: null,
+    error_kind: null,
   };
   // Only stalled requests (>250ms) write heartbeats; fast frames do zero disk I/O.
   requestHeartbeat = setInterval(() => snapshot(), 250);
@@ -135,12 +135,15 @@ function finishRequest() {
 function failRequest(error) {
   clearRequestHeartbeat();
   if (snapshotFrozen) return;
-  const message = (error?.message || String(error)).slice(0, 512);
+  // Never copy raw render/validation messages into the retained snapshot; they
+  // can include authored scene or CSS values. Keep a controlled category only.
+  const category = error?.diagnosticsKind
+    || (chrome.exitCode !== null || chrome.signalCode !== null ? 'chrome_exited' : 'request_error');
   if (activeRequest && activeRequest.stage !== 'complete') {
     activeRequest.finished_elapsed_ms = Math.round(performance.now() - activeRequest.started_perf);
-    activeRequest.error = message;
+    activeRequest.error_kind = category;
   } else {
-    startup.error = message;
+    startup.error_kind = category;
   }
   snapshot();
   snapshotFrozen = true;
@@ -296,7 +299,9 @@ async function evaluate(expression) {
   });
   if (response.result?.exceptionDetails) {
     const detail = response.result.exceptionDetails;
-    throw new Error((detail.exception?.description || detail.text || 'browser evaluation failed').split('\n')[0]);
+    const err = new Error((detail.exception?.description || detail.text || 'browser evaluation failed').split('\n')[0]);
+    err.diagnosticsKind = 'browser_evaluation_error';
+    throw err;
   }
   return response.result.result.value;
 }
@@ -315,8 +320,11 @@ async function renderRequest(request) {
   // captions, responsive layouts or crops. Reports stay in logical coordinates.
   if (request.raster_canvas) {
     const {width,height}=request.raster_canvas;
-    if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>request.canvas.width||height>request.canvas.height)
-      throw Error('invalid preview raster dimensions');
+    if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>request.canvas.width||height>request.canvas.height) {
+      const err = new Error('invalid preview raster dimensions');
+      err.diagnosticsKind = 'invalid_request';
+      throw err;
+    }
     mark('raster_scale');
     await evaluate(`document.body.style.transformOrigin='0 0';document.body.style.transform='scale(${width/request.canvas.width},${height/request.canvas.height})'`);
   }
@@ -365,7 +373,11 @@ async function withDeadline(operation) {
     return await Promise.race([
       Promise.resolve().then(operation),
       new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('browser operation timed out after 60 seconds')), 60000);
+        timer = setTimeout(() => {
+          const err = new Error('browser operation timed out after 60 seconds');
+          err.diagnosticsKind = 'request_timeout';
+          reject(err);
+        }, 60000);
       }),
     ]);
   } finally {
@@ -400,11 +412,20 @@ try {
         activeRequest.cdp.last_completed_ms = Math.round(performance.now() - meta.started_perf);
         syncPendingCdp();
       }
-      if (message.error) waiter.reject(new Error(message.error.message));
-      else waiter.resolve(message);
+      if (message.error) {
+        const err = new Error(message.error.message);
+        err.diagnosticsKind = 'cdp_protocol_error';
+        waiter.reject(err);
+      } else {
+        waiter.resolve(message);
+      }
     });
     const rejectPending = () => {
-      for (const waiter of pending.values()) waiter.reject(new Error('Chrome debugging connection closed'));
+      for (const waiter of pending.values()) {
+        const err = new Error('Chrome debugging connection closed');
+        err.diagnosticsKind = 'cdp_connection_closed';
+        waiter.reject(err);
+      }
       pending.clear();
       pendingMeta.clear();
       syncPendingCdp();
@@ -423,8 +444,17 @@ try {
     for await (const line of requestIterator) {
       let envelope;
       try {
-        envelope = JSON.parse(line);
-        if (!Number.isInteger(envelope.id) || !envelope.request) throw new Error('invalid browser session request');
+        try {
+          envelope = JSON.parse(line);
+        } catch (parseError) {
+          parseError.diagnosticsKind = 'invalid_request';
+          throw parseError;
+        }
+        if (!Number.isInteger(envelope.id) || !envelope.request) {
+          const err = new Error('invalid browser session request');
+          err.diagnosticsKind = 'invalid_request';
+          throw err;
+        }
         beginRequest(envelope.id);
         const result = await withDeadline(() => renderRequest(envelope.request));
         finishRequest();

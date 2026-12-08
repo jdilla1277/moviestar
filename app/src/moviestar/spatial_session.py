@@ -142,10 +142,15 @@ class BrowserSession:
                     self._writer.join(timeout=1)
                 for reader in self._readers:
                     reader.join(timeout=1)
-                if process.returncode and not abort:
+                if not abort:
                     detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
-                    shutdown_error = shutdown_error or ('browser session shutdown failed: '
-                        + (detail[-1] if detail else str(process.returncode)))
+                    excerpt = format_stderr_excerpt(detail[-1]) if detail else ''
+                    if shutdown_error:
+                        if excerpt:
+                            shutdown_error += f': {excerpt}'
+                    elif process.returncode:
+                        shutdown_error = ('browser session shutdown failed: '
+                            + (excerpt or str(process.returncode)))
         finally:
             if process is not None:
                 for pipe in (process.stdin, process.stdout, process.stderr):
@@ -225,7 +230,7 @@ class BrowserSession:
                         if excerpt:
                             suffix = f': {excerpt}'
                 if self._startup:
-                    suffix += self._startup.failure_detail()
+                    suffix += self._startup.failure_detail(expected_request_id=self._counter or None)
                 raise SpatialLayoutError(f'{exc}{suffix}') from exc
             raise
         finally:

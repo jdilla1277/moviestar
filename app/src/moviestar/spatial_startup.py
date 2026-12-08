@@ -65,7 +65,7 @@ def format_stderr_excerpt(raw: object, limit: int = 256) -> str:
     return _trim_json_tail(joined, limit)
 
 
-def format_startup_detail(path: Path | None) -> str:
+def format_startup_detail(path: Path | None, *, expected_request_id: int | None = None) -> str:
     if path is None:
         return '; startup diagnostics unavailable'
     # Never replace the original failure with an observer/read/parse error.
@@ -86,12 +86,20 @@ def format_startup_detail(path: Path | None) -> str:
             req_index = str(request.get('index', '?'))[:20]
             req_stage = str(request.get('stage', 'unknown'))[:40]
             req_elapsed = str(request.get('elapsed_ms', 'unknown'))[:40]
-            detail += f', request=#{req_index} stage={req_stage} elapsed_ms={req_elapsed}'
-            cdp = request.get('cdp')
-            if isinstance(cdp, dict) and cdp.get('pending_method'):
-                method = str(cdp['pending_method'])[:60]
-                pending_id = str(cdp.get('pending_id', '?'))[:20]
-                detail += f' pending={method}#{pending_id}'
+            trace_id = request.get('id')
+            if expected_request_id is not None and trace_id != expected_request_id:
+                detail += (f', request=#{expected_request_id} '
+                           f'(no snapshot yet; last trace was earlier request=#{req_index} '
+                           f'stage={req_stage} elapsed_ms={req_elapsed})')
+            else:
+                detail += f', request=#{req_index} stage={req_stage} elapsed_ms={req_elapsed}'
+                cdp = request.get('cdp')
+                if isinstance(cdp, dict) and cdp.get('pending_method'):
+                    method = str(cdp['pending_method'])[:60]
+                    pending_id = str(cdp.get('pending_id', '?'))[:20]
+                    detail += f' pending={method}#{pending_id}'
+        elif expected_request_id is not None and phase == 'ready':
+            detail += f', request=#{expected_request_id} (no snapshot yet)'
         shutdown = data.get('shutdown')
         if isinstance(shutdown, dict) and shutdown.get('stage'):
             detail += f", shutdown={str(shutdown['stage'])[:40]}"
@@ -326,5 +334,5 @@ class StartupDiagnostics:
         if self.directory is not None:
             shutil.rmtree(self.directory, ignore_errors=True)
 
-    def failure_detail(self):
-        return format_startup_detail(self.path)
+    def failure_detail(self, *, expected_request_id: int | None = None):
+        return format_startup_detail(self.path, expected_request_id=expected_request_id)
