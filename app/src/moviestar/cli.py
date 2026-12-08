@@ -4934,6 +4934,29 @@ INSPECT_DEFAULT_INTERVAL_SECONDS = 0.5
 INSPECT_SCALE_WIDTH = 640
 
 
+def _atomic_replace_dir(staged_dir: Path, target_dir: Path) -> None:
+    """Publish a completed sibling stage directory into target_dir atomically.
+
+    If target_dir already exists (e.g. upgrading a clean cache with OCR),
+    swap via a sibling backup path so a failure before publish never destroys
+    an existing valid cache.
+    """
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    backup_dir: Path | None = None
+    if target_dir.exists():
+        backup_dir = target_dir.parent / f".{target_dir.name}.old_{os.getpid()}_{time.time_ns()}"
+        os.replace(target_dir, backup_dir)
+    try:
+        os.replace(staged_dir, target_dir)
+    except Exception:
+        if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+            os.replace(backup_dir, target_dir)
+        raise
+    else:
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def _inspect_cached_ocr(frames_out: Path, identity: dict, frame_names: list[str]) -> list[dict] | None:
     """Load cached OCR results matching this exact inspect cache identity."""
     try:
@@ -5441,28 +5464,30 @@ def inspect(
         if ocr_enabled and cached_ocr is not None:
             ocr_results = cached_ocr
     else:
-        # Fresh extraction — wipe any partial prior dir first.
-        if frames_out.exists():
-            import shutil as _shutil
-            _shutil.rmtree(frames_out)
+        # Stage the full batch in a sibling temporary directory and publish
+        # atomically after extraction, OCR, and manifests all succeed so any
+        # mid-batch error never wipes a prior valid cache.
+        frames_out.parent.mkdir(parents=True, exist_ok=True)
+        publish_dir = Path(
+            tempfile.mkdtemp(prefix=".inspect-stage-", dir=str(frames_out.parent))
+        )
         try:
             if ocr_enabled and ocr_read_width > width:
                 # Extract at readable resolution BEFORE downscaling so small
                 # labels stay legible while thumbnails remain lightweight.
-                frames_out.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(
                     prefix=".inspect-ocr-", dir=str(frames_out.parent)
-                ) as stage_dir:
+                ) as ocr_stage_dir:
                     stage_paths, frame_times, _argv = extract_inspection_frames(
                         source_path,
                         interval,
-                        Path(stage_dir),
+                        Path(ocr_stage_dir),
                         source_id=f"{source_id}_inspect",
                         scale_width=ocr_read_width,
                         start_time=from_s,
                         duration=range_duration,
                     )
-                    frame_paths = []
+                    staged_frame_paths = []
                     for stage_path in stage_paths:
                         ocr_res = run_ocr_on_image(
                             stage_path,
@@ -5470,23 +5495,23 @@ def inspect(
                             capability_report=ocr_cap,
                         )
                         ocr_results.append(ocr_res)
-                        dest_path = frames_out / stage_path.name
+                        dest_path = publish_dir / stage_path.name
                         scale_image_to_width(stage_path, dest_path, width)
                         if ocr_boxed:
                             render_ocr_boxed_image(dest_path, dest_path, ocr_res)
-                        frame_paths.append(dest_path)
+                        staged_frame_paths.append(dest_path)
             else:
-                frame_paths, frame_times, _argv = extract_inspection_frames(
+                staged_frame_paths, frame_times, _argv = extract_inspection_frames(
                     source_path,
                     interval,
-                    frames_out,
+                    publish_dir,
                     source_id=f"{source_id}_inspect",
                     scale_width=width,
                     start_time=from_s,
                     duration=range_duration,
                 )
                 if ocr_enabled:
-                    for dest_path in frame_paths:
+                    for dest_path in staged_frame_paths:
                         ocr_res = run_ocr_on_image(
                             dest_path,
                             language=OCR_DEFAULT_LANGUAGE,
@@ -5496,10 +5521,10 @@ def inspect(
                         if ocr_boxed:
                             render_ocr_boxed_image(dest_path, dest_path, ocr_res)
 
-            (frames_out / "source-times.json").write_text(json.dumps({
+            (publish_dir / "source-times.json").write_text(json.dumps({
                 "identity": cache_identity,
                 "frames": [{"file": path.name, "seconds": seconds}
-                           for path, seconds in zip(frame_paths, frame_times)],
+                           for path, seconds in zip(staged_frame_paths, frame_times)],
             }))
             if ocr_enabled:
                 ocr_identity = {
@@ -5507,21 +5532,30 @@ def inspect(
                     "ocr_language": OCR_DEFAULT_LANGUAGE,
                     "ocr_read_width": ocr_read_width,
                 }
-                (frames_out / "ocr-results.json").write_text(json.dumps({
+                (publish_dir / "ocr-results.json").write_text(json.dumps({
                     "identity": ocr_identity,
                     "frames": [
                         {"file": path.name, "ocr": ocr_res}
-                        for path, ocr_res in zip(frame_paths, ocr_results)
+                        for path, ocr_res in zip(staged_frame_paths, ocr_results)
                     ],
                 }))
+            _atomic_replace_dir(publish_dir, frames_out)
+            frame_paths = [frames_out / path.name for path in staged_frame_paths]
         except OCRNotAvailableError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
             _error_exit_with_hint("inspect", str(exc), exc.hint, code=exc.code)
         except FFmpegNotFoundError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
             _error_exit("inspect", str(exc))
         except FileNotFoundError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
             _error_exit("inspect", str(exc))
         except RuntimeError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
             _error_exit("inspect", f"Frame extraction failed: {exc}")
+        except BaseException:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            raise
 
     # Output-grid positions are requests; the decoded source clock is separate.
     thumbnails = []
@@ -6168,8 +6202,10 @@ def _inspect_scene_layout_composition(
         )
     ]
 
+    scene_read_width = int(frame_render_plans[0]["canvas_tuple"][0])
     base_result: dict = {
         "mode": "scene_composition",
+        "time_basis": "result_time",
         "composition_type": "scenes",
         "composition_canvas": plan["canvas"],
         "composition_duration": format_timecode(plan["composition_duration"]),
@@ -6205,6 +6241,14 @@ def _inspect_scene_layout_composition(
                 "--dry-run to render thumbnails for each scene-active frame."
             ),
         }
+        if ocr_enabled:
+            result["ocr"] = {
+                "enabled": True,
+                "boxed": bool(ocr_boxed),
+                "language": OCR_DEFAULT_LANGUAGE,
+                "read_width": scene_read_width,
+                "available": bool((ocr_capability or {}).get("available", False)),
+            }
         _apply_dry_run_setup(
             result,
             _dry_run_setup_commands_for_outputs(frame_paths),
@@ -6214,17 +6258,19 @@ def _inspect_scene_layout_composition(
 
     ocr_results: list[dict] = list(cached_ocr) if (cached and cached_ocr is not None) else []
     if not cached:
-        if frames_out.exists():
-            shutil.rmtree(frames_out)
-        frames_out.mkdir(parents=True, exist_ok=True)
-        for frame_path, frame_plan, frame_context in zip(
-            frame_paths, frame_render_plans, frame_overlay_contexts
-        ):
-            _write_highlight_ass(frame_context)
-            try:
+        frames_out.parent.mkdir(parents=True, exist_ok=True)
+        publish_dir = Path(
+            tempfile.mkdtemp(prefix=".scene-inspect-stage-", dir=str(frames_out.parent))
+        )
+        try:
+            for frame_path, frame_plan, frame_context in zip(
+                frame_paths, frame_render_plans, frame_overlay_contexts
+            ):
+                staged_path = publish_dir / frame_path.name
+                _write_highlight_ass(frame_context)
                 render_layout_frame(
                     frame_plan["render_slots"],
-                    str(frame_path),
+                    str(staged_path),
                     frame_plan["canvas_tuple"],
                     overlay_plans=(
                         frame_context["plans"] if frame_context else None
@@ -6233,37 +6279,46 @@ def _inspect_scene_layout_composition(
                 )
                 if ocr_enabled:
                     ocr_res = run_ocr_on_image(
-                        frame_path,
+                        staged_path,
                         language=OCR_DEFAULT_LANGUAGE,
                         capability_report=ocr_capability,
                     )
                     ocr_results.append(ocr_res)
                     if ocr_boxed:
-                        render_ocr_boxed_image(frame_path, frame_path, ocr_res)
-            except OCRNotAvailableError as exc:
-                _error_exit_with_hint("inspect", str(exc), exc.hint, code=exc.code)
-            except FFmpegNotFoundError as exc:
-                _error_exit("inspect", str(exc))
-            except FileNotFoundError as exc:
-                _error_exit("inspect", str(exc))
-            except FFmpegCapabilityError as exc:
-                _ffmpeg_capability_error_exit(
-                    "inspect", exc, "Frame extraction failed"
+                        render_ocr_boxed_image(staged_path, staged_path, ocr_res)
+            if ocr_enabled:
+                (publish_dir / "ocr-results.json").write_text(
+                    json.dumps(
+                        {
+                            "identity": scene_ocr_identity,
+                            "frames": [
+                                {"file": path.name, "ocr": ocr_res}
+                                for path, ocr_res in zip(frame_paths, ocr_results)
+                            ],
+                        }
+                    )
                 )
-            except RuntimeError as exc:
-                _error_exit("inspect", f"Frame extraction failed: {exc}")
-        if ocr_enabled:
-            (frames_out / "ocr-results.json").write_text(
-                json.dumps(
-                    {
-                        "identity": scene_ocr_identity,
-                        "frames": [
-                            {"file": path.name, "ocr": ocr_res}
-                            for path, ocr_res in zip(frame_paths, ocr_results)
-                        ],
-                    }
-                )
+            _atomic_replace_dir(publish_dir, frames_out)
+        except OCRNotAvailableError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            _error_exit_with_hint("inspect", str(exc), exc.hint, code=exc.code)
+        except FFmpegNotFoundError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            _error_exit("inspect", str(exc))
+        except FileNotFoundError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            _error_exit("inspect", str(exc))
+        except FFmpegCapabilityError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            _ffmpeg_capability_error_exit(
+                "inspect", exc, "Frame extraction failed"
             )
+        except RuntimeError as exc:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            _error_exit("inspect", f"Frame extraction failed: {exc}")
+        except BaseException:
+            shutil.rmtree(publish_dir, ignore_errors=True)
+            raise
 
     thumbnails = []
     for i, (path, frame_time, frame_plan) in enumerate(
@@ -6310,6 +6365,7 @@ def _inspect_scene_layout_composition(
             "enabled": True,
             "boxed": bool(ocr_boxed),
             "language": OCR_DEFAULT_LANGUAGE,
+            "read_width": scene_read_width,
         }
     click.echo(json.dumps(result, indent=2))
 
@@ -7854,14 +7910,13 @@ def _parse_screenshot_timecodes(raw_values: tuple[str, ...]) -> list[float]:
 
 
 def _batch_screenshot_output_path(
-    out_dir: str | None, index: int, at_seconds: float, *, dry_run: bool
+    out_dir: str | None, index: int, at_seconds: float, *, dry_run: bool = False
 ) -> str:
-    """Resolve an output path for one frame in a multi-timestamp screenshot batch."""
+    """Pure path builder for --out-dir screenshot outputs (never creates directories)."""
+    del dry_run
     filename = f"screenshot_{index + 1:02d}_{at_seconds:.3f}s.jpg"
     if out_dir is not None:
         base_dir = os.path.realpath(out_dir)
-        if not dry_run:
-            os.makedirs(base_dir, exist_ok=True)
         return _resolve_unique_output_path(os.path.join(base_dir, filename))
     return _resolve_unique_output_path(filename)
 
@@ -8113,7 +8168,14 @@ def screenshot(
         return
 
     at_seconds = at_list[0]
+    allow_missing_parent = out_dir is not None
     if out_dir is not None:
+        if os.path.isfile(out_dir):
+            _error_exit_with_hint(
+                "screenshot",
+                f"--out-dir path is an existing file: {os.path.realpath(out_dir)}",
+                "Pass a directory path to --out-dir, or use --out for a single timestamp.",
+            )
         output = _batch_screenshot_output_path(out_dir, 0, at_seconds, dry_run=dry_run)
 
     if input_file is None:
@@ -8127,6 +8189,7 @@ def screenshot(
             ocr_enabled=ocr_enabled,
             ocr_boxed=bool(ocr_boxed),
             ocr_capability=ocr_cap,
+            allow_missing_parent=allow_missing_parent,
         )
         return
 
@@ -8140,6 +8203,7 @@ def screenshot(
         ocr_enabled=ocr_enabled,
         ocr_boxed=bool(ocr_boxed),
         ocr_capability=ocr_cap,
+        allow_missing_parent=allow_missing_parent,
     )
 
 
@@ -8209,7 +8273,7 @@ def _screenshot_batch_file_mode(
             ocr_capability=ocr_capability,
             emit=False,
             probe_data=probe_data,
-            allow_missing_parent=bool(dry_run and out_dir is not None),
+            allow_missing_parent=bool(out_dir is not None),
         )
         frames_out.append(frame_result)
 
@@ -8291,6 +8355,12 @@ def _screenshot_batch_in_project(
                     at_s=at_seconds,
                     command="screenshot",
                 )
+            if out_dir is not None and os.path.isfile(out_dir):
+                _error_exit_with_hint(
+                    "screenshot",
+                    f"--out-dir path is an existing file: {os.path.realpath(out_dir)}",
+                    "Pass a directory path to --out-dir, or use --out for a single timestamp.",
+                )
             frames_out = []
             for idx, at_seconds in enumerate(at_list):
                 target_out = _batch_screenshot_output_path(
@@ -8309,6 +8379,7 @@ def _screenshot_batch_in_project(
                     ocr_boxed=ocr_boxed,
                     ocr_capability=ocr_capability,
                     emit=False,
+                    allow_missing_parent=bool(out_dir is not None),
                 )
                 frames_out.append(frame_res)
             mode = frames_out[0]["mode"] if frames_out else "scene_composition"
@@ -8377,7 +8448,7 @@ def _screenshot_batch_in_project(
             ocr_boxed=ocr_boxed,
             ocr_capability=ocr_capability,
             emit=False,
-            allow_missing_parent=bool(dry_run and out_dir is not None),
+            allow_missing_parent=bool(out_dir is not None),
         )
         frames_out.append(frame_res)
 
@@ -8509,6 +8580,8 @@ def _screenshot_file_mode(
         return result
 
     try:
+        if allow_missing_parent:
+            os.makedirs(os.path.dirname(abs_output), exist_ok=True)
         ffmpeg_cmd = extract_frame(abs_source, at_seconds, abs_output)
     except FrameNotProducedError as exc:
         _error_exit_with_hint(
@@ -8616,6 +8689,7 @@ def _screenshot_in_project(
                 ocr_boxed=ocr_boxed,
                 ocr_capability=ocr_capability,
                 emit=emit,
+                allow_missing_parent=allow_missing_parent,
             )
 
     source_id = _resolve_source_arg(project, source_arg, "screenshot")
@@ -8717,6 +8791,8 @@ def _screenshot_in_project(
         return result
 
     try:
+        if allow_missing_parent:
+            os.makedirs(os.path.dirname(abs_output), exist_ok=True)
         _write_highlight_ass(planned_overlays)
         ffmpeg_cmd = extract_frame(abs_source, source_seconds, abs_output, **frame_options)
     except FFmpegCapabilityError as exc:
@@ -8793,6 +8869,7 @@ def _screenshot_scene_layout_composition(
     ocr_boxed: bool = False,
     ocr_capability: dict | None = None,
     emit: bool = True,
+    allow_missing_parent: bool = False,
 ) -> dict:
     plan, render_plan = _scene_render_plan_at(
         project=project,
@@ -8808,6 +8885,7 @@ def _screenshot_scene_layout_composition(
             paths_only=paths_only, platform=platform, dry_run=dry_run,
             ocr=ocr_enabled, ocr_boxed=ocr_boxed,
             ocr_capability=ocr_capability, emit=emit,
+            allow_missing_parent=allow_missing_parent,
         )
     planned_overlays = _overlay_render_context(
         project,
@@ -8824,7 +8902,8 @@ def _screenshot_scene_layout_composition(
             f"screenshot_{at_seconds:.3f}s.jpg"
         )
     abs_output = os.path.realpath(output)
-    _validate_output_parent("screenshot", abs_output)
+    if not allow_missing_parent:
+        _validate_output_parent("screenshot", abs_output)
     active_scene = render_plan["scene_window"]
     slots_at_time = []
     for slot in _instant_render_slots(render_plan, at_seconds):
@@ -8918,6 +8997,8 @@ def _screenshot_scene_layout_composition(
             click.echo(json.dumps(result, indent=2))
         return result
 
+    if allow_missing_parent:
+        os.makedirs(os.path.dirname(abs_output), exist_ok=True)
     _write_highlight_ass(planned_overlays)
     try:
         ffmpeg_cmd = render_layout_frame(

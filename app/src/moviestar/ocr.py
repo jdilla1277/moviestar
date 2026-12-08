@@ -206,7 +206,10 @@ def parse_tesseract_tsv(
         )
 
     grouped_blocks: dict[tuple[int, int], dict[tuple[int, int], list[dict[str, Any]]]] = {}
-    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
+    # Tesseract TSV does not CSV-escape literal quotes (e.g. "Public Comment", 6" Main).
+    reader = csv.DictReader(
+        io.StringIO(tsv_text), delimiter="\t", quoting=csv.QUOTE_NONE
+    )
     for row in reader:
         try:
             level = int(row.get("level") or 0)
@@ -444,7 +447,7 @@ def scale_image_to_width(
         "-i",
         str(src),
         "-vf",
-        f"scale='min({scale_width},iw)':-2",
+        f"scale='min({scale_width},iw)':-1",
         "-frames:v",
         "1",
     ]

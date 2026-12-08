@@ -81,6 +81,24 @@ class TestParseTesseractTSV:
         assert parsed["blocks"][1]["text"] == "Zoom"
         assert parsed["text"] == "Dana Reyes\nCity Engineer\n\nZoom"
 
+    def test_quoted_text_in_tsv_does_not_swallow_subsequent_rows(self):
+        quoted_tsv = "\n".join(
+            [
+                "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+                "5\t1\t1\t1\t1\t1\t100\t200\t120\t40\t95.0\t\"Public",
+                "5\t1\t1\t1\t1\t2\t230\t200\t150\t40\t94.0\tComment\"",
+                "5\t1\t1\t1\t2\t1\t100\t260\t60\t40\t91.0\t6\"",
+                "5\t1\t1\t1\t2\t2\t170\t260\t90\t40\t93.0\tMain",
+            ]
+        )
+        parsed = parse_tesseract_tsv(quoted_tsv, 1920, 1080)
+        assert parsed["word_count"] == 4
+        assert [line["text"] for line in parsed["lines"]] == [
+            '"Public Comment"',
+            '6" Main',
+        ]
+        assert "\t" not in parsed["text"]
+
     def test_blank_frame_returns_clean_empty_structure(self):
         parsed = parse_tesseract_tsv(EMPTY_TSV, 1920, 1080)
         assert parsed["text"] == ""

@@ -186,6 +186,426 @@ class TestMultiTimestampScreenshot:
         assert data["ocr"]["enabled"] is True
         assert not out_dir.exists()
 
+    def test_single_out_dir_dry_run_file_and_project_does_not_create_dir(
+        self, meeting_video, tmp_path, monkeypatch
+    ):
+        runner = CliRunner()
+        out_dir_file = tmp_path / "new_single_file_dir"
+        res_file = runner.invoke(
+            cli,
+            [
+                "screenshot",
+                "--file",
+                str(meeting_video),
+                "--at",
+                "0.5",
+                "--out-dir",
+                str(out_dir_file),
+                "--dry-run",
+            ],
+        )
+        assert res_file.exit_code == 0, res_file.stdout
+        assert not out_dir_file.exists()
+
+        monkeypatch.chdir(tmp_path)
+        assert runner.invoke(cli, ["load", str(meeting_video), "--no-transcribe"]).exit_code == 0
+        out_dir_proj = tmp_path / "new_single_proj_dir"
+        res_proj = runner.invoke(
+            cli,
+            [
+                "screenshot",
+                "--at",
+                "0.5",
+                "--out-dir",
+                str(out_dir_proj),
+                "--dry-run",
+            ],
+        )
+        assert res_proj.exit_code == 0, res_proj.stdout
+        assert not out_dir_proj.exists()
+
+    def test_single_out_dir_invalid_timestamp_does_not_create_dir(
+        self, meeting_video, tmp_path
+    ):
+        runner = CliRunner()
+        out_dir = tmp_path / "should_not_exist"
+        res = runner.invoke(
+            cli,
+            [
+                "screenshot",
+                "--file",
+                str(meeting_video),
+                "--at",
+                "99.0",
+                "--out-dir",
+                str(out_dir),
+            ],
+        )
+        assert res.exit_code != 0
+        assert not out_dir.exists()
+
+    def test_scene_composition_out_dir_dry_run_and_inspect_ocr_dry_run(
+        self, meeting_video, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        assert runner.invoke(cli, ["load", str(meeting_video), "--no-transcribe"]).exit_code == 0
+        scenes_file = tmp_path / "scenes.json"
+        scenes_file.write_text(
+            json.dumps(
+                {
+                    "canvas": "1280x720",
+                    "scenes": [
+                        {
+                            "name": "meeting",
+                            "layout": "single",
+                            "slots": [
+                                {"slot": "main", "source": "meeting", "from": 0.0, "to": 3.0}
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        res_scenes = runner.invoke(cli, ["scenes", "set", str(scenes_file)])
+        assert res_scenes.exit_code == 0, res_scenes.stdout
+
+        # Multi-timestamp screenshot --out-dir --dry-run on scene_composition
+        out_dir = tmp_path / "scene_dry_shots"
+        res_shot = runner.invoke(
+            cli,
+            [
+                "screenshot",
+                "--at",
+                "0.5",
+                "--at",
+                "1.5",
+                "--out-dir",
+                str(out_dir),
+                "--dry-run",
+            ],
+        )
+        assert res_shot.exit_code == 0, res_shot.stdout
+        shot_data = json.loads(res_shot.stdout)
+        assert shot_data["batch"] is True
+        assert shot_data["mode"] == "scene_composition"
+        assert not out_dir.exists()
+
+        # inspect --ocr --dry-run on scene_composition must include time_basis and ocr
+        res_inspect = runner.invoke(
+            cli,
+            [
+                "inspect",
+                "--from",
+                "0.0",
+                "--to",
+                "1.5",
+                "--interval",
+                "0.5",
+                "--ocr",
+                "--dry-run",
+            ],
+        )
+        assert res_inspect.exit_code == 0, res_inspect.stdout
+        inspect_data = json.loads(res_inspect.stdout)
+        assert inspect_data["dry_run"] is True
+        assert inspect_data["time_basis"] == "result_time"
+        assert inspect_data["ocr"]["enabled"] is True
+        assert inspect_data["ocr"]["boxed"] is False
+        assert inspect_data["ocr"]["read_width"] == 1280
+        assert "available" in inspect_data["ocr"]
+
+    def test_inspect_ocr_mid_batch_failure_preserves_prior_non_ocr_cache(
+        self, meeting_video, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        runner = CliRunner()
+        assert runner.invoke(cli, ["load", str(meeting_video), "--no-transcribe"]).exit_code == 0
+
+        # Populate valid non-OCR inspect cache first
+        res1 = runner.invoke(
+            cli,
+            ["inspect", "--from", "0.0", "--to", "2.0", "--interval", "1.0", "--width", "640"],
+        )
+        assert res1.exit_code == 0, res1.stdout
+        data1 = json.loads(res1.stdout)
+        frames_dir = Path(data1["extraction"]["frames_dir"])
+        orig_paths = [Path(t["path"]) for t in data1["thumbnails"]]
+        orig_bytes = [p.read_bytes() for p in orig_paths]
+        orig_manifest = (frames_dir / "source-times.json").read_text()
+
+        # Trigger inspect --ocr and fail on frame 2; prior cache must stay intact
+        import moviestar.cli as cli_mod
+
+        monkeypatch.setattr(
+            cli_mod,
+            "check_ocr_available",
+            lambda lang="eng": {
+                "engine": "tesseract",
+                "available": True,
+                "path": "/usr/bin/tesseract",
+                "version": "5.5.3",
+                "languages": ["eng"],
+                "default_language": "eng",
+                "default_language_available": True,
+            },
+        )
+        calls = {"n": 0}
+
+        def failing_ocr(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise RuntimeError("simulated mid-batch tesseract crash")
+            return {
+                "engine": "tesseract",
+                "engine_version": "5.5.3",
+                "language": "eng",
+                "source_dimensions": {"width": 1920, "height": 1080},
+                "text": "ok",
+                "blocks": [],
+                "lines": [],
+                "word_count": 0,
+            }
+
+        monkeypatch.setattr(cli_mod, "run_ocr_on_image", failing_ocr)
+        res2 = runner.invoke(
+            cli,
+            [
+                "inspect",
+                "--from",
+                "0.0",
+                "--to",
+                "2.0",
+                "--interval",
+                "1.0",
+                "--width",
+                "640",
+                "--ocr",
+            ],
+        )
+        assert res2.exit_code != 0
+        # Original cached images and manifest must remain completely untouched
+        assert (frames_dir / "source-times.json").read_text() == orig_manifest
+        for p, b in zip(orig_paths, orig_bytes):
+            assert p.exists()
+            assert p.read_bytes() == b
+
+
+class TestSpatialInspectionOCRRegression:
+    def test_spatial_screenshot_ocr_runs_before_platform_mask_and_supports_missing_out_dir_dry_run(
+        self, tmp_path, monkeypatch
+    ):
+        import moviestar.cli as cli_mod
+        import moviestar.spatial_inspection as si
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "moviestar").mkdir()
+        monkeypatch.setattr(cli_mod, "get_project_dir", lambda: tmp_path / "moviestar")
+
+        plan = {
+            "canvas": {"width": 1280, "height": 720},
+            "canvas_tuple": (1280, 720),
+            "spatial_spec": {"sources": [], "spatial": {"assets": {}}},
+            "spatial_frame": {"scene_id": "s1", "sample_time_s": 0.5},
+            "scene_window": {"scene": "s1", "index": 0},
+        }
+        comp_plan = {"composition_duration": 3.0, "canvas": {"width": 1280, "height": 720}}
+
+        # 1. dry-run with missing --out-dir must succeed without creating it
+        missing_dir = tmp_path / "spatial_dry_out"
+        dry_res = si.screenshot(
+            plan,
+            comp_plan,
+            output=str(missing_dir / "shot.jpg"),
+            at_s=0.5,
+            paths_only=True,
+            platform=None,
+            dry_run=True,
+            ocr=True,
+            ocr_capability={"available": True},
+            emit=False,
+            allow_missing_parent=True,
+        )
+        assert dry_res["dry_run"] is True
+        assert not missing_dir.exists()
+
+        # 2. Live spatial screenshot with --platform + --ocr must run OCR BEFORE platform mask
+        order: list[str] = []
+
+        def fake_render_spatial(spec, frame, canvas, *, output_path, project_root, browser_session=None):
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=0x1e2430:s=1280x720:d=1",
+                    "-frames:v",
+                    "1",
+                    str(output_path),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {"boxes": [], "media": []}
+
+        def fake_ocr(image_path, **kwargs):
+            order.append("ocr")
+            return {
+                "engine": "tesseract",
+                "engine_version": "5.5.3",
+                "language": "eng",
+                "source_dimensions": {"width": 1280, "height": 720},
+                "text": "Dana",
+                "blocks": [],
+                "lines": [],
+                "word_count": 1,
+            }
+
+        def fake_platform_render(command, planned):
+            if planned is not None:
+                order.append("platform")
+
+        monkeypatch.setattr(si, "render_spatial_frame", fake_render_spatial)
+        monkeypatch.setattr("moviestar.ocr.run_ocr_on_image", fake_ocr)
+        monkeypatch.setattr(cli_mod, "_render_platform_preview_in_place", fake_platform_render)
+
+        live_dir = tmp_path / "spatial_live_out"
+        live_res = si.screenshot(
+            plan,
+            comp_plan,
+            output=str(live_dir / "shot.jpg"),
+            at_s=0.5,
+            paths_only=True,
+            platform="tiktok",
+            dry_run=False,
+            ocr=True,
+            ocr_capability={"available": True},
+            emit=False,
+            allow_missing_parent=True,
+        )
+        assert order == ["ocr", "platform"]
+        assert live_res["ocr"]["text"] == "Dana"
+        assert (live_dir / "shot.jpg").exists()
+
+    def test_spatial_inspect_ocr_canvas_dict_and_downscaled_dimensions(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import moviestar.cli as cli_mod
+        import moviestar.spatial_inspection as si
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "moviestar").mkdir()
+        monkeypatch.setattr(cli_mod, "get_project_dir", lambda: tmp_path / "moviestar")
+
+        canvas = {"width": 1280, "height": 720}
+        plan = {
+            "scene": {"id": "s1", "name": "s1"},
+            "canvas": canvas,
+            "canvas_tuple": (1280, 720),
+            "spatial_spec": {"sources": [], "spatial": {"assets": {}}},
+            "spatial_frame": {"scene_id": "s1", "sample_time_s": 0.0, "kind": "scene"},
+            "scene_window": {"scene": "s1", "index": 0},
+            "slots": [],
+            "render_slots": [],
+        }
+        comp_plan = {"composition_duration": 2.0, "canvas": canvas}
+        samples = [{"result_time": 0.0, "scene_local_time": 0.0, "sample_kind": "window_anchor"}]
+
+        # 1. Dry-run reports read_width=1280 (from canvas dict, not 1920) and available
+        si.inspect_frames(
+            {},
+            {},
+            comp_plan,
+            [plan],
+            samples,
+            [plan],
+            from_s=0.0,
+            to_s=1.0,
+            interval=0.5,
+            width=640,
+            paths_only=True,
+            dry_run=True,
+            ocr=True,
+            ocr_capability={"available": True},
+        )
+        dry_data = json.loads(capsys.readouterr().out)
+        assert dry_data["ocr"]["read_width"] == 1280
+        assert dry_data["ocr"]["available"] is True
+
+        # 2. Live inspect reports thumbnail 640x360 image_dimensions in spatial_preview
+        class DummyBrowser:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_render_spatial(spec, frame, canvas_arg, *, output_path, project_root, browser_session=None):
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=0x1e2430:s=1280x720:d=1",
+                    "-frames:v",
+                    "1",
+                    str(output_path),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {"boxes": [], "media": []}
+
+        monkeypatch.setattr(si, "BrowserSession", DummyBrowser)
+        monkeypatch.setattr(si, "render_spatial_frame", fake_render_spatial)
+        monkeypatch.setattr(
+            "moviestar.ocr.run_ocr_on_image",
+            lambda p, **kw: {
+                "engine": "tesseract",
+                "engine_version": "5.5.3",
+                "language": "eng",
+                "source_dimensions": {"width": 1280, "height": 720},
+                "text": "Hello",
+                "blocks": [],
+                "lines": [],
+                "word_count": 1,
+            },
+        )
+        si.inspect_frames(
+            {},
+            {},
+            comp_plan,
+            [plan],
+            samples,
+            [plan],
+            from_s=0.0,
+            to_s=1.0,
+            interval=0.5,
+            width=640,
+            paths_only=True,
+            dry_run=False,
+            ocr=True,
+            ocr_capability={"available": True},
+        )
+        live_data = json.loads(capsys.readouterr().out)
+        assert live_data["ocr"]["read_width"] == 1280
+        thumb = live_data["thumbnails"][0]
+        assert thumb["spatial_preview"]["image_dimensions"] == {
+            "width": 640,
+            "height": 360,
+        }
+        probe = run_ffprobe(thumb["path"])
+        vstream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+        assert vstream["width"] == 640
+        assert vstream["height"] == 360
+        assert vstream.get("pix_fmt") == "yuvj444p"
+
 
 class TestScreenshotAndInspectOCRPreflight:
     def test_screenshot_ocr_fails_cleanly_when_tesseract_missing(
