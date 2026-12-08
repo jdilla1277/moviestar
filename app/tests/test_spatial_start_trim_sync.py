@@ -16,6 +16,7 @@ from moviestar.resolved import resolve_project
 from moviestar.spatial_layout import browser_available
 from moviestar.spatial_model import compile_spatial_frame
 from moviestar.spec import load_spec, parse_timecode_string
+from tests.conftest import make_segment, make_word
 
 
 def _cli(root: Path, *args: str) -> dict:
@@ -741,6 +742,293 @@ def test_inferred_audio_from_warns_and_reorder_without_start_change_stays_quiet(
     assert warnings[0]["element_id"] == "main_video"
 
 
+def test_replaced_instance_child_targets_surviving_leaf_not_removed_input(
+    distinct_media, tmp_path
+):
+    camera, _intro = distinct_media
+    root = tmp_path / "replaced-child"
+    root.mkdir()
+    _cli(
+        root,
+        "load",
+        str(camera),
+        "--as",
+        "camera",
+        "--force",
+        "--no-transcribe",
+        "--no-frames",
+    )
+    scenes = {
+        "canvas": "320x180",
+        "scenes": [
+            {
+                "id": "literal_scene",
+                "name": "Literal Replacement",
+                "layout": "single",
+                "audio_from": "camera",
+                "slots": [
+                    {
+                        "slot": "main",
+                        "source": "camera",
+                        "from": "0:00:02.667",
+                        "to": "0:00:05.467",
+                    }
+                ],
+            },
+            {
+                "id": "rebound_scene",
+                "name": "Input Replacement",
+                "layout": "single",
+                "audio_from": "camera",
+                "slots": [
+                    {
+                        "slot": "main",
+                        "source": "camera",
+                        "from": "0:00:02.667",
+                        "to": "0:00:05.467",
+                    }
+                ],
+            },
+        ],
+    }
+    (root / "scenes.json").write_text(json.dumps(scenes, indent=2))
+    _cli(root, "scenes", "set", "scenes.json")
+
+    spatial = {
+        "definitions": {
+            "card": {
+                "name": "Card",
+                "inputs": [
+                    {"name": "clip", "type": "video", "required": True},
+                    {"name": "alt_clip", "type": "video", "required": False},
+                ],
+                "children": [
+                    {
+                        "id": "main_video",
+                        "type": "video",
+                        "content": {"input": "clip"},
+                        "layout": {
+                            "position": "absolute",
+                            "left": 0,
+                            "top": 0,
+                            "width": "100%",
+                            "height": "100%",
+                        },
+                    }
+                ],
+            }
+        },
+        "scenes": {
+            "literal_scene": {
+                "layout": {
+                    "background_color": "#000000",
+                    "children": [
+                        {
+                            "instance_id": "stage",
+                            "definition_id": "card",
+                            "bindings": {
+                                "clip": {
+                                    "asset_id": "camera",
+                                    "source": {"start": 0.1, "end": 1.0},
+                                }
+                            },
+                            "customizations": [
+                                {"op": "child_remove", "path": ["main_video"]},
+                                {
+                                    "op": "child_add",
+                                    "path": [],
+                                    "node": {
+                                        "id": "main_video",
+                                        "type": "video",
+                                        "content": {
+                                            "asset_id": "camera",
+                                            "source": {"start": 2.65, "end": 5.467},
+                                        },
+                                        "layout": {
+                                            "position": "absolute",
+                                            "left": 0,
+                                            "top": 0,
+                                            "width": "100%",
+                                            "height": "100%",
+                                        },
+                                    },
+                                },
+                            ],
+                            "layout": {"width": "100%", "height": "100%"},
+                        }
+                    ],
+                }
+            },
+            "rebound_scene": {
+                "layout": {
+                    "background_color": "#000000",
+                    "children": [
+                        {
+                            "instance_id": "stage",
+                            "definition_id": "card",
+                            "bindings": {
+                                "clip": {
+                                    "asset_id": "camera",
+                                    "source": {"start": 0.1, "end": 1.0},
+                                },
+                                "alt_clip": {
+                                    "asset_id": "camera",
+                                    "source": {"start": 2.65, "end": 5.467},
+                                },
+                            },
+                            "customizations": [
+                                {"op": "child_remove", "path": ["main_video"]},
+                                {
+                                    "op": "child_add",
+                                    "path": [],
+                                    "node": {
+                                        "id": "main_video",
+                                        "type": "video",
+                                        "content": {"input": "alt_clip"},
+                                        "layout": {
+                                            "position": "absolute",
+                                            "left": 0,
+                                            "top": 0,
+                                            "width": "100%",
+                                            "height": "100%",
+                                        },
+                                    },
+                                },
+                            ],
+                            "layout": {"width": "100%", "height": "100%"},
+                        }
+                    ],
+                }
+            },
+        },
+    }
+    (root / "spatial.json").write_text(json.dumps(spatial, indent=2))
+    _cli(root, "composition", "model", "apply", "spatial.json")
+
+    scenes["scenes"][0]["slots"][0]["from"] = "0:00:04.467"
+    scenes["scenes"][1]["slots"][0]["from"] = "0:00:04.467"
+    (root / "trimmed.json").write_text(json.dumps(scenes, indent=2))
+    dry_run = _cli(root, "scenes", "set", "trimmed.json", "--dry-run")
+    saved = _cli(root, "scenes", "set", "trimmed.json")
+    assert _sync_warnings(dry_run) == _sync_warnings(saved)
+
+    by_scene = {w["scene_id"]: w for w in _sync_warnings(saved)}
+    assert set(by_scene) == {"literal_scene", "rebound_scene"}
+
+    # Surviving leaf is literal -> must NOT suggest input.bind on the removed 'clip' input.
+    literal_w = by_scene["literal_scene"]
+    assert literal_w["occurrence_path"] == ["literal_scene", "stage", "main_video"]
+    assert literal_w["realign"]["method"] == "composition model apply"
+    assert "composition model apply" in literal_w["hint"]
+    assert "input.bind" not in literal_w["hint"]
+
+    # Surviving leaf binds 'alt_clip' -> must target 'alt_clip' and actually realign on edit.
+    rebound_w = by_scene["rebound_scene"]
+    assert rebound_w["realign"]["method"] == "composition model edit"
+    assert rebound_w["realign"]["request"] == {
+        "op": "input.bind",
+        "target": {"occurrence_path": ["rebound_scene", "stage"]},
+        "input": "alt_clip",
+        "value": {"asset_id": "camera", "source": {"start": 4.467, "end": 5.467}},
+    }
+    (root / "realign-alt.json").write_text(
+        json.dumps(rebound_w["realign"]["request"], indent=2)
+    )
+    _cli(root, "composition", "model", "edit", "realign-alt.json")
+    spec = load_spec(root)
+    timeline = resolve_project(load_project(root), spec)
+    frame = compile_spatial_frame(spec, timeline, 1.1)
+    video = next(n for n in _nodes(frame["children"]) if n.get("type") == "video")
+    assert video["media"]["source_time_s"] == pytest.approx(4.567)
+
+
+def test_video_only_audio_from_source_emits_no_dialogue_sync_warning(
+    distinct_media, tmp_path
+):
+    camera, _intro = distinct_media
+    silent_camera = tmp_path / "camera-silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(camera),
+            "-c:v",
+            "copy",
+            "-an",
+            str(silent_camera),
+        ],
+        check=True,
+        timeout=20,
+    )
+    root = tmp_path / "video-only"
+    root.mkdir()
+    _cli(
+        root,
+        "load",
+        str(silent_camera),
+        "--as",
+        "camera",
+        "--force",
+        "--no-transcribe",
+        "--no-frames",
+    )
+    project = load_project(root)
+    assert project["sources"][0]["audio_codec"] is None
+
+    scenes = {
+        "canvas": "320x180",
+        "scenes": [
+            {
+                "id": "opening",
+                "name": "Opening",
+                "layout": "single",
+                "audio_from": "camera",
+                "slots": [
+                    {
+                        "slot": "main",
+                        "source": "camera",
+                        "from": "0:00:02.667",
+                        "to": "0:00:05.467",
+                    }
+                ],
+            }
+        ],
+    }
+    (root / "scenes.json").write_text(json.dumps(scenes, indent=2))
+    _cli(root, "scenes", "set", "scenes.json")
+    spatial = {
+        "definitions": {},
+        "scenes": {
+            "opening": {
+                "layout": {
+                    "background_color": "#000000",
+                    "children": [
+                        {
+                            "id": "main_video",
+                            "type": "video",
+                            "content": {
+                                "asset_id": "camera",
+                                "source": {"start": 2.65, "end": 5.467},
+                            },
+                            "layout": {"width": "100%", "height": "100%"},
+                        }
+                    ],
+                }
+            }
+        },
+    }
+    (root / "spatial.json").write_text(json.dumps(spatial, indent=2))
+    _cli(root, "composition", "model", "apply", "spatial.json")
+
+    scenes["scenes"][0]["slots"][0]["from"] = "0:00:04.467"
+    (root / "trimmed.json").write_text(json.dumps(scenes, indent=2))
+    assert _sync_warnings(_cli(root, "scenes", "set", "trimmed.json", "--dry-run")) == []
+    assert _sync_warnings(_cli(root, "scenes", "set", "trimmed.json")) == []
+
+
 def _decode_rgb_frame(video_path: Path, at_s: float, width: int, height: int) -> np.ndarray:
     raw = subprocess.check_output(
         [
@@ -793,6 +1081,35 @@ def _tone_amplitude(video_path: Path, at_s: float, frequency_hz: float, duration
     return float(abs(np.dot(samples, carrier)) * 2.0 / len(samples))
 
 
+def _inject_source_transcript(
+    root: Path, source_id: str, words: list[dict], segments: list[dict]
+) -> None:
+    project_path = root / "moviestar" / "project.json"
+    project = json.loads(project_path.read_text())
+    source = next(item for item in project["sources"] if item["id"] == source_id)
+    transcript = {
+        "source_id": source_id,
+        "source_path": source["path"],
+        "model": "synthetic",
+        "backend": "synthetic",
+        "language": "en",
+        "text": " ".join(word["text"] for word in words),
+        "duration": source["duration"],
+        "words": words,
+        "segments": segments,
+    }
+    transcripts_dir = root / "moviestar" / "transcripts"
+    transcripts_dir.mkdir(exist_ok=True)
+    (transcripts_dir / f"{source_id}.json").write_text(json.dumps(transcript))
+    source["transcript"] = {
+        "model": "synthetic",
+        "source": "synthetic",
+        "path": f"transcripts/{source_id}.json",
+    }
+    source.pop("transcription_skipped_reason", None)
+    project_path.write_text(json.dumps(project, indent=2))
+
+
 @pytest.mark.skipif(not browser_available(), reason="Chrome and Node are required")
 def test_render_corrected_join_verifies_picture_dialogue_captions_and_undo(
     distinct_media, tmp_path
@@ -800,20 +1117,49 @@ def test_render_corrected_join_verifies_picture_dialogue_captions_and_undo(
     camera, intro = distinct_media
     root = _init_direct_project(tmp_path / "render-join", camera, intro)
 
-    # Import scene-attached caption for the opening scene.
-    (root / "opening.srt").write_text(
-        "1\n00:00:00,000 --> 00:00:01,000\nBLUE INTERVAL CAPTION\n"
+    # Inject source-timed cues on both sources: distinct text for the red vs blue
+    # camera intervals, then generate live captions so caption mapping follows slots.
+    _inject_source_transcript(
+        root,
+        "intro_cam",
+        [make_word("GREEN", 0.05, 0.25), make_word("LEAD", 0.25, 0.45)],
+        [make_segment("GREEN LEAD", 0.05, 0.45)],
     )
+    words = [
+        make_word("RED", 2.70, 3.00),
+        make_word("SHOT", 3.00, 3.25),
+        make_word("LINE.", 3.25, 3.50),
+        make_word("BLUE", 4.50, 4.80),
+        make_word("SHOT", 4.80, 5.10),
+        make_word("LINE.", 5.10, 5.40),
+    ]
+    segments = [
+        make_segment("RED SHOT LINE.", 2.70, 3.50),
+        make_segment("BLUE SHOT LINE.", 4.50, 5.40),
+    ]
+    _inject_source_transcript(root, "camera", words, segments)
     _cli(
         root,
         "captions",
-        "import",
-        "opening.srt",
+        "generate",
         "--track",
         "captions",
-        "--scene",
-        "opening",
+        "--style",
+        "caption-default",
     )
+
+    def model_frame_at(at_tc: str) -> dict:
+        return _cli(root, "composition", "model", "frame", "--at", at_tc)["frame"]
+
+    def caption_text_at(at_tc: str) -> str:
+        compiled = model_frame_at(at_tc)
+        caption_node = next(
+            n for n in _nodes(compiled["children"]) if n.get("type") == "caption"
+        )
+        return caption_node["caption"]["text"]
+
+    # Before the trim, t=0.85s (0.35s into opening) maps to camera ~3.017s (red interval).
+    assert caption_text_at("0:00:00.850") == "RED SHOT LINE."
 
     spec_before_trim = load_spec(root)
     assert parse_timecode_string(
@@ -831,6 +1177,9 @@ def test_render_corrected_join_verifies_picture_dialogue_captions_and_undo(
     saved = _cli(root, "scenes", "set", "trimmed.json")
     assert len(_sync_warnings(dry_run)) == 1
     assert len(_sync_warnings(saved)) == 1
+
+    # Right after the start trim, live captions already follow the blue interval at t=0.85s.
+    assert caption_text_at("0:00:00.850") == "BLUE SHOT LINE."
 
     # Step 2: Realign spatial video element using the warning's suggested content range.
     realign = _sync_warnings(saved)[0]["realign"]
@@ -868,9 +1217,7 @@ def test_render_corrected_join_verifies_picture_dialogue_captions_and_undo(
     assert bright_caption_pixels > 50, "Expected visible caption text in rendered output"
 
     # Also verify compiled frame caption text and media source time at t=0.85s (0.35s into opening).
-    corrected_spec = load_spec(root)
-    corrected_timeline = resolve_project(load_project(root), corrected_spec)
-    compiled = compile_spatial_frame(corrected_spec, corrected_timeline, 0.85)
+    compiled = model_frame_at("0:00:00.850")
     video_node = next(
         n for n in _nodes(compiled["children"]) if n.get("type") == "video"
     )
@@ -878,15 +1225,16 @@ def test_render_corrected_join_verifies_picture_dialogue_captions_and_undo(
         n for n in _nodes(compiled["children"]) if n.get("type") == "caption"
     )
     assert video_node["media"]["source_time_s"] == pytest.approx(4.817)
-    assert caption_node["caption"]["text"] == "BLUE INTERVAL CAPTION"
+    assert caption_node["caption"]["text"] == "BLUE SHOT LINE."
 
-    # Step 4: Undo both the spatial realignment and the scene start trim -> restores prior alignment.
+    # Step 4: Undo both the spatial realignment and the scene start trim -> restores prior alignment and red caption.
     _cli(root, "undo")
     _cli(root, "undo")
     restored = load_spec(root)
     assert restored["composition"] == spec_before_trim["composition"]
     assert restored["spatial"] == spec_before_trim["spatial"]
     assert restored["overlays"] == spec_before_trim["overlays"]
+    assert caption_text_at("0:00:00.850") == "RED SHOT LINE."
     restored_slot_start = parse_timecode_string(
         restored["composition"][1]["slots"][0]["source_from"], "source_from"
     )

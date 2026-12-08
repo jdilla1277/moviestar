@@ -370,7 +370,7 @@ def validate_spatial_model(spec: dict) -> None:
 
 
 def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenance: bool = False,
-                         _identity_trace=None) -> dict:
+                         _identity_trace=None, _binding_targets: dict | None = None) -> dict:
     """Resolve a scene tree using current shared definitions and local bindings.
 
     The result carries stable occurrence paths and addressable diagnostics. A
@@ -492,7 +492,8 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
     def expand_nodes(nodes: list, path: list[str], inputs: dict,
                      required: set[str], reported: set[str],
                      ancestry: tuple[str, ...], edits: list[dict],
-                     input_requirements: dict[str, bool], dependencies: dict) -> list[dict]:
+                     input_requirements: dict[str, bool], dependencies: dict,
+                     binding_origins: dict[str, tuple[list[str], str] | None]) -> list[dict]:
         expanded = []
         for original in apply_child_edits(nodes, path, edits):
             node = deepcopy(original)
@@ -564,10 +565,22 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
                     item['content_provenance'] = {'input': name, 'required': input_requirements.get(name, False)}
                 if include_binding_provenance and declaration is not None:
                     item['content_provenance'] = {'input': declaration['name'], 'required': declaration.get('required', False)}
+                if _binding_targets is not None:
+                    if declaration is not None:
+                        _binding_targets[tuple(address)] = ("scene.bind", None, declaration["name"])
+                    elif isinstance(authored_content, dict) and isinstance(authored_content.get("input"), str):
+                        origin = binding_origins.get(authored_content["input"])
+                        if origin is not None:
+                            _binding_targets[tuple(address)] = ("input.bind", origin[0], origin[1])
+                        else:
+                            _binding_targets[tuple(address)] = ("apply", None, None)
+                    else:
+                        _binding_targets[tuple(address)] = ("apply", None, None)
                 if "children" in node or any(edit["op"] == "child_add" and reference_path(edit["path"]) == address
                                              for edit in edits):
                     item["children"] = expand_nodes(node.get("children", []), address, inputs,
-                                                    required, reported, ancestry, edits, input_requirements, dependencies)
+                                                    required, reported, ancestry, edits, input_requirements, dependencies,
+                                                    binding_origins)
                 expanded.append(item)
                 continue
             definition_id = node["definition_id"]
@@ -588,9 +601,16 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
             bindings = {}
             binding_requirements = {}
             child_dependencies = {}
+            child_origins: dict[str, tuple[list[str], str] | None] = {}
             declarations = _inputs(definition, f"spatial.definitions.{definition_id}")
             for name, declaration in declarations.items():
                 supplied = node.get("bindings", {}).get(name)
+                if not ancestry:
+                    child_origins[name] = (list(address), name)
+                elif isinstance(supplied, dict) and isinstance(supplied.get("forward"), str):
+                    child_origins[name] = binding_origins.get(supplied["forward"])
+                else:
+                    child_origins[name] = None
                 dependency = {'uses': 0, 'overrides': 0,
                               'content': declaration['type'] in {'video', 'image', 'text', 'caption'}}
                 child_dependencies[name] = [dependency]
@@ -611,7 +631,8 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
             reported_here: set[str] = set()
             item["children"] = expand_nodes(definition["children"], address, bindings,
                                             mandatory, reported_here,
-                                            (*ancestry, definition_id), [*local_edits, *edits], binding_requirements, child_dependencies)
+                                            (*ancestry, definition_id), [*local_edits, *edits], binding_requirements, child_dependencies,
+                                            child_origins)
             for name in mandatory:
                 value = bindings[name]
                 if (value is None or (isinstance(value, dict) and value.get("empty") is True)) and name not in reported_here:
@@ -622,7 +643,7 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
         return expanded
 
     layout = scenes[scene_id]["layout"]
-    children = expand_nodes(layout["children"], [scene_id], {}, set(), set(), (), [], {}, {})
+    children = expand_nodes(layout["children"], [scene_id], {}, set(), set(), (), [], {}, {}, {})
     for address, name, dependency in pending_required:
         # A copied leaf contract has no assignment for a content input whose
         # consumers were all removed. Keep non-content requirements, and any
@@ -866,9 +887,19 @@ def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: lis
     visit(nodes)
 
 
-def _scene_dialogue_ranges(spec: dict, timeline: ResolvedProject) -> dict[str, dict]:
-    """Return each placed scene's routed dialogue source and source-time bounds."""
+def _scene_dialogue_ranges(
+    project: dict, spec: dict, timeline: ResolvedProject
+) -> dict[str, dict]:
+    """Return each placed scene's audio-capable routed dialogue source and bounds."""
     from moviestar.spec import parse_timecode_string
+
+    audio_capable_sources = {
+        source["id"]
+        for source in project.get("sources", [])
+        if isinstance(source, dict)
+        and isinstance(source.get("id"), str)
+        and bool(source.get("audio_codec"))
+    }
 
     spans_by_scene: dict[str, list] = {}
     for span in timeline.spans:
@@ -880,7 +911,7 @@ def _scene_dialogue_ranges(spec: dict, timeline: ResolvedProject) -> dict[str, d
     for scene_id, scene_spans in spans_by_scene.items():
         first_span = scene_spans[0]
         source_id = first_span.audio.source_id
-        if source_id is None:
+        if source_id is None or source_id not in audio_capable_sources:
             continue
         slices = [sl for span in scene_spans for sl in span.audio.slices]
         if slices:
@@ -925,117 +956,6 @@ def _alignment_tolerance_s(project: dict, asset_id: str, timeline: ResolvedProje
     return (1.0 / fps) + 1e-3
 
 
-def _resolve_video_binding_target(
-    spec: dict, scene_id: str, node: dict
-) -> tuple[str, list[str] | None, str | None]:
-    """Identify the authoring surface owning a spatial video element's content."""
-    content_binding = node.get("content_binding")
-    if isinstance(content_binding, dict) and isinstance(content_binding.get("input"), str):
-        return "scene.bind", None, content_binding["input"]
-
-    spatial = spec.get("spatial") or {}
-    scene = (spatial.get("scenes") or {}).get(scene_id) or {}
-    definitions = spatial.get("definitions") or {}
-    path = list(node.get("occurrence_path") or [])
-    if len(path) < 2:
-        return "apply", None, None
-
-    children = (scene.get("layout") or {}).get("children") or []
-    instance_node = None
-    instance_depth = None
-    for depth, identity in enumerate(path[1:], start=1):
-        match = next(
-            (
-                item
-                for item in children
-                if isinstance(item, dict)
-                and item.get("id", item.get("instance_id")) == identity
-            ),
-            None,
-        )
-        if match is None:
-            return "apply", None, None
-        if "instance_id" in match:
-            instance_node = match
-            instance_depth = depth
-            break
-        children = match.get("children") or []
-
-    if instance_node is None or instance_depth is None:
-        return "apply", None, None
-
-    instance_path = path[: instance_depth + 1]
-    remaining = path[instance_depth + 1 :]
-    if not remaining:
-        return "apply", None, None
-
-    definition = definitions.get(instance_node.get("definition_id"))
-    if not isinstance(definition, dict):
-        return "apply", None, None
-
-    origin: dict[str, str | None] = {
-        entry["name"]: entry["name"]
-        for entry in definition.get("inputs", [])
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
-    customizations = instance_node.get("customizations") or []
-    cur_children = definition.get("children") or []
-    rel_prefix: list[str] = []
-    leaf = None
-
-    for step_index, identity in enumerate(remaining):
-        candidates = list(cur_children) + [
-            edit["node"]
-            for edit in customizations
-            if isinstance(edit, dict)
-            and edit.get("op") == "child_add"
-            and edit.get("path") == rel_prefix
-            and isinstance(edit.get("node"), dict)
-        ]
-        match = next(
-            (
-                item
-                for item in candidates
-                if isinstance(item, dict)
-                and item.get("id", item.get("instance_id")) == identity
-            ),
-            None,
-        )
-        if match is None:
-            return "apply", None, None
-        rel_prefix.append(identity)
-        if step_index == len(remaining) - 1:
-            leaf = match
-            break
-        if "instance_id" in match:
-            nested_def = definitions.get(match.get("definition_id"))
-            if not isinstance(nested_def, dict):
-                return "apply", None, None
-            bindings = match.get("bindings") or {}
-            next_origin: dict[str, str | None] = {}
-            for entry in nested_def.get("inputs", []):
-                if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
-                    continue
-                name = entry["name"]
-                supplied = bindings.get(name)
-                if isinstance(supplied, dict) and isinstance(supplied.get("forward"), str):
-                    next_origin[name] = origin.get(supplied["forward"])
-                else:
-                    next_origin[name] = None
-            origin = next_origin
-            cur_children = nested_def.get("children") or []
-        else:
-            cur_children = match.get("children") or []
-
-    if isinstance(leaf, dict):
-        authored_content = leaf.get("content")
-        if isinstance(authored_content, dict) and isinstance(authored_content.get("input"), str):
-            root_input = origin.get(authored_content["input"])
-            if root_input is not None:
-                return "input.bind", instance_path, root_input
-    return "apply", None, None
-
-
 def spatial_video_sync_warnings(
     project: dict,
     old_spec: dict,
@@ -1070,8 +990,8 @@ def spatial_video_sync_warnings(
     if old_timeline.shape != "scenes" or new_timeline.shape != "scenes":
         return []
 
-    old_dialogue = _scene_dialogue_ranges(old_spec, old_timeline)
-    new_dialogue = _scene_dialogue_ranges(new_spec, new_timeline)
+    old_dialogue = _scene_dialogue_ranges(project, old_spec, old_timeline)
+    new_dialogue = _scene_dialogue_ranges(project, new_spec, new_timeline)
     source_durations = {
         source["id"]: float(source["duration"]["seconds"])
         for source in project.get("sources", [])
@@ -1096,8 +1016,11 @@ def spatial_video_sync_warnings(
             continue
         if abs(new_info["start_s"] - old_info["start_s"]) <= TIMING_EPSILON_S:
             continue
+        binding_targets: dict[tuple[str, ...], tuple[str, list[str] | None, str | None]] = {}
         try:
-            expanded = expand_spatial_scene(new_spec, scene_id)
+            expanded = expand_spatial_scene(
+                new_spec, scene_id, _binding_targets=binding_targets
+            )
         except SpatialModelError:
             continue
 
@@ -1148,8 +1071,8 @@ def spatial_video_sync_warnings(
                 "source": {"start": new_info["start_s"], "end": suggested_end_s},
             }
 
-            binding_kind, instance_path, input_name = _resolve_video_binding_target(
-                new_spec, scene_id, node
+            binding_kind, instance_path, input_name = binding_targets.get(
+                tuple(occurrence_path), ("apply", None, None)
             )
             if binding_kind == "scene.bind" and input_name is not None:
                 realign = {
