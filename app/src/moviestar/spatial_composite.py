@@ -14,7 +14,102 @@ import av
 import numpy as np
 
 
-_ROWS = 64
+_ROWS = 128
+
+
+class _ComposerScratch:
+    """Session-owned native swscale contexts and bounded row buffers."""
+
+    def __init__(self):
+        self._scalers = {}
+        self._to_gbrp16 = {}
+        self._placed = {}
+        self.to_rgb24 = av.video.reformatter.VideoReformatter()
+        self.result = None
+        self.generation = None
+        self.base_token = None
+        self.dirty_boxes = []
+        self._buf_a = None
+        self._buf_b = None
+
+    def invalidate_base(self):
+        self.generation = None
+        self.base_token = None
+        self.dirty_boxes = []
+
+    def clear_buffers(self):
+        self.invalidate_base()
+        self._placed.clear()
+        self._to_gbrp16.clear()
+        self._scalers.clear()
+        self.result = None
+        self._buf_a = None
+        self._buf_b = None
+
+    def prune_slots(self, active_slots: int):
+        for table in (self._scalers, self._to_gbrp16, self._placed):
+            for slot in [s for s in table if s >= active_slots]:
+                del table[slot]
+
+    @staticmethod
+    def _slot_get(table, slot: int, dims: tuple[int, int], factory):
+        existing = table.get(slot)
+        if existing is not None and existing[0] == dims:
+            return existing[1]
+        item = factory()
+        table[slot] = (dims, item)
+        return item
+
+    def scaler(self, slot: int, width: int, height: int):
+        return self._slot_get(self._scalers, slot, (width, height), av.video.reformatter.VideoReformatter)
+
+    def to_gbrp16(self, slot: int, width: int, height: int):
+        return self._slot_get(self._to_gbrp16, slot, (width, height), av.video.reformatter.VideoReformatter)
+
+    def placed_frame(self, slot: int, width: int, height: int):
+        def make():
+            frame = av.VideoFrame(width, height, format='rgb24')
+            np.frombuffer(frame.planes[0], dtype=np.uint8).fill(0)
+            return frame
+        return self._slot_get(self._placed, slot, (width, height), make)
+
+    def result_frame(self, width: int, height: int):
+        if self.result is None or (self.result.width, self.result.height) != (width, height):
+            frame = av.VideoFrame(width, height, format='gbrp16le')
+            frame.pts, frame.time_base = 0, Fraction(1, 25)
+            for plane in frame.planes:
+                np.frombuffer(plane, dtype='<u2').fill(0)
+            self.result = frame
+            self.invalidate_base()
+        return self.result
+
+    def row_buffers(self, rows: int, width: int):
+        if self._buf_a is None or self._buf_a.shape[0] < rows or self._buf_a.shape[1] < width:
+            alloc_rows = max(rows, _ROWS)
+            self._buf_a = np.empty((alloc_rows, width), dtype=np.uint32)
+            self._buf_b = np.empty((alloc_rows, width), dtype=np.uint32)
+        return self._buf_a[:rows, :width], self._buf_b[:rows, :width]
+
+
+class _PreparedMask:
+    __slots__ = ('channels', 'subslice', 'bands', 'scratch', 'overlaps_prior')
+
+    def __init__(self, channels, subslice, bands=None, scratch=None, overlaps_prior=True):
+        self.channels = channels
+        self.subslice = subslice
+        self.bands = bands
+        self.scratch = scratch
+        self.overlaps_prior = overlaps_prior
+
+
+class _PlacementSource:
+    __slots__ = ('source', 'subslice', 'scratch', 'slot')
+
+    def __init__(self, source, subslice, scratch, slot):
+        self.source = source
+        self.subslice = subslice
+        self.scratch = scratch
+        self.slot = slot
 
 
 def _read_png(path: Path):
@@ -30,30 +125,58 @@ def _channels(frame):
             for plane in frame.planes]
 
 
-def _place_video(path, rect: dict, width: int, height: int):
-    source = path if isinstance(path, av.VideoFrame) else _read_png(path)
+def _visible_bounds(rect: dict, width: int, height: int) -> tuple[int, int, int, int]:
     if any(not float(value).is_integer() for value in rect.values()):
-        return _place_fractional_video(source, rect, width, height)
+        x, y = rect['x'], rect['y']
+        left, top = max(0, floor(x)), max(0, floor(y))
+        right, bottom = min(width, ceil(x + rect['width'])), min(height, ceil(y + rect['height']))
+    else:
+        x, y = int(rect['x']), int(rect['y'])
+        left, top = max(0, x), max(0, y)
+        right, bottom = min(width, x + int(rect['width'])), min(height, y + int(rect['height']))
+    return (0, 0, 0, 0) if right <= left or bottom <= top else (left, top, right, bottom)
+
+
+def _place_video(path, rect: dict, width: int, height: int):
+    if isinstance(path, _PlacementSource):
+        raw_source, _subslice, _scratch, _slot = path.source, path.subslice, path.scratch, path.slot
+    else:
+        raw_source, _subslice, _scratch, _slot = path, None, None, 0
+    source = raw_source if isinstance(raw_source, av.VideoFrame) else _read_png(raw_source)
+    if any(not float(value).is_integer() for value in rect.values()):
+        return _place_fractional_video(source, rect, width, height, _subslice=_subslice, _scratch=_scratch, _slot=_slot)
     rect = {key: int(value) for key, value in rect.items()}
-    media = source.reformat(width=rect['width'], height=rect['height'],
-                                    format='rgb24', interpolation='BILINEAR')
-    x, y = rect['x'], rect['y']
+    x, y, rw, rh = rect['x'], rect['y'], rect['width'], rect['height']
     left, top = max(0, x), max(0, y)
-    right, bottom = min(width, x + media.width), min(height, y + media.height)
+    right, bottom = min(width, x + rw), min(height, y + rh)
     if right <= left or bottom <= top:
         return None
+    if _subslice is None:
+        nl, nt, nr, nb = left, top, right, bottom
+    else:
+        y0, y1, x0, x1 = _subslice
+        nl, nt, nr, nb = left + x0, top + y0, left + x1, top + y1
+    pw, ph = nr - nl, nb - nt
     # Preserve the full bilinear resize before cropping: rescaling the crop
-    # instead would shift its sampling phase. Pixels outside this intersection
-    # were black in the old full-canvas buffer and contribute exactly zero.
-    placed = av.VideoFrame(right-left, bottom-top, format='rgb24')
-    target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(placed.height, placed.planes[0].line_size)
-    target.fill(0)
-    source = np.frombuffer(media.planes[0], dtype=np.uint8).reshape(media.height, media.planes[0].line_size)
-    target[:, :placed.width*3] = source[top-y:bottom-y, (left-x)*3:(right-x)*3]
-    return placed.reformat(format='gbrp16le'), (left,top,right,bottom)
+    # instead would shift its sampling phase. Pixels outside the active mask
+    # intersection contribute zero and need no 16-bit format conversion.
+    media = (_scratch.scaler(_slot, rw, rh).reformat(source, width=rw, height=rh, format='rgb24', interpolation='BILINEAR')
+             if _scratch is not None else
+             source.reformat(width=rw, height=rh, format='rgb24', interpolation='BILINEAR'))
+    if _scratch is not None:
+        placed = _scratch.placed_frame(_slot, pw, ph)
+    else:
+        placed = av.VideoFrame(pw, ph, format='rgb24')
+        np.frombuffer(placed.planes[0], dtype=np.uint8).fill(0)
+    target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(ph, placed.planes[0].line_size)
+    media_buf = np.frombuffer(media.planes[0], dtype=np.uint8).reshape(media.height, media.planes[0].line_size)
+    target[:, :pw * 3] = media_buf[nt - y : nb - y, (nl - x) * 3 : (nr - x) * 3]
+    converted = (_scratch.to_gbrp16(_slot, pw, ph).reformat(placed, format='gbrp16le')
+                 if _scratch is not None else placed.reformat(format='gbrp16le'))
+    return converted, (left, top, right, bottom)
 
 
-def _place_fractional_video(source, rect, width, height):
+def _place_fractional_video(source, rect, width, height, *, _subslice=None, _scratch=None, _slot=0):
     """Sample the exact media rectangle; Chrome's mask supplies edge coverage.
 
     Include every intersected pixel, but do not stretch the source to that
@@ -67,17 +190,26 @@ def _place_fractional_video(source, rect, width, height):
     right, bottom = min(width, ceil(x + rect['width'])), min(height, ceil(y + rect['height']))
     if right <= left or bottom <= top:
         return None
+    if _subslice is None:
+        nl, nt, nr, nb = left, top, right, bottom
+    else:
+        y0, y1, x0, x1 = _subslice
+        nl, nt, nr, nb = left + x0, top + y0, left + x1, top + y1
+    pw, ph = nr - nl, nb - nt
     pixels = source.to_ndarray(format='rgb24')
-    sx = np.clip((np.arange(left, right) + .5 - x) * source.width / rect['width'] - .5,
+    sx = np.clip((np.arange(nl, nr) + .5 - x) * source.width / rect['width'] - .5,
                  0, source.width - 1)
     x0 = np.floor(sx).astype(np.intp)
     x1 = np.minimum(x0 + 1, source.width - 1)
     wx = (sx - x0)[None, :, None]
-    placed = av.VideoFrame(right-left, bottom-top, format='rgb24')
-    target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(placed.height, placed.planes[0].line_size)
-    target.fill(0)
-    for start in range(top, bottom, _ROWS):
-        end = min(start + _ROWS, bottom)
+    if _scratch is not None:
+        placed = _scratch.placed_frame(_slot, pw, ph)
+    else:
+        placed = av.VideoFrame(pw, ph, format='rgb24')
+        np.frombuffer(placed.planes[0], dtype=np.uint8).fill(0)
+    target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(ph, placed.planes[0].line_size)
+    for start in range(nt, nb, _ROWS):
+        end = min(start + _ROWS, nb)
         sy = np.clip((np.arange(start, end) + .5 - y) * source.height / rect['height'] - .5,
                      0, source.height - 1)
         y0 = np.floor(sy).astype(np.intp)
@@ -86,27 +218,108 @@ def _place_fractional_video(source, rect, width, height):
         upper = pixels[y0[:, None], x0] * (1-wx) + pixels[y0[:, None], x1] * wx
         lower = pixels[y1[:, None], x0] * (1-wx) + pixels[y1[:, None], x1] * wx
         sampled = np.rint(upper * (1-wy) + lower * wy).astype(np.uint8)
-        target[start-top:end-top, :placed.width*3] = sampled.reshape(end-start, -1)
-    return placed.reformat(format='gbrp16le'), (left, top, right, bottom)
+        target[start-nt:end-nt, :pw*3] = sampled.reshape(end-start, -1)
+    converted = (_scratch.to_gbrp16(_slot, pw, ph).reformat(placed, format='gbrp16le')
+                 if _scratch is not None else placed.reformat(format='gbrp16le'))
+    return converted, (left, top, right, bottom)
+
+
+def _blend_rows(accumulator, mask, media, buf, shift_buf, bands=None, overlaps_prior=True):
+    height, width = mask.shape
+    if bands is None:
+        for start in range(0, height, _ROWS):
+            end = min(start + _ROWS, height)
+            rows = slice(start, end)
+            b = buf[:end - start, :width]
+            s = shift_buf[:end - start, :width]
+            # 65535**2 fits in uint32, and (z + (z >> 16) + 1) >> 16 == z // 65535
+            # holds identically for every integer 0 <= z <= 65535**2 without uint32
+            # overflow or hardware integer division.
+            np.multiply(media[rows], mask[rows], out=b, dtype=np.uint32)
+            np.right_shift(b, 16, out=s)
+            np.add(b, s, out=b)
+            np.add(b, 1, out=b)
+            np.right_shift(b, 16, out=b)
+            np.add(b, accumulator[rows], out=b)
+            np.minimum(b, 65535, out=b)
+            accumulator[rows] = b
+        return
+    for start, end, const_mask, base_zero in bands:
+        if const_mask == 0:
+            continue
+        rows = slice(start, end)
+        b = buf[:end - start, :width]
+        s = shift_buf[:end - start, :width]
+        if const_mask > 0:
+            np.multiply(media[rows], np.uint32(const_mask), out=b, dtype=np.uint32)
+        else:
+            np.multiply(media[rows], mask[rows], out=b, dtype=np.uint32)
+        np.right_shift(b, 16, out=s)
+        np.add(b, s, out=b)
+        np.add(b, 1, out=b)
+        np.right_shift(b, 16, out=b)
+        if overlaps_prior or not base_zero:
+            np.add(b, accumulator[rows], out=b)
+            np.minimum(b, 65535, out=b)
+        accumulator[rows] = b
 
 
 def _accumulate(accumulators, base_channels, white_channels, media_channels):
+    if isinstance(white_channels, _PreparedMask):
+        subslice = white_channels.subslice
+        if subslice is None:
+            return
+        y0, y1, x0, x1 = subslice
+        ph, pw = y1 - y0, x1 - x0
+        if white_channels.scratch is not None:
+            buf, shift_buf = white_channels.scratch.row_buffers(min(_ROWS, ph), pw)
+        else:
+            r = min(_ROWS, ph)
+            buf = np.empty((r, pw), dtype=np.uint32)
+            shift_buf = np.empty((r, pw), dtype=np.uint32)
+        channel_bands = white_channels.bands or (None, None, None)
+        for acc_full, mask_full, media, bands in zip(
+                accumulators, white_channels.channels, media_channels, channel_bands):
+            media_sub = media if media.shape == (ph, pw) else media[y0:y1, x0:x1]
+            _blend_rows(acc_full[y0:y1, x0:x1], mask_full[y0:y1, x0:x1], media_sub,
+                        buf, shift_buf, bands=bands, overlaps_prior=white_channels.overlaps_prior)
+        return
+    height, width = base_channels[0].shape
+    r = min(_ROWS, height) if height else 0
+    buf = np.empty((r, width), dtype=np.uint32)
+    shift_buf = np.empty((r, width), dtype=np.uint32)
     for accumulator, background, foreground, media in zip(
             accumulators, base_channels, white_channels, media_channels):
-        for start in range(0, background.shape[0], _ROWS):
-            rows = slice(start, start + _ROWS)
-            # Subtraction must be signed; clamp before viewing as uint32.
+        for start in range(0, height, _ROWS):
+            end = min(start + _ROWS, height)
+            rows = slice(start, end)
+            # Subtraction must be signed; clamp before blending in uint32.
             mask = foreground[rows].astype(np.int32)
             np.subtract(mask, background[rows], out=mask)
             np.maximum(mask, 0, out=mask)
-            pixels = media[rows].astype(np.uint32)
-            # 65535**2 fits in uint32. Divide before adding the accumulator,
-            # then saturate before storing back to 16 bits, as blend does.
-            np.multiply(pixels, mask.view(np.uint32), out=pixels)
-            np.floor_divide(pixels, 65535, out=pixels)
-            np.add(pixels, accumulator[rows], out=pixels)
-            np.minimum(pixels, 65535, out=pixels)
-            accumulator[rows] = pixels
+            _blend_rows(accumulator[rows], mask.view(np.uint32), media[rows], buf, shift_buf)
+
+
+def _mask_subslice(masks):
+    if not masks or masks[0].size == 0:
+        return None
+    height, width = masks[0].shape
+    y0 = y1 = None
+    col_mask = np.zeros(width, dtype=np.uint16)
+    for start in range(0, height, _ROWS):
+        end = min(start + _ROWS, height)
+        combined = np.bitwise_or(masks[0][start:end], masks[1][start:end])
+        np.bitwise_or(combined, masks[2][start:end], out=combined)
+        row_nz = np.flatnonzero(combined.any(axis=1))
+        if row_nz.size:
+            if y0 is None:
+                y0 = start + int(row_nz[0])
+            y1 = start + int(row_nz[-1]) + 1
+            np.bitwise_or(col_mask, np.bitwise_or.reduce(combined, axis=0), out=col_mask)
+    if y0 is None:
+        return None
+    col_nz = np.flatnonzero(col_mask)
+    return y0, y1, int(col_nz[0]), int(col_nz[-1]) + 1
 
 
 def _paint_channels(path, width, height, bounds=None, *, paint_cache=None):
@@ -124,29 +337,131 @@ def _paint_channels(path, width, height, bounds=None, *, paint_cache=None):
             paint_cache.pixels(path, ((width, height), bounds), load))
 
 
+def _mask_bands(masks, base_channels, bounds, subslice):
+    if subslice is None:
+        return None
+    left, top, _, _ = bounds
+    y0, y1, x0, x1 = subslice
+    ph = y1 - y0
+    all_bands = []
+    for mask_ch, base_ch in zip(masks, base_channels):
+        m_sub = mask_ch[y0:y1, x0:x1]
+        b_sub = base_ch[top + y0 : top + y1, left + x0 : left + x1]
+        ch_bands = []
+        for start in range(0, ph, _ROWS):
+            end = min(start + _ROWS, ph)
+            m_band = m_sub[start:end]
+            lo, hi = int(m_band.min()), int(m_band.max())
+            const_mask = lo if lo == hi else -1
+            base_zero = not b_sub[start:end].any()
+            ch_bands.append((start, end, const_mask, base_zero))
+        all_bands.append(tuple(ch_bands))
+    return tuple(all_bands)
+
+
+def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None, scratch=None):
+    def load():
+        frame = _read_png(path).reformat(format='gbrp16le')
+        if (frame.width, frame.height) != (width, height):
+            raise ValueError('visibility mask dimensions do not match the canvas')
+        left, top, right, bottom = bounds
+        if right <= left or bottom <= top:
+            empty = np.empty((0, 0), dtype=np.uint16)
+            return (empty, empty, empty), (None, None)
+        channels = _channels(frame)
+        masks = []
+        for channel, base in zip(channels, base_channels):
+            fg = channel[top:bottom, left:right]
+            bg = base[top:bottom, left:right]
+            out = np.empty(fg.shape, dtype=np.uint16)
+            for start in range(0, fg.shape[0], _ROWS):
+                rows = slice(start, start + _ROWS)
+                diff = fg[rows].astype(np.int32)
+                np.subtract(diff, bg[rows], out=diff)
+                np.maximum(diff, 0, out=diff)
+                out[rows] = diff
+            masks.append(out)
+        subslice = _mask_subslice(masks)
+        return tuple(masks), (subslice, _mask_bands(masks, base_channels, bounds, subslice))
+    channels, meta = (load() if paint_cache is None else
+                      paint_cache.pixels(path, ('mask', (width, height), bounds), load, with_meta=True))
+    subslice, bands = meta if meta is not None else (None, None)
+    return _PreparedMask(channels, subslice, bands=bands, scratch=scratch)
+
+
 def compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, output: Path | None,
             *, paint_cache=None):
     width, height = canvas['width'], canvas['height']
     base_channels = _paint_channels(temporary / 'base.png', width, height, paint_cache=paint_cache)
-    result = av.VideoFrame(width, height, format='gbrp16le')
-    result.pts, result.time_base = 0, Fraction(1, 25)
-    for plane in result.planes:
-        np.frombuffer(plane, dtype='<u2').fill(0)
-    accumulators = _channels(result)
-    for accumulator, background in zip(accumulators, base_channels):
-        accumulator[:] = background
-    for plane in planes:
-        scaled = _place_video(videos[plane['id']]['decoded'], plane['rect'], width, height)
-        bounds = scaled[1] if scaled is not None else (0, 0, 0, 0)
-        white = _paint_channels(temporary / f"{plane['id']}-white.png", width, height,
-                                bounds, paint_cache=paint_cache)
+    scratch = None
+    if (paint_cache is not None
+            and getattr(paint_cache, '_entry', None) is not None
+            and getattr(paint_cache, 'max_bytes', 0) > 0
+            and getattr(paint_cache, 'max_decoded_bytes', 0) > 0):
+        scratch = getattr(paint_cache, '_scratch', None)
+        if scratch is None:
+            scratch = _ComposerScratch()
+            paint_cache._scratch = scratch
+    if scratch is not None:
+        result = scratch.result_frame(width, height)
+        accumulators = _channels(result)
+        generation = getattr(paint_cache, '_generation', None)
+        if scratch.generation == generation and scratch.base_token is base_channels:
+            for dl, dt, dr, db in scratch.dirty_boxes:
+                for accumulator, background in zip(accumulators, base_channels):
+                    accumulator[dt:db, dl:dr] = background[dt:db, dl:dr]
+        else:
+            for accumulator, background in zip(accumulators, base_channels):
+                accumulator[:] = background
+        scratch.invalidate_base()
+    else:
+        result = av.VideoFrame(width, height, format='gbrp16le')
+        result.pts, result.time_base = 0, Fraction(1, 25)
+        for plane in result.planes:
+            np.frombuffer(plane, dtype='<u2').fill(0)
+        accumulators = _channels(result)
+        for accumulator, background in zip(accumulators, base_channels):
+            accumulator[:] = background
+
+    next_dirty = []
+    for slot, plane in enumerate(planes):
+        bounds = _visible_bounds(plane['rect'], width, height)
+        prepared_mask = _paint_mask(temporary / f"{plane['id']}-white.png", width, height,
+                                    bounds, base_channels, paint_cache=paint_cache, scratch=scratch)
+        left, top, right, bottom = bounds
+        if right <= left or bottom <= top:
+            continue
+        source_entry = videos[plane['id']]['decoded']
+        if prepared_mask.subslice is None:
+            if not isinstance(source_entry, av.VideoFrame):
+                _read_png(source_entry)
+            continue
+        y0, y1, x0, x1 = prepared_mask.subslice
+        nl, nt, nr, nb = left + x0, top + y0, left + x1, top + y1
+        prepared_mask.overlaps_prior = any(
+            not (nr <= dl or nl >= dr or nb <= dt or nt >= db)
+            for dl, dt, dr, db in next_dirty
+        )
+        next_dirty.append((nl, nt, nr, nb))
+        scaled = _place_video(
+            _PlacementSource(source_entry, prepared_mask.subslice, scratch, slot),
+            plane['rect'], width, height,
+        )
         if scaled is not None:
-            media, (left,top,right,bottom) = scaled
-            region = lambda channels: [channel[top:bottom,left:right] for channel in channels]
-            _accumulate(region(accumulators), region(base_channels), white, _channels(media))
+            media = scaled[0]
+            region = lambda channels: [channel[top:bottom, left:right] for channel in channels]
+            _accumulate(region(accumulators), region(base_channels), prepared_mask, _channels(media))
             del media
-        del white, scaled
-    frame = result.reformat(format='rgb24')
+        del prepared_mask, scaled
+
+    if scratch is not None and getattr(paint_cache, '_scratch', None) is scratch:
+        scratch.prune_slots(len(planes))
+        scratch.dirty_boxes = next_dirty
+        scratch.base_token = base_channels
+        scratch.generation = getattr(paint_cache, '_generation', None)
+        frame = scratch.to_rgb24.reformat(result, format='rgb24')
+    else:
+        frame = result.reformat(format='rgb24')
     if output is None:
         return frame
     encoder = av.CodecContext.create('png', 'w')
