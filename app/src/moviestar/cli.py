@@ -13187,10 +13187,15 @@ def scenes_set(
     output frame grid and trigger a ``native_scene_boundary_off_grid`` warning
     (for example, frame 1019 at 30 fps starts at 1019 / 30 = 33.966666... s,
     so ``0:00:33.967`` is off-grid while ``0:00:33.966666666667`` stays on the
-    frame grid). Author precise boundaries from the start, or copy
-    ``suggested.text`` from the ``native_scene_boundary_off_grid`` warning;
-    timing is never snapped automatically. The same precise timecode string
-    works in scene JSON files and repeated flags:
+    frame grid). Author precise boundaries from the start, or use
+    ``suggested`` from the ``native_scene_boundary_off_grid`` warning; timing
+    is never snapped automatically. ``suggested`` is on the finished
+    composition's ``result`` clock, not a source timestamp: copy
+    ``suggested.text`` directly into ``--to`` / ``slots[*].to`` only for the
+    first scene when ``from`` is ``0:00:00``; otherwise adjust ``to`` to
+    ``slot_from + (suggested.seconds - scene_result_start)`` so the scene end
+    lands on ``suggested``. The same precise timecode string works in scene
+    JSON files and repeated flags:
 
     \b
       moviestar scenes set --canvas short --scene intro=single \\

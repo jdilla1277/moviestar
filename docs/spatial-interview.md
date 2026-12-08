@@ -166,9 +166,21 @@ Rounding a cut to milliseconds can move it off-grid and trigger a
 `0:00:33.966666666667` stays frame-aligned because scene ranges retain up to
 12 fractional digits.
 
-Author precise boundaries from the start, or run `--dry-run` and copy
-`suggested.text` from the `native_scene_boundary_off_grid` warning into your
-scene document (timing is never snapped automatically):
+Author precise boundaries from the start, or run `--dry-run` and use
+`suggested` from the `native_scene_boundary_off_grid` warning (timing is never
+snapped automatically). Because `suggested` is on the finished composition's
+`result` clock rather than a source timestamp, copy `suggested.text` directly
+into `slots[*].to` only for the first scene when `from` is `0:00:00`. Whenever
+`from` is non-zero or a scene follows earlier scenes, set `slots[*].to` to
+`slot_from + (suggested.seconds - scene_result_start)` so the scene end lands
+on `suggested`.
+
+In `/tmp/spatial-interview`, shortening `intro` by one 30 fps frame from
+`scenes-640x360.json` with a rounded `"to": "0:00:03.967"` warns on both
+scenes (`intro` suggests `"0:00:02.966666666667"` on the `result` clock for 89
+frames, and `reply` shifts off-grid too). Adding `intro`'s `0:00:01.000`
+source offset gives `"to": "0:00:03.966666666667"`, which aligns both scenes
+and stays within `interview.json`'s spatial video bindings:
 
 ```json
 {
@@ -183,8 +195,22 @@ scene document (timing is never snapped automatically):
         {
           "slot": "main",
           "source": "alice",
-          "from": "0:00:00",
-          "to": "0:00:33.966666666667"
+          "from": "0:00:01.000",
+          "to": "0:00:03.966666666667"
+        }
+      ]
+    },
+    {
+      "id": "reply",
+      "name": "Bob leads",
+      "layout": "single",
+      "audio_from": "bob",
+      "slots": [
+        {
+          "slot": "main",
+          "source": "bob",
+          "from": "0:00:02.000",
+          "to": "0:00:05.000"
         }
       ]
     }
@@ -195,11 +221,6 @@ scene document (timing is never snapped automatically):
 ```sh
 moviestar scenes set frame-aligned-scenes.json --dry-run
 ```
-
-On the 8-second generated interview clips above, shorten that to an in-range
-30 fps frame boundary such as `0:00:03.966666666667` (frame 119, from
-`0:00:01.000` for an 89-frame / `2.966666666667` s scene); longer 30 fps
-recordings can use `0:00:33.966666666667` directly.
 
 By default, imported SRT cues
 keep their explicit finished-video timestamps. External microphone recordings,
