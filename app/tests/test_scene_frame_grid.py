@@ -1,6 +1,9 @@
 """Authored frame cuts survive persistence without relaxing native admission."""
 from copy import deepcopy
 import json
+from pathlib import Path
+import re
+import shlex
 import subprocess
 
 from click.testing import CliRunner
@@ -260,3 +263,97 @@ def test_decoded_render_and_native_pcm_keep_adjacent_source_frames(tmp_path, mon
             spectrum = np.abs(np.fft.rfft(window * np.hanning(len(window))))
             frequencies = np.fft.rfftfreq(len(window), 1 / 48000)
             assert frequencies[np.argmax(spectrum)] == pytest.approx(500 + 200 * source_frame, abs=90)
+
+
+def _setup_30fps_project(tmp_path, source_id, duration_s=45):
+    from moviestar.spec import empty_spec
+    source = tmp_path / f'{source_id}.mp4'
+    source.write_bytes(b'30 fps documentation verification fixture')
+    spec = empty_spec([{'id': source_id, 'path': str(source)}])
+    project = {'sources': [{
+        'id': source_id, 'path': str(source), 'duration': {'seconds': duration_s},
+        'width': 640, 'height': 360, 'fps': 30, 'audio_codec': 'aac', 'video_codec': 'h264',
+    }]}
+    save_spec(spec, cwd=tmp_path)
+    save_project(project, cwd=tmp_path)
+    return tmp_path
+
+
+def test_scenes_set_help_30fps_example_runs_dry_run_without_off_grid_warning(tmp_path, monkeypatch):
+    help_result = CliRunner().invoke(cli, ['scenes', 'set', '--help'])
+    assert help_result.exit_code == 0, help_result.output
+    compact = ' '.join(help_result.output.split())
+    assert '0:00:33.966666666667' in compact
+    assert '0:00:33.967' in compact
+    assert 'native_scene_boundary_off_grid' in compact
+    assert 'millisecond' in compact.lower()
+    assert 'suggested' in compact.lower()
+
+    joined = re.sub(r'\\\s*\n\s*', ' ', help_result.output)
+    match = re.search(r'(moviestar scenes set [^\n]*0:00:33\.966666666667[^\n]*)', joined)
+    assert match, f'Expected a runnable 30 fps scenes set example in --help:\n{help_result.output}'
+    args = shlex.split(match.group(1))
+    assert args[:3] == ['moviestar', 'scenes', 'set']
+    assert '--dry-run' in args
+    slot_arg = args[args.index('--slot') + 1]
+    source_id = slot_arg.split('=', 1)[1]
+
+    _setup_30fps_project(tmp_path, source_id, duration_s=45)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    dry = invoke(*args[1:])
+    assert dry['status'] == 'would_set_scene_composition'
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in dry.get('warnings', []))
+    assert dry['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(1019 / 30, abs=1e-11, rel=0)
+
+    rounded_args = ['0:00:33.967' if a == '0:00:33.966666666667' else a for a in args[1:]]
+    warned = invoke(*rounded_args)
+    off_grid = [w for w in warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(off_grid) == 1
+    assert off_grid[0]['suggested']['text'] == '0:00:33.966666666667'
+
+
+def test_spatial_walkthrough_30fps_example_runs_dry_run_without_off_grid_warning(tmp_path, monkeypatch):
+    walkthrough = (Path(__file__).parents[2] / 'docs/spatial-interview.md').read_text()
+    compact = ' '.join(walkthrough.split())
+    assert '0:00:33.966666666667' in compact
+    assert '0:00:33.967' in compact
+    assert 'native_scene_boundary_off_grid' in compact
+    assert 'millisecond' in compact.lower()
+    assert 'suggested' in compact.lower()
+
+    blocks = re.findall(r'```json\n(.*?)\n```', walkthrough, flags=re.DOTALL)
+    matching = [block for block in blocks if '0:00:33.966666666667' in block]
+    assert matching, 'Expected a JSON scene example using 0:00:33.966666666667 in docs/spatial-interview.md'
+    doc = json.loads(matching[0])
+    source_id = doc['scenes'][0]['slots'][0]['source']
+
+    _setup_30fps_project(tmp_path, source_id, duration_s=45)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    scene_file = tmp_path / 'frame-aligned-scenes.json'
+    scene_file.write_text(json.dumps(doc))
+    dry = invoke('scenes', 'set', str(scene_file), '--dry-run')
+    assert dry['status'] == 'would_set_scene_composition'
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in dry.get('warnings', []))
+    assert dry['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(1019 / 30, abs=1e-11, rel=0)
+
+    rounded_doc = deepcopy(doc)
+    rounded_doc['scenes'][0]['slots'][0]['to'] = '0:00:33.967'
+    rounded_file = tmp_path / 'rounded-scenes.json'
+    rounded_file.write_text(json.dumps(rounded_doc))
+    warned = invoke('scenes', 'set', str(rounded_file), '--dry-run')
+    off_grid = [w for w in warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(off_grid) == 1
+    assert off_grid[0]['suggested']['text'] == '0:00:33.966666666667'
+
+    # Also verify the in-range 8-second interview boundary mentioned alongside it.
+    assert '0:00:03.966666666667' in walkthrough
+    short_doc = deepcopy(doc)
+    short_doc['scenes'][0]['slots'][0]['from'] = '0:00:01.000'
+    short_doc['scenes'][0]['slots'][0]['to'] = '0:00:03.966666666667'
+    short_file = tmp_path / 'short-frame-aligned-scenes.json'
+    short_file.write_text(json.dumps(short_doc))
+    short_dry = invoke('scenes', 'set', str(short_file), '--dry-run')
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in short_dry.get('warnings', []))
+    assert short_dry['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(89 / 30, abs=1e-11, rel=0)

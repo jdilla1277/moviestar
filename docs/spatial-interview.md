@@ -156,6 +156,51 @@ moviestar composition model preview --at 0:00:00.500 --out changed.png
 moviestar undo
 ```
 
+### Keep 30 fps scene cuts on the frame grid
+
+Native preview requires every scene boundary to land on the output frame grid.
+Rounding a cut to milliseconds can move it off-grid and trigger a
+`native_scene_boundary_off_grid` warning from `scenes set` (including
+`--dry-run`). For example, frame 1019 at 30 fps starts at
+`1019 / 30 = 33.966666…` seconds: `0:00:33.967` is off-grid, whereas
+`0:00:33.966666666667` stays frame-aligned because scene ranges retain up to
+12 fractional digits.
+
+Author precise boundaries from the start, or run `--dry-run` and copy
+`suggested.text` from the `native_scene_boundary_off_grid` warning into your
+scene document (timing is never snapped automatically):
+
+```json
+{
+  "canvas": "640x360",
+  "scenes": [
+    {
+      "id": "intro",
+      "name": "Alice leads",
+      "layout": "single",
+      "audio_from": "alice",
+      "slots": [
+        {
+          "slot": "main",
+          "source": "alice",
+          "from": "0:00:00",
+          "to": "0:00:33.966666666667"
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+moviestar scenes set frame-aligned-scenes.json --dry-run
+```
+
+On the 8-second generated interview clips above, shorten that to an in-range
+30 fps frame boundary such as `0:00:03.966666666667` (frame 119, from
+`0:00:01.000` for an 89-frame / `2.966666666667` s scene); longer 30 fps
+recordings can use `0:00:33.966666666667` directly.
+
 By default, imported SRT cues
 keep their explicit finished-video timestamps. External microphone recordings,
 voiceovers and music added with `audio add` do too. For example, shortening the
