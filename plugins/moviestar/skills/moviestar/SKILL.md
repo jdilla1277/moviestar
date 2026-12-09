@@ -35,6 +35,10 @@ time-mapping, rendering, and structured verification data.
   IDs will help a multicamera or multi-file edit.
 - Inspect before cutting: use `status`, `find`, `skim`, `storyboard`,
   `inspect`, `screenshot`, or `watch` according to the evidence needed.
+  `screenshot` accepts up to 24 `--at` timestamps (repeated or comma-separated);
+  both `screenshot` and `inspect` support opt-in `--ocr` (clean image + grouped
+  text/boxes; `inspect` reads at up to `1920px` before downscaling) and
+  `--ocr-boxed` (replaces clean image with boxed overlay, 1 image per frame).
 - Treat stdout as structured JSON. Read paths and ranges from response fields;
   progress narration is on stderr. Retain progress for long transcription jobs.
   Use `--quiet` when silence is intentional or a harness combines both streams

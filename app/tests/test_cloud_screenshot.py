@@ -60,3 +60,78 @@ def test_reopen_downloads_private_jpeg_without_overwriting(monkeypatch,tmp_path)
  second=CliRunner().invoke(cli,args)
  assert second.exit_code==1
  assert out.read_bytes()==b'keep'
+
+
+def test_batch_timestamps_and_ocr_options(monkeypatch,tmp_path):
+ monkeypatch.setenv('MOVIESTAR_ACCOUNT_STATE',str(tmp_path/'account.json'))
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','synthetic'))
+ calls=[]
+ def request(url,credential,**kwargs):
+  calls.append(kwargs)
+  return 202,{'job':{'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,5000,12500],'ocr_options':{'enabled':True,'boxed':True,'language':'eng'},'state':'queued'},'idempotency_key':kwargs['key']}
+ monkeypatch.setattr(cloud,'_request',request)
+ runner=CliRunner()
+ res=runner.invoke(cli,['cloud','screenshot',A,'--at','1,5','--at','0:12.500','--ocr-boxed'])
+ assert res.exit_code==0,res.output
+ assert calls[0]['payload']=={'at_ms_list':[1000,5000,12500],'ocr':True,'ocr_boxed':True}
+ body=json.loads(res.output)
+ assert body['job']['at_ms_list']==[1000,5000,12500]
+
+
+def test_batch_limits_and_ocr_language_validation(monkeypatch):
+ monkeypatch.setattr(cloud,'_connection',lambda _:(_ for _ in ()).throw(AssertionError('must validate before connecting')))
+ runner=CliRunner()
+ too_many=runner.invoke(cli,['cloud','screenshot',A,'--at',','.join(str(i) for i in range(25))])
+ assert too_many.exit_code==1
+ assert json.loads(too_many.output)['status']=='invalid_request'
+ bad_lang=runner.invoke(cli,['cloud','screenshot',A,'--at','1','--ocr-language','eng'])
+ assert bad_lang.exit_code==1
+ assert json.loads(bad_lang.output)['status']=='invalid_request'
+ srt=runner.invoke(cli,['cloud','screenshot',A,'--at','00:00:01,250'])
+ assert srt.exit_code==1
+ assert json.loads(srt.output)['status']=='invalid_request'
+
+
+def test_batch_screenshot_show_downloads_paged_frames_and_rejects_out(monkeypatch,tmp_path):
+ from email.message import Message
+ from moviestar import cloud_screenshot as screenshots
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','mvs_synthetic'))
+ img=b'\xff\xd8\xff\xd9'
+ pages={
+  f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}':(200,{'job':{'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'mode':'batch_screenshot','time_basis':'source_time','count':2,'frames':[{'index':0,'at_ms':1000,'width':64,'height':64,'file_size_bytes':4,'mime_type':'image/jpeg','image_mode':'clean'}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}}}),
+  f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}?start_index=1':(200,{'job':{'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'mode':'batch_screenshot','time_basis':'source_time','count':2,'frames':[{'index':1,'at_ms':2000,'width':64,'height':64,'file_size_bytes':4,'mime_type':'image/jpeg','image_mode':'clean'}],'frame_page':{'from_index':1,'returned_count':1,'total':2,'next_index':None}}}}),
+ }
+ monkeypatch.setattr(cloud,'_request',lambda url,cred,**kw:pages[url])
+ fetched=[]
+ class Response:
+  status=200
+  headers=Message()
+  headers['Content-Type']='image/jpeg'
+  def __enter__(self):return self
+  def __exit__(self,*args):pass
+  def read(self,limit):return img
+ class Opener:
+  def open(self,request,**kwargs):
+   fetched.append(request.full_url)
+   return Response()
+ monkeypatch.setattr(screenshots,'build_opener',lambda *_:Opener())
+ runner=CliRunner()
+ bad=runner.invoke(cli,['cloud','screenshot-show',A,J,'--out',str(tmp_path/'one.jpg')])
+ assert bad.exit_code==1
+ assert json.loads(bad.output)['status']=='invalid_request'
+ out_dir=tmp_path/'batch'
+ ok=runner.invoke(cli,['cloud','screenshot-show',A,J,'--out-dir',str(out_dir)])
+ assert ok.exit_code==0,ok.output
+ assert fetched==[f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}/images/0',f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}/images/1']
+ assert (out_dir/'screenshot_00_1000ms.jpg').read_bytes()==img
+ assert (out_dir/'screenshot_01_2000ms.jpg').read_bytes()==img
+ assert len(json.loads(ok.output)['saved'])==2
+
+
+def test_ocr_unavailable_error_code_preserved(monkeypatch,tmp_path):
+ monkeypatch.setenv('MOVIESTAR_ACCOUNT_STATE',str(tmp_path/'account.json'))
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','synthetic'))
+ monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(503,{'error':{'code':'ocr_unavailable'}}))
+ res=CliRunner().invoke(cli,['cloud','screenshot',A,'--at','1','--ocr'])
+ assert res.exit_code==1
+ assert json.loads(res.output)['status']=='ocr_unavailable'
