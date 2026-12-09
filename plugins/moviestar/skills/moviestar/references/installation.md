@@ -15,8 +15,6 @@ Install the current Moviestar release from PyPI:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install moviestar
-# Add spatial rendering and local preview when the task needs them:
-python -m pip install 'moviestar[spatial]'
 # Add local speech recognition when the task needs it:
 python -m pip install 'moviestar[transcribe]'
 ```
@@ -24,20 +22,39 @@ python -m pip install 'moviestar[transcribe]'
 ### Enable a requested feature on an existing install
 
 For Scene Composer, local spatial rendering, or local spatial preview, use
-the task virtual environment. If the CLI reports missing spatial libraries,
-install the extra there and retry the operation:
+the Python environment that runs the CLI. Check its Moviestar version first:
+
+```bash
+python -m moviestar --version
+```
+
+For an unpinned 0.8.6 install, upgrade to the 0.9.0 release with Scene
+Composer support:
+
+```bash
+python -m pip install 'moviestar[spatial]==0.9.0'
+```
+
+An extras-only install can leave 0.8.6 in place and still exit successfully.
+For a supported release that already has Scene Composer commands (0.9.0 or
+later), add only the missing libraries in the same environment:
 
 ```bash
 python -m pip install 'moviestar[spatial]'
-python -c 'import av, numpy'
 ```
 
-Use the Python that runs the installed CLI. If the user or task pinned a
-Moviestar version, use that same version with the extra
-(`moviestar[spatial]==VERSION`) rather than changing the build. Use
-`moviestar[spatial,transcribe]` when the workflow also needs local speech
-recognition. If the CLI version lacks the requested command, follow the release
-installation guidance for a version that supports it.
+Honor explicit pins. Use `moviestar[spatial]==VERSION` for a compatible pinned
+release. If the pinned release lacks Scene Composer, explain the incompatibility
+and ask before changing the pin. Use `moviestar[spatial,transcribe]` with the
+same version selection when the workflow also needs local speech recognition.
+
+Check both the command and the libraries before retrying the requested edit:
+
+```bash
+python -m moviestar --version
+python -m moviestar composition model layouts
+python -c 'import av, numpy'
+```
 
 A ready `doctor` result covers FFmpeg readiness, not the Python imports, Node,
 or Chrome. Before spending time on a full export, render a representative
