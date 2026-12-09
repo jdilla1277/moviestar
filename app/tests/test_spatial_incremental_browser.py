@@ -414,3 +414,316 @@ def test_font_faces_caches_encoded_font_bytes_and_invalidates_on_file_replace(tm
     assert ttf_reads == ['CustomTest.ttf']
     assert faces_3[0]['url'] != url_1
     assert getattr(faces_3[0]['url'], 'digest', None) == sha256(faces_3[0]['url'].encode('utf-8')).hexdigest()
+
+
+def _png_data_uri(tmp_path: Path, name: str, height: int, width: int, seed: int | None = None,
+                  color: tuple[int, int, int] = (200, 40, 20)) -> str:
+    import base64
+    from tests.test_spatial_composite import _write_png
+
+    path = tmp_path / name
+    if seed is not None:
+        arr = np.random.default_rng(seed).integers(0, 256, (height, width, 3), dtype=np.uint8)
+    else:
+        arr = np.full((height, width, 3), color, dtype=np.uint8)
+    _write_png(path, arr)
+    return 'data:image/png;base64,' + base64.b64encode(path.read_bytes()).decode('ascii')
+
+
+def _patch_browser_driver_for_obs(tmp_path: Path, monkeypatch, *, max_cached_image_chars: int | None = None) -> Path:
+    import json
+    from moviestar import spatial_session
+
+    original_files = spatial_session.files
+    package = Path(str(original_files('moviestar'))).resolve()
+    source = (package / 'spatial_browser.mjs').read_text()
+    obs_path = tmp_path / 'wire-obs.jsonl'
+    hook = f"""
+  const domObs = await evaluate(`(() => {{
+    if (!window.__obsInstalled) {{
+      window.__obsInstalled = true;
+      window.__imageDecodes = 0;
+      const origDecode = HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode = function() {{
+        window.__imageDecodes += 1;
+        return origDecode.apply(this, arguments);
+      }};
+    }}
+    const root = document.body.firstElementChild;
+    if (root && !root.dataset.obsRootId) {{
+      window.__obsRootSeq = (window.__obsRootSeq || 0) + 1;
+      root.dataset.obsRootId = String(window.__obsRootSeq);
+    }}
+    return {{
+      mounted: Boolean(window.moviestarMountedScene),
+      rootId: root ? Number(root.dataset.obsRootId) : null,
+      imageDecodes: window.__imageDecodes,
+      imageCacheSize: window.moviestarImageCache ? window.moviestarImageCache.size : 0,
+    }};
+  }})()`);
+  writeFileSync({json.dumps(str(obs_path))}, JSON.stringify(domObs) + '\\n', {{flag: 'a'}});
+  return measured;"""
+    patched = (
+        source
+        .replace("'./spatial_dom.mjs'", json.dumps((package / 'spatial_dom.mjs').as_uri()), 1)
+        .replace("'./spatial_browser_lifecycle.mjs'", json.dumps((package / 'spatial_browser_lifecycle.mjs').as_uri()), 1)
+        .replace('  return measured;\n}', hook + '\n}', 1)
+    )
+    if max_cached_image_chars is not None:
+        target = 'const maxCachedImageChars = 32 * 1024 * 1024;'
+        assert source.count(target) == 1
+        patched = patched.replace(target, f'const maxCachedImageChars = {max_cached_image_chars};', 1)
+    driver = tmp_path / 'obs-wire-browser.mjs'
+    driver.write_text(patched)
+
+    class _PatchedResources:
+        def __init__(self, orig):
+            self._orig = orig
+
+        def joinpath(self, name):
+            return driver if name == 'spatial_browser.mjs' else self._orig.joinpath(name)
+
+    monkeypatch.setattr(spatial_session, 'files', lambda pkg: _PatchedResources(original_files(pkg)))
+    return obs_path
+
+
+def _caption_and_images_request(paint_dir: Path, images: list[str], active_word: int) -> dict:
+    paint_dir.mkdir(exist_ok=True)
+    nodes = [
+        {
+            'kind': 'image', 'path': ['scene', f'img_{idx}'], 'content': '',
+            'style': {'position': 'absolute', 'left': f'{(idx % 8) * 32}px', 'top': f'{(idx // 8) * 20}px',
+                      'width': '24px', 'height': '16px'},
+            'children': [], 'image': uri,
+        }
+        for idx, uri in enumerate(images)
+    ]
+    nodes.append({
+        'kind': 'caption', 'path': ['scene', 'words'], 'content': '',
+        'style': {'position': 'absolute', 'left': '8px', 'top': '130px', 'font-size': '18px', 'color': '#ffffff'},
+        'children': [],
+        'caption': {'track': 'main', 'text': 'two words', 'cues': [{
+            'id': 'c1', 'text': 'two words', 'highlight_mode': 'spoken-word',
+            'word_spans': [{'start': 0, 'end': 3}, {'start': 4, 'end': 9}],
+            'active_word': active_word, 'highlight_color': '#ff4400',
+        }]},
+    })
+    return {
+        'scene_id': 'scene', 'canvas': {'width': 320, 'height': 180},
+        'root_style': {'background-color': '#102030'}, 'scene_layout': {},
+        'scene_time_s': active_word * 0.1, 'paint_dir': str(paint_dir), 'nodes': nodes,
+    }
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+def test_wire_image_cache_avoids_thrashing_and_preserves_dom_reuse_over_budget(tmp_path, monkeypatch):
+    import json
+
+    obs_path = _patch_browser_driver_for_obs(tmp_path, monkeypatch, max_cached_image_chars=4500)
+    img_huge = _png_data_uri(tmp_path, 'huge.png', 40, 40, seed=101)
+    img_a = _png_data_uri(tmp_path, 'a.png', 26, 26, seed=102)
+    img_b = _png_data_uri(tmp_path, 'b.png', 26, 26, seed=103)
+    img_c = _png_data_uri(tmp_path, 'c.png', 18, 18, seed=104)
+    img_d = _png_data_uri(tmp_path, 'd.png', 18, 18, seed=105)
+    assert len(img_huge) > 4500
+    assert 2250 < len(img_a) <= 4500 and 2250 < len(img_b) <= 4500 and len(img_a) + len(img_b) > 4500
+    assert 1024 < len(img_c) < 2000 and 1024 < len(img_d) < 2000
+    assert len(img_c) + len(img_d) <= 4500 and len(img_c) + len(img_a) <= 4500
+
+    with BrowserSession() as session:
+        session._paint_cache.max_bytes = 0
+        # 1. Single oversized image (> maxCachedImageChars) + fitting logo: must reuse DOM on frame 2.
+        session.run(_caption_and_images_request(tmp_path / 'p1', [img_huge, img_a], 0))
+        session.run(_caption_and_images_request(tmp_path / 'p2', [img_huge, img_a], 1))
+        # 2. Two fitting images whose combined size exceeds maxCachedImageChars: keep cached subset pinned.
+        session.run(_caption_and_images_request(tmp_path / 'p3', [img_a, img_b], 0))
+        session.run(_caption_and_images_request(tmp_path / 'p4', [img_a, img_b], 1))
+        # 3. Selective eviction: cache [c, d], then switch to [c, a] (evicts unreferenced d, keeps c pinned).
+        session.run(_caption_and_images_request(tmp_path / 'p5', [img_c, img_d], 0))
+        session.run(_caption_and_images_request(tmp_path / 'p6', [img_c, img_a], 0))
+        session.run(_caption_and_images_request(tmp_path / 'p7', [img_c, img_a], 1))
+
+    obs = [json.loads(line) for line in obs_path.read_text().splitlines() if line.strip()]
+
+    with BrowserSession() as fresh:
+        fresh.run(_caption_and_images_request(tmp_path / 'fresh-p2', [img_huge, img_a], 1))
+        fresh.run(_caption_and_images_request(tmp_path / 'fresh-p4', [img_a, img_b], 1))
+        fresh.run(_caption_and_images_request(tmp_path / 'fresh-p7', [img_c, img_a], 1))
+
+    assert np.array_equal(_rgb_array(tmp_path / 'p2/base.png'), _rgb_array(tmp_path / 'fresh-p2/base.png'))
+    assert np.array_equal(_rgb_array(tmp_path / 'p4/base.png'), _rgb_array(tmp_path / 'fresh-p4/base.png'))
+    assert np.array_equal(_rgb_array(tmp_path / 'p7/base.png'), _rgb_array(tmp_path / 'fresh-p7/base.png'))
+
+    assert len(obs) == 7
+    # Oversized + fitting logo reuses DOM root and decodes zero extra images on frame 2.
+    assert obs[1]['rootId'] == obs[0]['rootId']
+    assert obs[1]['imageDecodes'] == obs[0]['imageDecodes']
+    assert obs[1]['imageCacheSize'] == 1
+    # Two images summing > budget keep img_a pinned and reuse DOM root on frame 2.
+    assert obs[3]['rootId'] == obs[2]['rootId']
+    assert obs[3]['imageDecodes'] == obs[2]['imageDecodes']
+    assert obs[3]['imageCacheSize'] == 1
+    # Switching from [c, d] to [c, a] evicts unreferenced d in Chrome (size stays 2) and reuses DOM on frame 2.
+    assert obs[4]['imageCacheSize'] == 2
+    assert obs[5]['imageCacheSize'] == 2
+    assert obs[6]['rootId'] == obs[5]['rootId']
+    assert obs[6]['imageDecodes'] == obs[5]['imageDecodes']
+    assert obs[6]['imageCacheSize'] == 2
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+def test_wire_image_cache_preserves_dom_reuse_above_32_images(tmp_path, monkeypatch):
+    import json
+
+    obs_path = _patch_browser_driver_for_obs(tmp_path, monkeypatch)
+    images = [_png_data_uri(tmp_path, f'icon-{i}.png', 20, 20, seed=200 + i) for i in range(35)]
+    assert all(len(uri) > 1024 for uri in images)
+
+    with BrowserSession() as session:
+        session._paint_cache.max_bytes = 0
+        session.run(_caption_and_images_request(tmp_path / 'many-1', images, 0))
+        session.run(_caption_and_images_request(tmp_path / 'many-2', images, 1))
+
+    obs = [json.loads(line) for line in obs_path.read_text().splitlines() if line.strip()]
+
+    with BrowserSession() as fresh:
+        fresh.run(_caption_and_images_request(tmp_path / 'many-fresh', images, 1))
+
+    assert np.array_equal(_rgb_array(tmp_path / 'many-2/base.png'), _rgb_array(tmp_path / 'many-fresh/base.png'))
+    assert len(obs) == 2
+    assert obs[1]['rootId'] == obs[0]['rootId'] == 1
+    assert obs[1]['imageDecodes'] == obs[0]['imageDecodes']
+    assert obs[0]['imageCacheSize'] == 32
+    assert obs[1]['imageCacheSize'] == 32
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+@pytest.mark.parametrize('case', [
+    'font_token',
+    'reset_image_cache',
+    'evict_image_tokens',
+    'node_image_token_only',
+    'node_image_token_with_short_image',
+    'nested_child_image_token',
+])
+def test_browser_session_rejects_caller_supplied_internal_wire_fields(tmp_path, case):
+    from moviestar.spatial_layout import SpatialLayoutError
+
+    short_png = _png_data_uri(tmp_path, 'short.png', 4, 4, color=(10, 20, 30))
+    assert len(short_png) <= 1024
+    paint_dir = tmp_path / f'wire-{case}'
+    paint_dir.mkdir()
+    req = {
+        'scene_id': 'scene', 'canvas': {'width': 160, 'height': 90},
+        'root_style': {'background-color': '#000000'}, 'scene_layout': {},
+        'scene_time_s': 0.0, 'paint_dir': str(paint_dir),
+        'nodes': [{
+            'kind': 'shape', 'path': ['scene', 'box'], 'content': '',
+            'style': {'width': '40px', 'height': '40px'}, 'children': [],
+        }],
+    }
+    if case == 'font_token':
+        req['font_token'] = 'f1'
+    elif case == 'reset_image_cache':
+        req['reset_image_cache'] = True
+    elif case == 'evict_image_tokens':
+        req['evict_image_tokens'] = ['i1']
+    elif case == 'node_image_token_only':
+        req['nodes'][0]['image_token'] = 'i1'
+    elif case == 'node_image_token_with_short_image':
+        req['nodes'][0]['image_token'] = 'i1'
+        req['nodes'][0]['image'] = short_png
+    elif case == 'nested_child_image_token':
+        req['nodes'][0]['children'] = [{
+            'kind': 'image', 'path': ['scene', 'box', 'child'], 'content': '',
+            'style': {'width': '16px', 'height': '16px'}, 'children': [],
+            'image_token': 'i1',
+        }]
+
+    with BrowserSession() as session:
+        with pytest.raises(SpatialLayoutError, match='internal wire field'):
+            session.run(req)
+
+
+@pytest.mark.skipif(not browser_available(), reason='Chrome and Node are required')
+def test_non_image_node_with_attached_or_changed_image_rebuilds_dom(tmp_path):
+    png_a = _png_data_uri(tmp_path, 'shape-a.png', 24, 32, color=(220, 30, 40))
+    png_b = _png_data_uri(tmp_path, 'shape-b.png', 40, 20, color=(30, 200, 90))
+
+    def make_req(folder: Path, image: str | None = None) -> dict:
+        folder.mkdir(exist_ok=True)
+        node = {
+            'kind': 'shape', 'path': ['scene', 'card'], 'content': '',
+            'style': {'position': 'absolute', 'left': '10px', 'top': '10px',
+                      'width': '80px', 'height': '60px', 'object-fit': 'contain'},
+            'children': [],
+        }
+        if image is not None:
+            node['image'] = image
+        return {
+            'scene_id': 'scene', 'canvas': {'width': 160, 'height': 90},
+            'root_style': {'background-color': '#102030'}, 'scene_layout': {},
+            'scene_time_s': 0.0, 'paint_dir': str(folder), 'nodes': [node],
+        }
+
+    with BrowserSession() as session:
+        session._paint_cache.max_bytes = 0
+        # 1. Shape without image mounts DOM.
+        session.run(make_req(tmp_path / 's1'))
+        # 2. Attaching image to the same non-'image' node must rebuild DOM and decode nativeSize.
+        session.run(make_req(tmp_path / 's2', png_a))
+        # 3. Swapping image on the non-'image' node must rebuild DOM and paint the new pixels/aspect.
+        session.run(make_req(tmp_path / 's3', png_b))
+
+    with BrowserSession() as fresh:
+        fresh.run(make_req(tmp_path / 'fresh-s2', png_a))
+        fresh.run(make_req(tmp_path / 'fresh-s3', png_b))
+
+    assert np.array_equal(_rgb_array(tmp_path / 's2/base.png'), _rgb_array(tmp_path / 'fresh-s2/base.png'))
+    assert np.array_equal(_rgb_array(tmp_path / 's3/base.png'), _rgb_array(tmp_path / 'fresh-s3/base.png'))
+
+
+def test_font_data_uri_handles_zero_and_tiny_cache_budgets(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from hashlib import sha256
+    import shutil
+    from moviestar import fonts as fonts_mod
+    from moviestar import spatial_fonts
+
+    ttf = tmp_path / 'Inter-Regular.ttf'
+    shutil.copyfile(fonts_mod.bundled_font_dir() / 'Inter-Regular.ttf', ttf)
+
+    # Isolate the module-level font cache for this test.
+    monkeypatch.setattr(spatial_fonts, '_FONT_URI_CACHE', OrderedDict())
+    monkeypatch.setattr(spatial_fonts, '_FONT_URI_CACHE_CHARS', 0)
+
+    # 1. Zero max entries must not raise KeyError on empty cache.
+    monkeypatch.setattr(spatial_fonts, '_MAX_CACHE_ENTRIES', 0)
+    uri_zero_entries = spatial_fonts._font_data_uri(ttf)
+    assert uri_zero_entries.startswith('data:font/ttf;base64,')
+    assert uri_zero_entries.digest == sha256(uri_zero_entries.encode('ascii')).hexdigest()
+    assert len(spatial_fonts._FONT_URI_CACHE) == 0
+    assert spatial_fonts._FONT_URI_CACHE_CHARS == 0
+
+    # 2. Tiny max chars smaller than the encoded font must not raise KeyError,
+    #    and must leave unrelated fitting entries intact.
+    monkeypatch.setattr(spatial_fonts, '_MAX_CACHE_ENTRIES', 4)
+    monkeypatch.setattr(spatial_fonts, '_MAX_CACHE_CHARS', 32)
+    dummy_key = ('/other/tiny.ttf', 0, 0, 0, 0, 1)
+    dummy_val = spatial_fonts._TaggedFontUri('data:font/ttf;base64,AA==')
+    spatial_fonts._FONT_URI_CACHE[dummy_key] = dummy_val
+    spatial_fonts._FONT_URI_CACHE_CHARS = len(dummy_val)
+
+    uri_tiny_chars = spatial_fonts._font_data_uri(ttf)
+    assert uri_tiny_chars == uri_zero_entries
+    assert list(spatial_fonts._FONT_URI_CACHE.keys()) == [dummy_key]
+    assert spatial_fonts._FONT_URI_CACHE_CHARS == len(dummy_val)
+
+    # 3. Zero max chars on an empty cache must also succeed safely.
+    spatial_fonts._FONT_URI_CACHE.clear()
+    spatial_fonts._FONT_URI_CACHE_CHARS = 0
+    monkeypatch.setattr(spatial_fonts, '_MAX_CACHE_CHARS', 0)
+    uri_zero_chars = spatial_fonts._font_data_uri(ttf)
+    assert uri_zero_chars == uri_zero_entries
+    assert len(spatial_fonts._FONT_URI_CACHE) == 0
+    assert spatial_fonts._FONT_URI_CACHE_CHARS == 0

@@ -42,12 +42,15 @@ def _font_data_uri(path: Path) -> _TaggedFontUri:
         # Drop stale stamps for this path before inserting the updated stamp.
         for old_key in [key for key in _FONT_URI_CACHE if key[0] == stamp[0]]:
             _FONT_URI_CACHE_CHARS -= len(_FONT_URI_CACHE.pop(old_key))
-        while (len(_FONT_URI_CACHE) >= _MAX_CACHE_ENTRIES
-               or _FONT_URI_CACHE_CHARS + len(tagged) > _MAX_CACHE_CHARS):
-            _, evicted = _FONT_URI_CACHE.popitem(last=False)
-            _FONT_URI_CACHE_CHARS -= len(evicted)
-        _FONT_URI_CACHE[stamp] = tagged
-        _FONT_URI_CACHE_CHARS += len(tagged)
+        if _MAX_CACHE_ENTRIES > 0 and len(tagged) <= _MAX_CACHE_CHARS:
+            while _FONT_URI_CACHE and (
+                len(_FONT_URI_CACHE) >= _MAX_CACHE_ENTRIES
+                or _FONT_URI_CACHE_CHARS + len(tagged) > _MAX_CACHE_CHARS
+            ):
+                _, evicted = _FONT_URI_CACHE.popitem(last=False)
+                _FONT_URI_CACHE_CHARS -= len(evicted)
+            _FONT_URI_CACHE[stamp] = tagged
+            _FONT_URI_CACHE_CHARS += len(tagged)
         return tagged
 
 

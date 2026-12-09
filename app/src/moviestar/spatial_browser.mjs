@@ -199,8 +199,30 @@ const cachedImages = new Map();
 let cachedImageChars = 0, imageSeq = 0;
 const maxCachedImageChars = 32 * 1024 * 1024;
 const maxCachedImages = 32;
+const internalRequestFields = ['font_token', 'reset_image_cache', 'evict_image_tokens'];
 
 function prepareWireRequest(request) {
+  for (const field of internalRequestFields) {
+    if (Object.hasOwn(request, field)) {
+      throw new Error(`unexpected internal wire field: ${field}`);
+    }
+  }
+  const referencedImages = new Set(), newImages = new Set();
+  function inspectNodes(nodes) {
+    for (const node of nodes ?? []) {
+      if (node && typeof node === 'object' && Object.hasOwn(node, 'image_token')) {
+        throw new Error('unexpected internal wire field: image_token');
+      }
+      if (typeof node?.image === 'string' && node.image.length > 1024
+          && node.image.length <= maxCachedImageChars) {
+        if (cachedImages.has(node.image)) referencedImages.add(node.image);
+        else newImages.add(node.image);
+      }
+      if (node?.children?.length) inspectNodes(node.children);
+    }
+  }
+  inspectNodes(request.nodes);
+
   let changed = false, resetImages = false, pendingFont = null;
   const pendingImages = [], requestImages = new Map();
   let wireFonts = request.fonts, fontToken;
@@ -217,39 +239,54 @@ function prepareWireRequest(request) {
       }
     }
   }
-  let newImageChars = 0;
-  function countNew(nodes) {
-    for (const node of nodes ?? []) {
-      if (typeof node.image === 'string' && node.image.length > 1024
-          && !cachedImages.has(node.image) && !requestImages.has(node.image)) {
-        requestImages.set(node.image, true);
-        newImageChars += node.image.length;
-      }
-      if (node.children?.length) countNew(node.children);
+
+  // Keep images referenced by the current request pinned to their existing
+  // tokens; evict only unreferenced entries when doing so fits a new image.
+  const unreferenced = [];
+  let unreferencedChars = 0;
+  for (const img of cachedImages.keys()) {
+    if (!referencedImages.has(img)) {
+      unreferenced.push(img);
+      unreferencedChars += img.length;
     }
   }
-  countNew(request.nodes);
-  const newImageCount = requestImages.size;
-  requestImages.clear();
-  if (newImageChars > 0 && (cachedImageChars + newImageChars > maxCachedImageChars
-      || cachedImages.size + newImageCount > maxCachedImages)) {
-    cachedImages.clear();
-    cachedImageChars = 0;
-    resetImages = true;
-    changed = true;
+  let simChars = cachedImageChars, simCount = cachedImages.size;
+  let unreferencedCount = unreferenced.length, evictIdx = 0;
+  const evictedImages = [], admittedImages = new Set();
+  for (const img of newImages) {
+    if (simChars - unreferencedChars + img.length > maxCachedImageChars
+        || simCount - unreferencedCount + 1 > maxCachedImages) {
+      continue;
+    }
+    while (simChars + img.length > maxCachedImageChars || simCount + 1 > maxCachedImages) {
+      const victim = unreferenced[evictIdx++];
+      evictedImages.push(victim);
+      simChars -= victim.length;
+      simCount--;
+      unreferencedChars -= victim.length;
+      unreferencedCount--;
+    }
+    admittedImages.add(img);
+    simChars += img.length;
+    simCount++;
   }
-  let remainingImageChars = maxCachedImageChars - cachedImageChars;
-  let remainingImageSlots = maxCachedImages - cachedImages.size;
+  let evictImageTokens = null;
+  if (evictedImages.length > 0) {
+    changed = true;
+    if (evictedImages.length === cachedImages.size) {
+      resetImages = true;
+    } else {
+      evictImageTokens = evictedImages.map(img => cachedImages.get(img));
+    }
+  }
+
   function mapNodes(nodes) {
     if (!Array.isArray(nodes) || !nodes.length) return nodes;
     let listChanged = false;
     const mapped = nodes.map(node => {
       let nextNode = node;
-      if (node.children?.length) {
-        const nextChildren = mapNodes(node.children);
-        if (nextChildren !== node.children) nextNode = {...nextNode, children: nextChildren};
-      }
-      if (typeof node.image === 'string' && node.image.length > 1024) {
+      if (typeof node.image === 'string' && node.image.length > 1024
+          && node.image.length <= maxCachedImageChars) {
         let token = cachedImages.get(node.image);
         if (token) {
           const copy = {...nextNode, image_token: token};
@@ -259,14 +296,16 @@ function prepareWireRequest(request) {
           const copy = {...nextNode, image_token: requestImages.get(node.image)};
           delete copy.image;
           nextNode = copy;
-        } else if (remainingImageSlots > 0 && node.image.length <= remainingImageChars) {
+        } else if (admittedImages.has(node.image)) {
           token = 'i' + (++imageSeq);
           requestImages.set(node.image, token);
           pendingImages.push([node.image, token]);
-          remainingImageChars -= node.image.length;
-          remainingImageSlots--;
           nextNode = {...nextNode, image_token: token};
         }
+      }
+      if (node.children?.length) {
+        const nextChildren = mapNodes(node.children);
+        if (nextChildren !== node.children) nextNode = {...nextNode, children: nextChildren};
       }
       if (nextNode !== node) listChanged = true;
       return nextNode;
@@ -275,24 +314,34 @@ function prepareWireRequest(request) {
   }
   const wireNodes = mapNodes(request.nodes);
   if (wireNodes !== request.nodes) changed = true;
-  if (!changed) return {wireRequest: request, commit() {}};
+  const commit = () => {
+    if (pendingFont) {
+      cachedFontJson = pendingFont.json;
+      cachedFontToken = pendingFont.token;
+    }
+    for (const img of evictedImages) {
+      cachedImages.delete(img);
+      cachedImageChars -= img.length;
+    }
+    for (const img of referencedImages) {
+      const tok = cachedImages.get(img);
+      if (tok !== undefined) {
+        cachedImages.delete(img);
+        cachedImages.set(img, tok);
+      }
+    }
+    for (const [img, tok] of pendingImages) {
+      cachedImages.set(img, tok);
+      cachedImageChars += img.length;
+    }
+  };
+  if (!changed) return {wireRequest: request, commit};
   const wireRequest = {...request, nodes: wireNodes};
   if (wireFonts === undefined) delete wireRequest.fonts;
   if (fontToken) wireRequest.font_token = fontToken;
   if (resetImages) wireRequest.reset_image_cache = true;
-  return {
-    wireRequest,
-    commit() {
-      if (pendingFont) {
-        cachedFontJson = pendingFont.json;
-        cachedFontToken = pendingFont.token;
-      }
-      for (const [img, tok] of pendingImages) {
-        cachedImages.set(img, tok);
-        cachedImageChars += img.length;
-      }
-    },
-  };
+  if (evictImageTokens) wireRequest.evict_image_tokens = evictImageTokens;
+  return {wireRequest, commit};
 }
 
 async function renderRequest(request) {

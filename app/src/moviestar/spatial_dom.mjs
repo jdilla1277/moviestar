@@ -2,6 +2,9 @@
 export async function render(input) {
   const {width, height} = input.canvas;
   if (input.reset_image_cache) window.moviestarImageCache = new Map();
+  if (Array.isArray(input.evict_image_tokens) && window.moviestarImageCache) {
+    for (const token of input.evict_image_tokens) window.moviestarImageCache.delete(token);
+  }
   if (input.font_token && Array.isArray(input.fonts)) {
     window.moviestarFontCache = {token: input.font_token, fonts: input.fonts};
   }
@@ -25,7 +28,8 @@ export async function render(input) {
   }
   const allowedTop = new Set(['scene_id', 'canvas', 'reserved_regions', 'scene_time_s',
     'result_time_s', 'root_style', 'scene_layout', 'nodes', 'diagnostics', 'fonts', 'font_token',
-    'reset_image_cache', 'paint_dir', 'reference_path', 'layout_output_path', 'output_path', 'raster_canvas']);
+    'reset_image_cache', 'evict_image_tokens', 'paint_dir', 'reference_path',
+    'layout_output_path', 'output_path', 'raster_canvas']);
   const allowedNode = new Set(['path', 'kind', 'content', 'style', 'rule_sources',
     'matched_format_rules', 'children', 'motion_transform', 'motion', 'media_motion',
     'caption', 'image', 'image_token', 'video', 'guide_outline', 'guide_label']);
@@ -61,7 +65,7 @@ export async function render(input) {
       nodeSpecs.push([node.kind, node.path, (node.children ?? []).length,
         Object.entries(node.style ?? {}), node.guide_outline ?? null, node.guide_label ?? null,
         node.kind === 'text' ? node.content : null,
-        node.kind === 'image' ? (node.image_token ? `token:${node.image_token}` : (node.image ?? null)) : null,
+        node.image_token ? `token:${node.image_token}` : (node.image ?? null),
         Boolean(node.media_motion), videoSpec]);
     }
     return JSON.stringify([input.scene_id ?? null, width, height, fontKey,
