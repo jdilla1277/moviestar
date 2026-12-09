@@ -19199,30 +19199,35 @@ def audio(ctx: click.Context) -> None:
 @click.option("--from", "from_tc", required=True, help="Start on the finished-video result clock.")
 @click.option("--to", "to_tc", required=True, help="Exclusive end on the finished-video result clock.")
 @click.option("--out", "output", required=True, type=click.Path(path_type=Path), help="New .wav path; existing files are never overwritten.")
+@click.option("--solo", "solo_layer", default=None, help="Audition one layer in isolation ('source' or a track ID) with full post-effects processing, including ducking from other layers.")
 @click.option("--dry-run", is_flag=True, help="Plan from metadata only; no audio processing, output or saved edit.")
-def audio_inspect(from_tc, to_tc, output, dry_run):
+def audio_inspect(from_tc, to_tc, output, solo_layer, dry_run):
     """Measure and audition a section without rendering video frames.
 
     Uses the current spec and input fingerprints, synchronously. Each real call
     executes again; this is not a Cloud job or retained-key replay. Save stdout
     to retain its JSON report beside the WAV. --out must be a new file.
 
-    The first profile supports one source and one independently placed track,
-    with gain/mute and fades. Compositions, looping and ducking are rejected
-    explicitly. Source edits retain their resolved original-source spans.
+    Supports single-source timelines (including single-source scene compositions)
+    with multiple overlapping or repeated tracks, gain/mute, fades, looping,
+    and speech ducking. Paced audio and multi-source routing are rejected
+    explicitly. Pass --solo LAYER_ID to audition one layer's post-effects signal
+    (including gain, fades, looping, and ducking) while the report still covers
+    all layers and the combined mix.
 
     Complete authored audio is processed before cropping to --from/--to, so
-    limiter history/lookahead match the whole mix. Cost therefore scales with
-    the full result, not only the selected section. Layer measurements are
-    post-effects/pre-sum; combined PCM is before final mastering/AAC encoding.
-    This does not verify delivered encoded loudness/peak compliance.
+    compressor/ducking history, loop phase, and limiter lookahead match the
+    whole mix. Cost therefore scales with the full result, not only the
+    selected section. Layer measurements are post-effects/pre-sum; combined PCM
+    is before final mastering/AAC encoding. This does not verify delivered
+    encoded loudness/peak compliance.
     """
     from moviestar.audio_inspection import inspect_audio
     command = "audio inspect"
     project, spec, _duration, project_dir = _audio_surface_context(command)
     try:
         result = inspect_audio(project, spec, project_dir.parent,
-            parse_timecode(from_tc), parse_timecode(to_tc), output, dry_run=dry_run)
+            parse_timecode(from_tc), parse_timecode(to_tc), output, dry_run=dry_run, solo=solo_layer)
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
     except ValueError as exc:
