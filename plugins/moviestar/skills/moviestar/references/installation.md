@@ -21,6 +21,30 @@ python -m pip install 'moviestar[spatial]'
 python -m pip install 'moviestar[transcribe]'
 ```
 
+### Enable a requested feature on an existing install
+
+For Scene Composer, local spatial rendering, or local spatial preview, use
+the task virtual environment. If the CLI reports missing spatial libraries,
+install the extra there and retry the operation:
+
+```bash
+python -m pip install 'moviestar[spatial]'
+python -c 'import av, numpy'
+```
+
+Use the Python that runs the installed CLI. If the user or task pinned a
+Moviestar version, use that same version with the extra
+(`moviestar[spatial]==VERSION`) rather than changing the build. Use
+`moviestar[spatial,transcribe]` when the workflow also needs local speech
+recognition. If the CLI version lacks the requested command, follow the release
+installation guidance for a version that supports it.
+
+A ready `doctor` result covers FFmpeg readiness, not the Python imports, Node,
+or Chrome. Before spending time on a full export, render a representative
+still or short window. If setup is permitted, resolve missing dependencies and
+continue the requested workflow. If an installation needs permission, give
+the user the exact command and resume after setup.
+
 Confirm that `moviestar --version` reports v0.7.0 or newer before using v0.7
 commands.
 
