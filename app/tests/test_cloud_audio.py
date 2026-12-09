@@ -1,0 +1,445 @@
+"""Tests for exact-version Cloud audio-only inspection CLI commands."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import struct
+import threading
+
+from click.testing import CliRunner
+
+from moviestar.cli import cli
+
+PROJECT = '11111111-1111-4111-8111-111111111111'
+REVISION = '22222222-2222-4222-8222-222222222222'
+JOB = '33333333-3333-4333-8333-333333333333'
+KEY = 'mvsk_' + 'a' * 43
+
+
+def _fake_wav(samples=96):
+    pcm = b'\x00\x00\x00\x00' * (samples * 2)
+    header = struct.pack(
+        '<4sI4s4sIHHIIHH4sI',
+        b'RIFF',
+        36 + len(pcm),
+        b'WAVE',
+        b'fmt ',
+        16,
+        3,  # IEEE float
+        2,
+        48000,
+        48000 * 8,
+        8,
+        32,
+        b'data',
+        len(pcm),
+    )
+    return header + pcm
+
+
+def _job(state='queued', wav_bytes=None, failure_code=None):
+    artifact = None
+    if state == 'succeeded':
+        assert wav_bytes is not None
+        artifact = {
+            'content_type': 'audio/wav',
+            'codec': 'pcm_f32le',
+            'sample_rate': 48000,
+            'channels': 2,
+            'sample_count': 96,
+            'duration_ms': 2.0,
+            'size_bytes': len(wav_bytes),
+            'sha256': hashlib.sha256(wav_bytes).hexdigest(),
+        }
+    return {
+        'id': JOB,
+        'project_id': PROJECT,
+        'revision_id': REVISION,
+        'profile': 'audio-inspection-pcm-v1',
+        'state': state,
+        'request': {
+            'revision_id': REVISION,
+            'from_ms': 12000,
+            'to_ms': 14000,
+            'profile': 'audio-inspection-pcm-v1',
+        },
+        'created_at': '2026-12-07T00:00:00Z',
+        'failure_code': failure_code,
+        'artifact': artifact,
+    }
+
+
+def _start_server(handler_fn):
+    class Handler(BaseHTTPRequestHandler):
+        def _dispatch(self, method):
+            length = int(self.headers.get('Content-Length') or 0)
+            raw = self.rfile.read(length) if length else b''
+            status, headers, body = handler_fn(method, self.path, dict(self.headers), raw)
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._dispatch('GET')
+
+        def do_POST(self):
+            self._dispatch('POST')
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f'http://127.0.0.1:{server.server_address[1]}'
+
+
+def _env(tmp_path, base):
+    return {
+        'HOME': str(tmp_path),
+        'MOVIESTAR_API_KEY': KEY,
+        'MOVIESTAR_CLOUD_URL': f'{base}/api/v1/account/cloud',
+        'MOVIESTAR_ALLOW_LOCALHOST_CLOUD': 'true',
+    }
+
+
+def test_cloud_audio_inspect_dry_run_validates_without_job_or_pending_state(tmp_path):
+    calls = []
+
+    def handle(method, path, headers, raw):
+        calls.append((method, path, headers, json.loads(raw.decode())))
+        body = json.dumps({
+            'status': 'would_process',
+            'project_id': PROJECT,
+            'revision_id': REVISION,
+            'request': {'revision_id': REVISION, 'from_ms': 12000, 'to_ms': 14000, 'profile': 'audio-inspection-pcm-v1'},
+            'window': {'time_space': 'composition_result', 'from_ms': 12000, 'to_ms': 14000, 'duration_ms': 2000},
+            'processing_context': {'strategy': 'full_audio_then_crop', 'processing_bounds_ms': [0, 20000]},
+            'measurements': None,
+            'estimated_cost': None,
+            'effects': {'saved_revisions': 0, 'processing_jobs': 0, 'usage_reservations': 0, 'activity_events': 0},
+        }).encode()
+        return 200, {'Content-Type': 'application/json'}, body
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        res = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '0:00:14', '--dry-run'],
+            env=_env(tmp_path, base),
+        )
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert payload['status'] == 'would_process'
+        assert payload['measurements'] is None
+        assert len(calls) == 1
+        assert calls[0][0] == 'POST'
+        assert calls[0][1] == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/validate'
+        assert 'Idempotency-Key' not in calls[0][2]
+        assert calls[0][3] == {'revision_id': REVISION, 'from_ms': 12000, 'to_ms': 14000, 'profile': 'audio-inspection-pcm-v1'}
+        # Reject --idempotency-key on --dry-run before touching network
+        bad = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--dry-run', '--idempotency-key', 'k1'],
+            env=_env(tmp_path, base),
+        )
+        assert bad.exit_code == 1
+        assert json.loads(bad.output)['error']['code'] == 'invalid_request'
+        assert len(calls) == 1
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_range_validation_rejects_bad_inputs(tmp_path):
+    runner = CliRunner()
+    env = _env(tmp_path, 'http://127.0.0.1:9')
+    for args in (
+        ['--from', '14', '--to', '12'],
+        ['--from', '12', '--to', '12'],
+        ['--from', '-1', '--to', '12'],
+        ['--from', '12.0001', '--to', '14'],
+    ):
+        res = runner.invoke(cli, ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, *args], env=env)
+        assert res.exit_code == 1
+        assert json.loads(res.output)['error']['code'] == 'invalid_request'
+
+
+def test_cloud_audio_inspect_retains_key_on_uncertain_reply_and_replays(tmp_path):
+    keys = []
+
+    def handle(method, path, headers, raw):
+        assert path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections'
+        key = headers.get('Idempotency-Key')
+        keys.append(key)
+        if len(keys) == 1:
+            return 503, {'Content-Type': 'application/json'}, json.dumps({'error': {'code': 'audio_inspection_unavailable', 'message': 'temp', 'details': {}, 'retryable': True}}).encode()
+        body = json.dumps({
+            'status': 'accepted',
+            'project_id': PROJECT,
+            'revision_id': REVISION,
+            'job': _job('queued'),
+            'idempotency_key': key,
+            'replayed': True,
+        }).encode()
+        return 200, {'Content-Type': 'application/json'}, body
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        first = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14'],
+            env=_env(tmp_path, base),
+        )
+        assert first.exit_code == 1
+        err = json.loads(first.output)
+        assert err['error']['code'] == 'submission_unconfirmed'
+        retained = err['idempotency_key']
+        assert f'--idempotency-key {retained}' in err['recovery_command']
+
+        second = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14'],
+            env=_env(tmp_path, base),
+        )
+        assert second.exit_code == 0, second.output
+        ok = json.loads(second.output)
+        assert ok['status'] == 'accepted'
+        assert ok['replayed'] is True
+        assert ok['idempotency_key'] == retained
+        assert keys == [retained, retained]
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_show_downloads_verified_wav_and_report(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+    storage_auth_seen = []
+
+    def handle(method, path, headers, raw):
+        if method == 'GET' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}':
+            body = json.dumps({
+                'job': _job('succeeded', wav),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'current_revision': REVISION,
+                'report': {
+                    'measurement_status': 'measured',
+                    'profile': 'audio-inspection-pcm-v1',
+                    'artifact': {'format': 'wav', 'codec': 'pcm_f32le', 'sample_rate': 48000, 'channels': 2, 'sample_count': 96, 'size_bytes': len(wav), 'sha256': sha},
+                    'layers': [],
+                },
+            }).encode()
+            return 200, {'Content-Type': 'application/json'}, body
+        if method == 'POST' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}/download':
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            body = json.dumps({
+                'job': _job('succeeded', wav),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {'method': 'GET', 'url': f'{base}/storage/section.wav', 'required_headers': {}, 'expires_at': expires},
+            }).encode()
+            return 200, {'Content-Type': 'application/json'}, body
+        if method == 'GET' and path == '/storage/section.wav':
+            storage_auth_seen.append(headers.get('Authorization'))
+            return 200, {'Content-Type': 'audio/wav'}, wav
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        out_dir = tmp_path / 'out'
+        res = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(out_dir)],
+            env=_env(tmp_path, base),
+        )
+        assert res.exit_code == 0, res.output
+        data = json.loads(res.output)
+        assert data['files_saved'] is True
+        assert (out_dir / 'section.wav').read_bytes() == wav
+        assert json.loads((out_dir / 'report.json').read_text())['artifact']['sha256'] == sha
+        # Account bearer token must NEVER be sent to object storage
+        assert storage_auth_seen == [None]
+
+        # Re-running against same --out-dir never overwrites
+        again = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(out_dir)],
+            env=_env(tmp_path, base),
+        )
+        assert again.exit_code == 1
+        assert json.loads(again.output)['error']['code'] == 'destination_exists'
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_show_rejects_corrupt_wav_and_pending_states(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+    state_box = {'state': 'running', 'corrupt': False}
+
+    def handle(method, path, headers, raw):
+        if method == 'GET' and path.endswith(f'/audio-inspections/{JOB}'):
+            j = _job(state_box['state'], wav if state_box['state'] == 'succeeded' else None)
+            payload = {'job': j, 'project_id': PROJECT, 'revision_id': REVISION, 'current_revision': REVISION}
+            if state_box['state'] == 'succeeded':
+                payload['report'] = {'artifact': {'size_bytes': len(wav), 'sha256': sha}}
+            return 200, {'Content-Type': 'application/json'}, json.dumps(payload).encode()
+        if method == 'POST' and path.endswith('/download'):
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': _job('succeeded', wav),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {'method': 'GET', 'url': f'{base}/storage/corrupt.wav', 'required_headers': {}, 'expires_at': expires},
+            }).encode()
+        if method == 'GET' and path == '/storage/corrupt.wav':
+            bad = b'RIFF' + b'\x00' * (len(wav) - 4) if state_box['corrupt'] else wav
+            return 200, {'Content-Type': 'audio/wav'}, bad
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        pending = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(tmp_path / 'p')],
+            env=_env(tmp_path, base),
+        )
+        assert pending.exit_code == 1
+        assert json.loads(pending.output)['error']['code'] == 'inspection_not_ready'
+
+        state_box['state'] = 'succeeded'
+        state_box['corrupt'] = True
+        bad_dir = tmp_path / 'bad'
+        corrupt = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(bad_dir)],
+            env=_env(tmp_path, base),
+        )
+        assert corrupt.exit_code == 1
+        assert json.loads(corrupt.output)['error']['code'] == 'download_failed'
+        assert not (bad_dir / 'section.wav').exists()
+        assert not (bad_dir / 'report.json').exists()
+        assert list(bad_dir.glob('*.part')) == []
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_cancel(tmp_path):
+    def handle(method, path, headers, raw):
+        assert method == 'POST'
+        assert path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}/cancel'
+        assert json.loads(raw.decode()) == {}
+        return 200, {'Content-Type': 'application/json'}, json.dumps({'job': _job('cancelled')}).encode()
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        res = runner.invoke(cli, ['cloud', 'audio', 'inspect-cancel', PROJECT, JOB], env=_env(tmp_path, base))
+        assert res.exit_code == 0, res.output
+        assert json.loads(res.output)['job']['state'] == 'cancelled'
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_show_cancelled_and_non_empty_headers(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+    mode = {'kind': 'cancelled'}
+
+    def handle(method, path, headers, raw):
+        if method == 'GET' and path.endswith(f'/audio-inspections/{JOB}'):
+            if mode['kind'] == 'cancelled':
+                j = _job('cancelled')
+                return 200, {'Content-Type': 'application/json'}, json.dumps({
+                    'job': j, 'project_id': PROJECT, 'revision_id': REVISION, 'current_revision': REVISION,
+                }).encode()
+            j = _job('succeeded', wav)
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': j, 'project_id': PROJECT, 'revision_id': REVISION, 'current_revision': REVISION,
+                'report': {'artifact': {'size_bytes': len(wav), 'sha256': sha}},
+            }).encode()
+        if method == 'POST' and path.endswith('/download'):
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': _job('succeeded', wav),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {
+                    'method': 'GET',
+                    'url': f'{base}/storage/section.wav',
+                    'required_headers': {'X-Injected': 'bad'},
+                    'expires_at': expires,
+                },
+            }).encode()
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        cancelled = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(tmp_path / 'c')],
+            env=_env(tmp_path, base),
+        )
+        assert cancelled.exit_code == 1
+        assert json.loads(cancelled.output)['error']['code'] == 'audio_inspection_cancelled'
+
+        mode['kind'] = 'bad_headers'
+        bad_headers = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(tmp_path / 'h')],
+            env=_env(tmp_path, base),
+        )
+        assert bad_headers.exit_code == 1
+        assert json.loads(bad_headers.output)['error']['code'] == 'invalid_response'
+    finally:
+        server.shutdown()
+
+
+def test_cloud_edits_capabilities_preserves_audio_inspection_block(tmp_path):
+    def handle(method, path, headers, raw):
+        assert method == 'GET' and path == '/api/v1/account/cloud/capabilities'
+        return 200, {'Content-Type': 'application/json'}, json.dumps({
+            'contract_version': 'm33.3-personal-projects-1',
+            'project_access': 'owner_only',
+            'operations': ['projects:read'],
+            'editing': {'contract_version': 'cloud-editing-v1', 'read_available': True, 'validation_available': True},
+            'rendering': {'contract_version': 'personal-preview-1', 'submission_available': True},
+            'audio_inspection': {
+                'contract_version': 'personal-audio-inspection-1',
+                'profile': 'audio-inspection-pcm-v1',
+                'submission_available': True,
+                'max_processing_ms': 300000,
+                'max_output_bytes': 67108864,
+            },
+        }).encode()
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        res = runner.invoke(cli, ['cloud', 'edits', 'capabilities'], env=_env(tmp_path, base))
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert payload['audio_inspection']['profile'] == 'audio-inspection-pcm-v1'
+        assert payload['audio_inspection']['max_output_bytes'] == 67108864
+    finally:
+        server.shutdown()
