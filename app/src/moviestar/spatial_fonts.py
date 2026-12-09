@@ -1,11 +1,54 @@
 """Carry resolved local font bytes into the shared spatial browser page."""
 import base64
+from collections import OrderedDict
+from hashlib import sha256
 from pathlib import Path
+from threading import Lock
 from moviestar.spatial_format import _css_parts
 from moviestar.fonts import resolve_font, FontResolutionError
 
 _GENERICS = {'serif','sans-serif','monospace','cursive','fantasy','system-ui',
              'ui-serif','ui-sans-serif','ui-monospace','ui-rounded','emoji','math','fangsong'}
+_MAX_FONT_BYTES = 8 * 1024 * 1024
+_MAX_CACHE_ENTRIES = 16
+_MAX_CACHE_CHARS = 32 * 1024 * 1024
+_FONT_URI_CACHE: OrderedDict[tuple[str, int, int, int, int, int], "_TaggedFontUri"] = OrderedDict()
+_FONT_URI_CACHE_CHARS = 0
+_FONT_URI_CACHE_LOCK = Lock()
+
+
+class _TaggedFontUri(str):
+    __slots__ = ('digest',)
+
+
+def _font_data_uri(path: Path) -> _TaggedFontUri:
+    global _FONT_URI_CACHE_CHARS
+    resolved = path.resolve()
+    st = resolved.stat()
+    if st.st_size > _MAX_FONT_BYTES:
+        raise ValueError('Spatial font exceeds 8 MiB')
+    stamp = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _FONT_URI_CACHE_LOCK:
+        cached = _FONT_URI_CACHE.get(stamp)
+        if cached is not None:
+            _FONT_URI_CACHE.move_to_end(stamp)
+            return cached
+        data = resolved.read_bytes()
+        if len(data) > _MAX_FONT_BYTES:
+            raise ValueError('Spatial font exceeds 8 MiB')
+        raw_uri = 'data:font/ttf;base64,' + base64.b64encode(data).decode('ascii')
+        tagged = _TaggedFontUri(raw_uri)
+        tagged.digest = sha256(raw_uri.encode('ascii')).hexdigest()
+        # Drop stale stamps for this path before inserting the updated stamp.
+        for old_key in [key for key in _FONT_URI_CACHE if key[0] == stamp[0]]:
+            _FONT_URI_CACHE_CHARS -= len(_FONT_URI_CACHE.pop(old_key))
+        while (len(_FONT_URI_CACHE) >= _MAX_CACHE_ENTRIES
+               or _FONT_URI_CACHE_CHARS + len(tagged) > _MAX_CACHE_CHARS):
+            _, evicted = _FONT_URI_CACHE.popitem(last=False)
+            _FONT_URI_CACHE_CHARS -= len(evicted)
+        _FONT_URI_CACHE[stamp] = tagged
+        _FONT_URI_CACHE_CHARS += len(tagged)
+        return tagged
 
 
 def font_input_paths(root, *documents):
@@ -80,10 +123,8 @@ def font_faces(prepared, project_root=None):
                             font=resolve_font(name,weight,project_dir=project_dir)
                         except FontResolutionError as exc:
                             raise ValueError(str(exc)) from exc
-                        data=Path(font['path']).read_bytes()
-                        if len(data)>8*1024*1024:raise ValueError('Spatial font exceeds 8 MiB')
                         faces[key]={'family':name,'weight':weight,
-                            'url':'data:font/ttf;base64,'+base64.b64encode(data).decode('ascii')}
+                            'url':_font_data_uri(Path(font['path']))}
             visit(node['children'],style)
     visit(prepared['nodes'],cascade(prepared['root_style'],{}))
     if sum(len(face['url']) for face in faces.values())>12*1024*1024:

@@ -1,6 +1,77 @@
 // Shared canonical scene DOM used by raster measurement and live feasibility.
 export async function render(input) {
   const {width, height} = input.canvas;
+  if (input.reset_image_cache) window.moviestarImageCache = new Map();
+  if (input.font_token && Array.isArray(input.fonts)) {
+    window.moviestarFontCache = {token: input.font_token, fonts: input.fonts};
+  }
+  let resolvedFonts = input.fonts;
+  if (resolvedFonts === undefined && input.font_token) {
+    if (window.moviestarFontCache?.token !== input.font_token) {
+      throw new Error('missing cached font token');
+    }
+    resolvedFonts = window.moviestarFontCache.fonts;
+  }
+  const fontList = resolvedFonts ?? [];
+  const fontKey = input.font_token ? `token:${input.font_token}` : JSON.stringify(fontList);
+  const prior = window.moviestarMountedScene;
+  window.moviestarMountedScene = null;
+  function flattenNodes(nodes, out = []) {
+    for (const node of nodes ?? []) {
+      out.push(node);
+      flattenNodes(node.children, out);
+    }
+    return out;
+  }
+  const allowedTop = new Set(['scene_id', 'canvas', 'reserved_regions', 'scene_time_s',
+    'result_time_s', 'root_style', 'scene_layout', 'nodes', 'diagnostics', 'fonts', 'font_token',
+    'reset_image_cache', 'paint_dir', 'reference_path', 'layout_output_path', 'output_path', 'raster_canvas']);
+  const allowedNode = new Set(['path', 'kind', 'content', 'style', 'rule_sources',
+    'matched_format_rules', 'children', 'motion_transform', 'motion', 'media_motion',
+    'caption', 'image', 'image_token', 'video', 'guide_outline', 'guide_label']);
+  const allowedVideo = new Set(['id', 'width', 'height', 'black_image', 'white_image',
+    'raster_image', 'reference_image']);
+  const flatNodes = flattenNodes(input.nodes);
+  const imageCache = (window.moviestarImageCache ||= new Map());
+  for (const node of flatNodes) {
+    if (node.image_token) {
+      if (typeof node.image === 'string') {
+        imageCache.set(node.image_token, node.image);
+      } else if (node.image === undefined) {
+        const cached = imageCache.get(node.image_token);
+        if (cached === undefined) throw new Error('missing cached image token');
+        node.image = cached;
+      }
+    }
+  }
+  function structuralSignature() {
+    if (!input.paint_dir || input.live_dom || input.output_path || input.layout_output_path
+        || input.reference_path || input.transition_summary) return null;
+    for (const key of Object.keys(input)) if (!allowedTop.has(key)) return null;
+    const nodeSpecs = [];
+    for (const node of flatNodes) {
+      for (const key of Object.keys(node)) if (!allowedNode.has(key)) return null;
+      let videoSpec = null;
+      if (node.video) {
+        if (node.video.reference_image) return null;
+        for (const key of Object.keys(node.video)) if (!allowedVideo.has(key)) return null;
+        videoSpec = [node.video.id, node.video.width, node.video.height,
+          Boolean(node.video.raster_image), node.video.black_image, node.video.white_image];
+      }
+      nodeSpecs.push([node.kind, node.path, (node.children ?? []).length,
+        Object.entries(node.style ?? {}), node.guide_outline ?? null, node.guide_label ?? null,
+        node.kind === 'text' ? node.content : null,
+        node.kind === 'image' ? (node.image_token ? `token:${node.image_token}` : (node.image ?? null)) : null,
+        Boolean(node.media_motion), videoSpec]);
+    }
+    return JSON.stringify([input.scene_id ?? null, width, height, fontKey,
+      Object.entries(input.root_style ?? {}), nodeSpecs]);
+  }
+  const signature = structuralSignature();
+  const canReuse = Boolean(signature && prior && prior.signature === signature
+    && window.moviestarFontKey === fontKey && prior.entries.length === flatNodes.length
+    && prior.scene.isConnected && document.body.childElementCount === 1
+    && document.body.firstElementChild === prior.scene);
   function applyStyles(element, styles, where) {
     for (const [property, value] of Object.entries(styles)) {
       // Invalid setProperty calls preserve any existing preset declaration.
@@ -12,25 +83,20 @@ export async function render(input) {
   }
   document.documentElement.style.cssText = 'margin:0;width:100%;height:100%';
   document.body.style.cssText = 'margin:0;width:100%;height:100%';
-  document.body.replaceChildren();
-  const fontKey = JSON.stringify(input.fonts ?? []);
-  if (window.moviestarFontKey !== fontKey) {
-    document.fonts.clear();window.moviestarFontKey = undefined;
-    await Promise.all((input.fonts ?? []).map(async entry => {
-      const face = new FontFace(entry.family, `url("${entry.url}")`, {weight:entry.weight});
-      await face.load();document.fonts.add(face);
-    }));
-    window.moviestarFontKey = fontKey;
-  }
-  const scene = document.createElement('div');
-  scene.style.cssText = 'box-sizing:border-box;position:relative;overflow:hidden';
-  applyStyles(scene, input.root_style, 'scene.layout');
-  // The requested canvas owns the outer size, regardless of scene rules.
-  scene.style.width = `${width}px`;
-  scene.style.height = `${height}px`;
-  document.body.append(scene);
-  const entries = [];
-  const captionStates = new WeakMap();
+  const scene = canReuse ? prior.scene : document.createElement('div');
+  const entries = canReuse ? prior.entries : [];
+  const captionStates = canReuse ? prior.captionStates : new WeakMap();
+  const baseRects = canReuse ? prior.baseRects : new Map();
+  const worldScales = canReuse ? prior.worldScales : new Map([[scene, 1]]);
+  const cameraFrames = canReuse ? prior.cameraFrames : new Map();
+  const worldMatrices = canReuse ? prior.worldMatrices : new Map();
+  const worldAffine = canReuse ? prior.worldAffine : new Map();
+  const baseOpacity = canReuse ? prior.baseOpacity : new Map();
+  const nativeSize = canReuse ? prior.nativeSize : new Map();
+  const loadedRaster = canReuse ? prior.loadedRaster : new Map();
+  const videoPlanes = [];
+  const mediaPlanes = [];
+  const mediaElements = [];
   function updateCaption(element, caption, path=[]) {
     element.style.visibility = caption?.hide_when_empty && !caption.visible ? 'hidden' : '';
     const cues = caption?.cues ?? [];
@@ -99,23 +165,6 @@ export async function render(input) {
     entries.push({node, element});
     for (const child of node.children) addNode(child, element);
   }
-  for (const node of input.nodes) addNode(node, scene);
-  await document.fonts.ready;
-  await new Promise(resolve => requestAnimationFrame(resolve));
-
-  // Measure the responsive layout before any visual transform. Motion never
-  // changes flow sizing, text wrapping, or a sibling's layout position.
-  const baseRects = new Map(entries.map(({element}) => [element, element.getBoundingClientRect()]));
-  // Derive cumulative uniform scale from motion, not width ratios: a zero-width
-  // caption can still paint glyphs, and 0/0 would disable overflow comparisons.
-  const worldScales = new Map([[scene, 1]]);
-  const cameraFrames = new Map();
-  baseRects.set(scene, scene.getBoundingClientRect());
-  // Scalar scales preserve legacy pixel rounding. Affine matrices additionally
-  // map local border/content corners through rotation and independent scales.
-  // Authored affine motion selects that path even at identity poses, retaining
-  // quads and stable local fitting.
-  const worldMatrices = new Map(), worldAffine = new Map();
   function length(value, size, where) {
     const text = String(value), n = parseFloat(text);
     const result = n * (text.endsWith('%') ? size / 100 : 1);
@@ -156,15 +205,11 @@ export async function render(input) {
     const base = baseRects.get(element);
     return roundedQuad(transformedQuad(worldMatrices.get(element), 0, 0, base.width, base.height));
   }
-  // Freeze resolved base opacity before modifying any ancestor. Inherited
-  // opacity must not re-inherit an already animated multiplier and apply it
-  // twice inside a subtree.
-  const baseOpacity = new Map(entries.map(({element}) => [element, getComputedStyle(element).opacity]));
-  for (const {element} of entries) element.style.opacity = baseOpacity.get(element);
   function applyMotion() {
     const root = baseRects.get(scene);
     worldMatrices.set(scene, new DOMMatrix().translate(root.x, root.y));
     worldAffine.set(scene, false);
+    worldScales.set(scene, 1);
     for (const {node, element} of entries) {
       const base = baseRects.get(element), parent = element.parentElement, parentBase = baseRects.get(parent);
       const transform = node.motion_transform ? motionTransform(node.motion, base.width, base.height, node.path.join('/') + '.motion')
@@ -173,7 +218,13 @@ export async function render(input) {
       worldAffine.set(element, hasAffine(parent) || Boolean(node.motion_transform && affineMotion(node.motion)));
       worldScales.set(element, worldScales.get(element.parentElement)
         * (node.motion_transform ? node.motion.scale : 1));
-      if (!node.motion) continue;
+      if (!node.motion) {
+        const frozen = baseOpacity.get(element);
+        if (element.style.opacity !== frozen) element.style.opacity = frozen;
+        if (element.style.transform) element.style.transform = '';
+        if (element.style.transformOrigin) element.style.transformOrigin = '';
+        continue;
+      }
       const display = getComputedStyle(element).display;
       if (node.motion_transform && ['inline', 'contents', 'table-column', 'table-column-group'].includes(display)) {
         throw new Error(`${node.path.join('/')}.motion: display ${display} has no transformable box; use block or inline-block`);
@@ -200,14 +251,16 @@ export async function render(input) {
         }
         element.style.transformOrigin = '0 0';
         element.style.transform = transform.css;
+      } else {
+        if (element.style.transform) element.style.transform = '';
+        if (element.style.transformOrigin) element.style.transformOrigin = '';
       }
     }
     applyMediaMotion();
   }
-  applyMotion();
 
   function refreshLayout() {
-    for (const {node, element} of entries) if (node.motion_transform) element.style.transform = '';
+    for (const {element} of entries) if (element.style.transform) element.style.transform = '';
     baseRects.set(scene, scene.getBoundingClientRect());
     for (const {element} of entries) baseRects.set(element, element.getBoundingClientRect());
     applyMotion();
@@ -328,36 +381,14 @@ export async function render(input) {
       ...(camera?{camera_rect:roundedRect(contentMetrics(camera.canvas).rect),media_opacity:Number(getComputedStyle(camera.canvas).opacity),
         ...(affine?{camera_quad:(()=>{const m=contentMetrics(camera.canvas);return roundedQuad(transformedQuad(worldMatrices.get(camera.canvas),0,0,m.width,m.height));})()}:{} )}: {})};
   }
-  for(const {node,element} of entries)if(node.media_motion){
-    if(getComputedStyle(element).position==='static')throw Error(node.path.join('/')+'.media_motion: use position relative or absolute for the media viewport');
-    if(!CSS.supports('clip-path','content-box'))throw Error(node.path.join('/')+': media motion needs content-box clipping');
-    const frame=document.createElement('div'),canvas=document.createElement('div'),plane=document.createElement('div');
-    frame.append(canvas);canvas.append(plane);element.prepend(frame);
-    cameraFrames.set(element,{node,frame,canvas,plane});
-  }
-  refreshMediaFrames();
-  const videoPlanes = [];
-  const mediaPlanes = [];
-  const mediaElements = [];
-  if (input.paint_dir) {
+  function computeMediaPlanes() {
+    videoPlanes.length = 0;
+    mediaPlanes.length = 0;
+    mediaElements.length = 0;
+    if (!input.paint_dir) return;
     for (const {node, element} of entries) {
       if (!node.video && !node.image) continue;
-      let nativeWidth, nativeHeight;
-      if (node.image) {
-        const image = new Image();
-        image.src = node.image;
-        await image.decode();
-        nativeWidth = image.naturalWidth;
-        nativeHeight = image.naturalHeight;
-      } else {
-        for (const source of [node.video.black_image, node.video.white_image, node.video.reference_image, node.video.raster_image].filter(Boolean)) {
-          const preload = new Image();
-          preload.src = source;
-          await preload.decode();
-        }
-        nativeWidth = node.video.width;
-        nativeHeight = node.video.height;
-      }
+      const [nativeWidth, nativeHeight] = nativeSize.get(element);
       setMediaIntrinsic(element,nativeWidth,nativeHeight);
       const target=mediaTarget(element), metrics=contentMetrics(target), computed=metrics.css;
       const {width,height}=metrics;
@@ -397,13 +428,14 @@ export async function render(input) {
       }
       if (node.video) {
         if (!(fittedWidth > 0 && fittedHeight > 0)) throw Error(node.path.join('/') + ': unresolved video geometry');
-        const plane={node,plane:target,rect:{x,y,width:fittedWidth,height:fittedHeight}};
+        const plane={node,host:element,plane:target,rect:{x,y,width:fittedWidth,height:fittedHeight}};
         mediaPlanes.push(plane);if(!node.video.raster_image)videoPlanes.push(plane);
       }
       // Paint in the media element's content box. Background paint creates no
       // containing block or flow item, so authored static positioning, z-order,
       // ancestor clips, and normal-flow geometry remain intact.
-      target.style.backgroundImage = `url(${JSON.stringify(node.image || node.video.raster_image || node.video.black_image)}), none`;
+      const bgUrl = `url(${JSON.stringify(node.image || node.video.raster_image || node.video.black_image)}), none`;
+      if (target.style.backgroundImage !== bgUrl) target.style.backgroundImage = bgUrl;
       // The final empty layer keeps the authored background color over the
       // padding/border box while only the media layer is clipped to content.
       target.style.backgroundOrigin = 'content-box, border-box';
@@ -412,6 +444,103 @@ export async function render(input) {
       target.style.backgroundSize = `${backgroundWidth}px ${backgroundHeight}px`;
       target.style.backgroundPosition = `${backgroundX}px ${backgroundY}px`;
       mediaElements.push(target);
+    }
+  }
+  if (canReuse) {
+    let captionLayoutChanged = false, motionChanged = false, mediaMotionChanged = false;
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index], prevNode = entry.node, nextNode = flatNodes[index], element = entry.element;
+      if (Boolean(prevNode.motion_transform) !== Boolean(nextNode.motion_transform)
+          || JSON.stringify(prevNode.motion ?? null) !== JSON.stringify(nextNode.motion ?? null)) {
+        motionChanged = true;
+      }
+      if (JSON.stringify(prevNode.media_motion ?? null) !== JSON.stringify(nextNode.media_motion ?? null)) {
+        mediaMotionChanged = true;
+      }
+      entry.node = nextNode;
+      const camera = cameraFrames.get(element);
+      if (camera) camera.node = nextNode;
+      if (nextNode.kind === 'caption') {
+        captionLayoutChanged = updateCaption(element, nextNode.caption, nextNode.path) || captionLayoutChanged;
+      }
+      if (nextNode.video) {
+        const nextRaster = nextNode.video.raster_image ?? null;
+        if (loadedRaster.get(element) !== nextRaster) {
+          if (nextRaster) {
+            const preload = new Image();
+            preload.src = nextRaster;
+            await preload.decode();
+          }
+          loadedRaster.set(element, nextRaster);
+        }
+      }
+    }
+    if (captionLayoutChanged) {
+      refreshLayout();
+    } else if (motionChanged || mediaMotionChanged) {
+      applyMotion();
+      refreshMediaFrames();
+    }
+    computeMediaPlanes();
+  } else {
+    document.body.replaceChildren();
+    if (window.moviestarFontKey !== fontKey) {
+      document.fonts.clear();window.moviestarFontKey = undefined;
+      await Promise.all(fontList.map(async entry => {
+        const face = new FontFace(entry.family, `url("${entry.url}")`, {weight:entry.weight});
+        await face.load();document.fonts.add(face);
+      }));
+      window.moviestarFontKey = fontKey;
+    }
+    scene.style.cssText = 'box-sizing:border-box;position:relative;overflow:hidden';
+    applyStyles(scene, input.root_style, 'scene.layout');
+    // The requested canvas owns the outer size, regardless of scene rules.
+    scene.style.width = `${width}px`;
+    scene.style.height = `${height}px`;
+    document.body.append(scene);
+    for (const node of input.nodes) addNode(node, scene);
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    // Measure the responsive layout before any visual transform. Motion never
+    // changes flow sizing, text wrapping, or a sibling's layout position.
+    baseRects.set(scene, scene.getBoundingClientRect());
+    for (const {element} of entries) baseRects.set(element, element.getBoundingClientRect());
+    // Freeze resolved base opacity before modifying any ancestor. Inherited
+    // opacity must not re-inherit an already animated multiplier and apply it
+    // twice inside a subtree.
+    for (const {element} of entries) {
+      const frozen = getComputedStyle(element).opacity;
+      baseOpacity.set(element, frozen);
+      element.style.opacity = frozen;
+    }
+    applyMotion();
+    for (const {node, element} of entries) if (node.media_motion) {
+      if (getComputedStyle(element).position === 'static') throw Error(node.path.join('/') + '.media_motion: use position relative or absolute for the media viewport');
+      if (!CSS.supports('clip-path', 'content-box')) throw Error(node.path.join('/') + ': media motion needs content-box clipping');
+      const frame = document.createElement('div'), canvas = document.createElement('div'), plane = document.createElement('div');
+      frame.append(canvas); canvas.append(plane); element.prepend(frame);
+      cameraFrames.set(element, {node, frame, canvas, plane});
+    }
+    refreshMediaFrames();
+    if (input.paint_dir) {
+      for (const {node, element} of entries) {
+        if (!node.video && !node.image) continue;
+        if (node.image) {
+          const image = new Image();
+          image.src = node.image;
+          await image.decode();
+          nativeSize.set(element, [image.naturalWidth, image.naturalHeight]);
+        } else {
+          for (const source of [node.video.black_image, node.video.white_image, node.video.reference_image, node.video.raster_image].filter(Boolean)) {
+            const preload = new Image();
+            preload.src = source;
+            await preload.decode();
+          }
+          nativeSize.set(element, [node.video.width, node.video.height]);
+          loadedRaster.set(element, node.video.raster_image ?? null);
+        }
+      }
+      computeMediaPlanes();
     }
   }
 
@@ -567,6 +696,7 @@ export async function render(input) {
   // Outline and labels are added after measurement, so the layout view cannot
   // move any measured box. It uses the exact page that supplied the rectangles.
   function labelView() {
+    window.moviestarMountedScene = null;
     for (const element of mediaElements) {
       element.style.backgroundImage = 'none';
       element.style.backgroundClip = 'border-box';
@@ -639,6 +769,7 @@ export async function render(input) {
     await new Promise(resolve => requestAnimationFrame(resolve));
   };
   window.moviestarVideoView = (id, mode) => {
+    if (mode === 'reference') window.moviestarMountedScene = null;
     for (const entry of videoPlanes) {
       const image = mode === 'reference' ? entry.node.video.reference_image
         : mode === 'white' && entry.node.video.id === id ? entry.node.video.white_image : entry.node.video.black_image;
@@ -646,9 +777,25 @@ export async function render(input) {
     }
   };
   if (input.output_path && !input.paint_dir) labelView();
+  function planeClip(host, rect) {
+    const box = host.getBoundingClientRect();
+    const x0 = Math.max(0, rect.x, box.x);
+    const y0 = Math.max(0, rect.y, box.y);
+    const x1 = Math.min(width, rect.x + rect.width, box.x + box.width);
+    const y1 = Math.min(height, rect.y + rect.height, box.y + box.height);
+    return x1 > x0 && y1 > y0 ? {x: x0, y: y0, width: x1 - x0, height: y1 - y0}
+      : {x: 0, y: 0, width: 0, height: 0};
+  }
+  const videoPlaneReport = videoPlanes.map(entry => ({
+    id: entry.node.video.id, path: entry.node.path, rect: entry.rect,
+    clip: planeClip(entry.host, entry.rect),
+  }));
+  if (signature !== null) {
+    window.moviestarMountedScene = {signature, fontKey, scene, entries, captionStates,
+      baseRects, worldScales, cameraFrames, worldMatrices, worldAffine,
+      baseOpacity, nativeSize, loadedRaster};
+  }
   return {boxes, diagnostics, scene_layout: input.scene_layout,
     media_planes: mediaPlanes.map(entry => ({id: entry.node.video.id, path: entry.node.path, rect: entry.rect})),
-    video_planes: videoPlanes.map(entry => ({
-    id: entry.node.video.id, path: entry.node.path, rect: entry.rect,
-  }))};
+    video_planes: videoPlaneReport};
 }

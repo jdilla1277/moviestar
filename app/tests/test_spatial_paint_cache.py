@@ -425,3 +425,48 @@ def test_shared_media_session_isolates_browser_paint_dirs_and_prunes_stale_masks
         assert list(dir_a.glob('video*-white.png')) == []
 
     assert not dir_a.exists()
+
+
+def test_large_font_data_uri_uses_compact_digest_and_rejects_malformed_fonts(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import moviestar.spatial_paint as paint_mod
+
+    url_a = 'data:font/ttf;base64,' + ('F' * 8192)
+    url_b = 'data:font/ttf;base64,' + ('F' * 8191) + 'G'
+
+    class Tagged(str):
+        __slots__ = ('digest',)
+
+    tagged_a = Tagged(url_a)
+    tagged_a.digest = sha256(url_a.encode('utf-8')).hexdigest()
+
+    plain_req = request(tmp_path / 'plain-font', fonts=[{'family': 'Inter', 'weight': '400', 'url': url_a}])
+    tagged_req = deepcopy(plain_req)
+    tagged_req['fonts'][0]['url'] = tagged_a
+
+    plain_key = PaintCache.key(plain_req)
+    assert plain_key is not None
+    assert PaintCache.key(tagged_req) == plain_key
+    assert PaintCache.key(request(tmp_path / 'changed-url',
+                                  fonts=[{'family': 'Inter', 'weight': '400', 'url': url_b}])) != plain_key
+    assert PaintCache.key(request(tmp_path / 'changed-weight',
+                                  fonts=[{'family': 'Inter', 'weight': '700', 'url': url_a}])) != plain_key
+
+    dumped = []
+    real_dumps = paint_mod.json.dumps
+    def tracked_dumps(obj, *args, **kwargs):
+        out = real_dumps(obj, *args, **kwargs)
+        dumped.append(len(out))
+        return out
+    monkeypatch.setattr(paint_mod.json, 'dumps', tracked_dumps)
+    assert PaintCache.key(tagged_req) == plain_key
+    assert len(dumped) == 1 and dumped[0] < 1024
+
+    for bad_fonts in [
+        'not-a-list',
+        ['not-a-dict'],
+        [{'family': 'Inter', 'weight': '400', 'url': {'__sha256__': '0' * 64}}],
+        [{'family': 'Inter', 'weight': '400', 'url': 123}],
+        [{'family': 'Inter', 'weight': '400', 'url': url_a, 'extra': True}],
+    ]:
+        assert PaintCache.key(request(tmp_path / 'bad-font', fonts=bad_fonts)) is None

@@ -239,8 +239,8 @@ def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, tempora
             identity = f'video{len(videos)}'
             width, height = ((png.width, png.height) if not isinstance(png, Path) else _png_size(png))
             node['video'] = {'id': identity, 'width': width, 'height': height,
-                             'black_image': _solid_image(0, width, height),
-                             'white_image': _solid_image(255, width, height)}
+                             'black_image': _solid_image(0, 1, 1),
+                             'white_image': _solid_image(255, 1, 1)}
             # Browser transforms resample media together with its graphics.
             # Paint a decoded still there so fractional translation/scale cannot
             # diverge from the browser's clip and interpolation at sharp edges.
@@ -321,7 +321,10 @@ def _raster_planes(planes, logical, raster):
         # Chrome scales the mask at these exact coordinates. Rounding each
         # field can exclude partially covered edge pixels and shift sampling.
         rect = {key: value*scale[key] for key, value in plane['rect'].items()}
-        result.append({**plane, 'rect': rect})
+        updated = {**plane, 'rect': rect}
+        if 'clip' in plane:
+            updated['clip'] = {key: value*scale[key] for key, value in plane['clip'].items()}
+        result.append(updated)
     return result
 
 

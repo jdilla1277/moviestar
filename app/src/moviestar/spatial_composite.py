@@ -359,19 +359,25 @@ def _mask_bands(masks, base_channels, bounds, subslice):
     return tuple(all_bands)
 
 
-def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None, scratch=None):
+def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None, scratch=None, clipped=False):
     def load():
         frame = _read_png(path).reformat(format='gbrp16le')
-        if (frame.width, frame.height) != (width, height):
-            raise ValueError('visibility mask dimensions do not match the canvas')
         left, top, right, bottom = bounds
+        if (left < 0 or top < 0 or right > width or bottom > height
+                or right < left or bottom < top):
+            raise ValueError('visibility mask dimensions do not match the canvas')
+        full_size = (frame.width, frame.height) == (width, height)
+        clip_size = (clipped and right > left and bottom > top
+                     and (frame.width, frame.height) == (right - left, bottom - top))
+        if not (full_size or clip_size):
+            raise ValueError('visibility mask dimensions do not match the canvas')
         if right <= left or bottom <= top:
             empty = np.empty((0, 0), dtype=np.uint16)
             return (empty, empty, empty), (None, None)
         channels = _channels(frame)
         masks = []
         for channel, base in zip(channels, base_channels):
-            fg = channel[top:bottom, left:right]
+            fg = channel if clip_size else channel[top:bottom, left:right]
             bg = base[top:bottom, left:right]
             out = np.empty(fg.shape, dtype=np.uint16)
             for start in range(0, fg.shape[0], _ROWS):
@@ -384,7 +390,7 @@ def _paint_mask(path, width, height, bounds, base_channels, *, paint_cache=None,
         subslice = _mask_subslice(masks)
         return tuple(masks), (subslice, _mask_bands(masks, base_channels, bounds, subslice))
     channels, meta = (load() if paint_cache is None else
-                      paint_cache.pixels(path, ('mask', (width, height), bounds), load, with_meta=True))
+                      paint_cache.pixels(path, ('mask', (width, height), bounds, clipped), load, with_meta=True))
     subslice, bands = meta if meta is not None else (None, None)
     return _PreparedMask(channels, subslice, bands=bands, scratch=scratch)
 
@@ -425,11 +431,31 @@ def compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, out
 
     next_dirty = []
     for slot, plane in enumerate(planes):
-        bounds = _visible_bounds(plane['rect'], width, height)
-        prepared_mask = _paint_mask(temporary / f"{plane['id']}-white.png", width, height,
-                                    bounds, base_channels, paint_cache=paint_cache, scratch=scratch)
-        left, top, right, bottom = bounds
-        if right <= left or bottom <= top:
+        rect_bounds = _visible_bounds(plane['rect'], width, height)
+        rl, rt, rr, rb = rect_bounds
+        mask_path = temporary / f"{plane['id']}-white.png"
+        has_clip = 'raster_clip' in plane
+        if has_clip:
+            rc = plane['raster_clip']
+            if (not isinstance(rc, (list, tuple)) or len(rc) != 4
+                    or any(type(v) is not int for v in rc)):
+                raise ValueError('visibility mask dimensions do not match the canvas')
+            ml, mt, mr, mb = rc
+            if ml < 0 or mt < 0 or mr > width or mb > height or mr < ml or mb < mt:
+                raise ValueError('visibility mask dimensions do not match the canvas')
+            mask_bounds = (ml, mt, mr, mb)
+            if mr == ml or mb == mt:
+                if rr > rl and rb > rt:
+                    source_entry = videos[plane['id']]['decoded']
+                    if not isinstance(source_entry, av.VideoFrame):
+                        _read_png(source_entry)
+                continue
+        else:
+            mask_bounds = rect_bounds
+            ml, mt, mr, mb = mask_bounds
+        prepared_mask = _paint_mask(mask_path, width, height, mask_bounds, base_channels,
+                                    paint_cache=paint_cache, scratch=scratch, clipped=has_clip)
+        if rr <= rl or rb <= rt or mr <= ml or mb <= mt:
             continue
         source_entry = videos[plane['id']]['decoded']
         if prepared_mask.subslice is None:
@@ -437,21 +463,39 @@ def compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, out
                 _read_png(source_entry)
             continue
         y0, y1, x0, x1 = prepared_mask.subslice
-        nl, nt, nr, nb = left + x0, top + y0, left + x1, top + y1
-        prepared_mask.overlaps_prior = any(
+        raw_nl, raw_nt, raw_nr, raw_nb = ml + x0, mt + y0, ml + x1, mt + y1
+        nl, nt = max(rl, raw_nl), max(rt, raw_nt)
+        nr, nb = min(rr, raw_nr), min(rb, raw_nb)
+        if nr <= nl or nb <= nt:
+            if not isinstance(source_entry, av.VideoFrame):
+                _read_png(source_entry)
+            continue
+        overlaps_prior = any(
             not (nr <= dl or nl >= dr or nb <= dt or nt >= db)
             for dl, dt, dr, db in next_dirty
         )
         next_dirty.append((nl, nt, nr, nb))
+        place_subslice = (nt - rt, nb - rt, nl - rl, nr - rl)
         scaled = _place_video(
-            _PlacementSource(source_entry, prepared_mask.subslice, scratch, slot),
+            _PlacementSource(source_entry, place_subslice, scratch, slot),
             plane['rect'], width, height,
         )
         if scaled is not None:
             media = scaled[0]
-            region = lambda channels: [channel[top:bottom, left:right] for channel in channels]
-            _accumulate(region(accumulators), region(base_channels), prepared_mask, _channels(media))
-            del media
+            if (nl, nt, nr, nb) == (raw_nl, raw_nt, raw_nr, raw_nb):
+                prepared_mask.overlaps_prior = overlaps_prior
+                active_mask = prepared_mask
+            else:
+                active_mask = _PreparedMask(
+                    prepared_mask.channels,
+                    (nt - mt, nb - mt, nl - ml, nr - ml),
+                    bands=None,
+                    scratch=scratch,
+                    overlaps_prior=overlaps_prior,
+                )
+            region = lambda channels: [channel[mt:mb, ml:mr] for channel in channels]
+            _accumulate(region(accumulators), region(base_channels), active_mask, _channels(media))
+            del media, active_mask
         del prepared_mask, scaled
 
     if scratch is not None and getattr(paint_cache, '_scratch', None) is scratch:

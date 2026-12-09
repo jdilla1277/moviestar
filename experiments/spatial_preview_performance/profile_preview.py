@@ -106,7 +106,13 @@ def worker(request_file, variant, *, browser_probe=False):
             counts["browser_paint_reuses"] += 1
         else:
             counts["browser_requests"] += 1
-            counts["browser_png_captures"] += (1 + len(result.get("video_planes",[]))
+            captured_planes = sum(
+                1 for plane in result.get("video_planes", [])
+                if "raster_clip" not in plane
+                or (plane["raster_clip"][2] > plane["raster_clip"][0]
+                    and plane["raster_clip"][3] > plane["raster_clip"][1])
+            )
+            counts["browser_png_captures"] += (1 + captured_planes
                 + bool(request.get("layout_output_path")) + bool(request.get("reference_path")))
         paint = getattr(self, '_paint_cache', None)
         if paint is not None:

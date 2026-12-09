@@ -191,12 +191,118 @@ async function evaluate(expression) {
 }
 
 
+let renderInstalled = false;
+let cachedFontJson = null, cachedFontToken = null, fontSeq = 0;
+const cachedImages = new Map();
+let cachedImageChars = 0, imageSeq = 0;
+const maxCachedImageChars = 32 * 1024 * 1024;
+const maxCachedImages = 32;
+
+function prepareWireRequest(request) {
+  let changed = false, resetImages = false, pendingFont = null;
+  const pendingImages = [], requestImages = new Map();
+  let wireFonts = request.fonts, fontToken;
+  if (Array.isArray(request.fonts) && request.fonts.length > 0) {
+    const fontJson = JSON.stringify(request.fonts);
+    if (fontJson.length > 1024) {
+      changed = true;
+      if (cachedFontJson === fontJson) {
+        wireFonts = undefined;
+        fontToken = cachedFontToken;
+      } else {
+        fontToken = 'f' + (++fontSeq);
+        pendingFont = {json: fontJson, token: fontToken};
+      }
+    }
+  }
+  let newImageChars = 0;
+  function countNew(nodes) {
+    for (const node of nodes ?? []) {
+      if (typeof node.image === 'string' && node.image.length > 1024
+          && !cachedImages.has(node.image) && !requestImages.has(node.image)) {
+        requestImages.set(node.image, true);
+        newImageChars += node.image.length;
+      }
+      if (node.children?.length) countNew(node.children);
+    }
+  }
+  countNew(request.nodes);
+  const newImageCount = requestImages.size;
+  requestImages.clear();
+  if (newImageChars > 0 && (cachedImageChars + newImageChars > maxCachedImageChars
+      || cachedImages.size + newImageCount > maxCachedImages)) {
+    cachedImages.clear();
+    cachedImageChars = 0;
+    resetImages = true;
+    changed = true;
+  }
+  let remainingImageChars = maxCachedImageChars - cachedImageChars;
+  let remainingImageSlots = maxCachedImages - cachedImages.size;
+  function mapNodes(nodes) {
+    if (!Array.isArray(nodes) || !nodes.length) return nodes;
+    let listChanged = false;
+    const mapped = nodes.map(node => {
+      let nextNode = node;
+      if (node.children?.length) {
+        const nextChildren = mapNodes(node.children);
+        if (nextChildren !== node.children) nextNode = {...nextNode, children: nextChildren};
+      }
+      if (typeof node.image === 'string' && node.image.length > 1024) {
+        let token = cachedImages.get(node.image);
+        if (token) {
+          const copy = {...nextNode, image_token: token};
+          delete copy.image;
+          nextNode = copy;
+        } else if (requestImages.has(node.image)) {
+          const copy = {...nextNode, image_token: requestImages.get(node.image)};
+          delete copy.image;
+          nextNode = copy;
+        } else if (remainingImageSlots > 0 && node.image.length <= remainingImageChars) {
+          token = 'i' + (++imageSeq);
+          requestImages.set(node.image, token);
+          pendingImages.push([node.image, token]);
+          remainingImageChars -= node.image.length;
+          remainingImageSlots--;
+          nextNode = {...nextNode, image_token: token};
+        }
+      }
+      if (nextNode !== node) listChanged = true;
+      return nextNode;
+    });
+    return listChanged ? mapped : nodes;
+  }
+  const wireNodes = mapNodes(request.nodes);
+  if (wireNodes !== request.nodes) changed = true;
+  if (!changed) return {wireRequest: request, commit() {}};
+  const wireRequest = {...request, nodes: wireNodes};
+  if (wireFonts === undefined) delete wireRequest.fonts;
+  if (fontToken) wireRequest.font_token = fontToken;
+  if (resetImages) wireRequest.reset_image_cache = true;
+  return {
+    wireRequest,
+    commit() {
+      if (pendingFont) {
+        cachedFontJson = pendingFont.json;
+        cachedFontToken = pendingFont.token;
+      }
+      for (const [img, tok] of pendingImages) {
+        cachedImages.set(img, tok);
+        cachedImageChars += img.length;
+      }
+    },
+  };
+}
+
 async function renderRequest(request) {
   await send('Emulation.setDeviceMetricsOverride', {
     width: request.canvas.width, height: request.canvas.height,
     deviceScaleFactor: 1, mobile: false,
   });
-  const measured = await evaluate(`(${render.toString()})(${JSON.stringify(request)})`);
+  const {wireRequest, commit} = prepareWireRequest(request);
+  const fnExpr = renderInstalled ? 'globalThis.moviestarRender' : `(globalThis.moviestarRender = ${render.toString()})`;
+  const measured = await evaluate(`(${fnExpr})(${JSON.stringify(wireRequest)})`);
+  renderInstalled = true;
+  commit();
   // Measure at authored CSS dimensions, then scale paint without reflowing
   // captions, responsive layouts or crops. Reports stay in logical coordinates.
   if (request.raster_canvas) {
@@ -205,19 +311,36 @@ async function renderRequest(request) {
       throw Error('invalid preview raster dimensions');
     await evaluate(`document.body.style.transformOrigin='0 0';document.body.style.transform='scale(${width/request.canvas.width},${height/request.canvas.height})'`);
   }
-  async function capture(path) {
+  const defaultClip = request.raster_canvas ? {x: 0, y: 0, ...request.raster_canvas, scale: 1} : undefined;
+  async function capture(path, clip = defaultClip) {
     if (request.paint_dir) await evaluate('window.moviestarRepaint()');
     const screenshot = await send('Page.captureScreenshot', {
       format: 'png', captureBeyondViewport: false, fromSurface: true,
-      ...(request.raster_canvas?{clip:{x:0,y:0,...request.raster_canvas,scale:1}}:{}),
+      ...(clip ? {clip} : {}),
     });
     writeFileSync(path, Buffer.from(screenshot.result.data, 'base64'));
   }
   if (request.paint_dir) {
     await capture(join(request.paint_dir, 'base.png'));
+    const raster = request.raster_canvas ?? request.canvas;
+    const sx = raster.width / request.canvas.width, sy = raster.height / request.canvas.height;
     for (const plane of measured.video_planes) {
+      const box = plane.clip ?? plane.rect;
+      let planeClip = defaultClip;
+      if (box) {
+        const left = Math.max(0, Math.floor(box.x * sx));
+        const top = Math.max(0, Math.floor(box.y * sy));
+        const right = Math.min(raster.width, Math.ceil((box.x + box.width) * sx));
+        const bottom = Math.min(raster.height, Math.ceil((box.y + box.height) * sy));
+        if (right <= left || bottom <= top) {
+          plane.raster_clip = [0, 0, 0, 0];
+          continue;
+        }
+        plane.raster_clip = [left, top, right, bottom];
+        planeClip = {x: left, y: top, width: right - left, height: bottom - top, scale: 1};
+      }
       await evaluate(`window.moviestarVideoView(${JSON.stringify(plane.id)}, 'white')`);
-      await capture(join(request.paint_dir, `${plane.id}-white.png`));
+      await capture(join(request.paint_dir, `${plane.id}-white.png`), planeClip);
       await evaluate("window.moviestarVideoView(null, 'black')");
     }
     if (request.reference_path) {
