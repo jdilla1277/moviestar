@@ -15,6 +15,9 @@ const requestIterator = requests?.[Symbol.asyncIterator]();
 const request = sessionMode ? null : JSON.parse(readFileSync(0, 'utf8'));
 const chromePath = process.argv[2];
 const profile = process.argv[3] || mkdtempSync(join(tmpdir(), 'moviestar-layout-'));
+// The frozen benchmark compositors need original full-canvas captures as an
+// independent reference for the clipped production path.
+const fullCanvasMasks = process.env.MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS === '1';
 const args = [
   '--headless=new', '--disable-gpu', '--hide-scrollbars',
   '--disable-background-networking', '--disable-extensions', '--no-first-run',
@@ -327,7 +330,7 @@ async function renderRequest(request) {
     for (const plane of measured.video_planes) {
       const box = plane.clip ?? plane.rect;
       let planeClip = defaultClip;
-      if (box) {
+      if (!fullCanvasMasks && box) {
         const left = Math.max(0, Math.floor(box.x * sx));
         const top = Math.max(0, Math.floor(box.y * sy));
         const right = Math.min(raster.width, Math.ceil((box.x + box.width) * sx));

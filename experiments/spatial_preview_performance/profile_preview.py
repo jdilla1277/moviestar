@@ -47,6 +47,8 @@ def worker(request_file, variant, *, browser_probe=False):
         return wrapped
     chosen = {"baseline":ffmpeg_reference,"production":render._compose,"fused_ffmpeg":fused_ffmpeg,
               "in_process":in_process,"vectorized":vectorized}[variant]
+    if variant != 'production':
+        os.environ['MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS'] = '1'
     def compose(temporary,canvas,planes,videos,output,*,paint_cache=None):
         counts["compose_png_bytes_before_sum"] += sum(path.stat().st_size for path in temporary.glob("*.png"))
         if output is None and variant != 'production':
