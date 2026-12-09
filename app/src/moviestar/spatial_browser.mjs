@@ -15,9 +15,6 @@ const requestIterator = requests?.[Symbol.asyncIterator]();
 const request = sessionMode ? null : JSON.parse(readFileSync(0, 'utf8'));
 const chromePath = process.argv[2];
 const profile = process.argv[3] || mkdtempSync(join(tmpdir(), 'moviestar-layout-'));
-// The frozen benchmark compositors need original full-canvas captures as an
-// independent reference for the clipped production path.
-const fullCanvasMasks = process.env.MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS === '1';
 const args = [
   '--headless=new', '--disable-gpu', '--hide-scrollbars',
   '--disable-background-networking', '--disable-extensions', '--no-first-run',
@@ -194,6 +191,8 @@ async function evaluate(expression) {
 }
 
 
+// Keep the frozen benchmark's full-canvas captures independent of clipping.
+const fullCanvasMasks = process.env.MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS === '1';
 let renderInstalled = false;
 let cachedFontJson = null, cachedFontToken = null, fontSeq = 0;
 const cachedImages = new Map();
