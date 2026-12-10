@@ -474,3 +474,47 @@ def test_scene_attached_track_inspection(tmp_path, media, monkeypatch):
     assert vo_layer["scene"] == main_scene_id
     assert vo_layer["source_ranges_ms"] == [[3000, 5000]]
     assert vo_layer["result_range_ms"] == [7000, 9000]
+
+    # Attach another track at scene-local 8s, then trim `main` to 5s -> outside_scene.
+    invoke("audio", "add", str(media[1]), "--as", "vo_late", "--kind", "voiceover",
+           "--scene", main_scene_id, "--at", "8", "--from", "0", "--to", "2", "--gain-db", "-6")
+    invoke(
+        "scenes", "set", "--canvas", "1280x720",
+        "--scene", "intro=single", "--slot", "intro:main=speaker", "--from", "0", "--to", "5",
+        "--scene", "main=single", "--slot", "main:main=speaker", "--from", "5", "--to", "10",
+    )
+    trimmed = invoke("audio", "inspect", "--from", "0", "--to", "10", "--out", "trimmed-scene.wav", "--solo", "vo_late")
+    late_layer = next(l for l in trimmed["report"]["layers"] if l["id"] == "vo_late")
+    assert late_layer["excluded_reason"] == "outside_scene"
+    assert trimmed["report"]["solo_excluded_reason"] == "outside_scene"
+    assert not np.any(decode(tmp_path / "trimmed-scene.wav"))
+
+    # Remove `main` scene -> scene_removed.
+    invoke(
+        "scenes", "set", "--canvas", "1280x720",
+        "--scene", "intro=single", "--slot", "intro:main=speaker", "--from", "0", "--to", "5",
+    )
+    removed = invoke("audio", "inspect", "--from", "0", "--to", "5", "--out", "removed-scene.wav", "--solo", "vo_main")
+    removed_layer = next(l for l in removed["report"]["layers"] if l["id"] == "vo_main")
+    assert removed_layer["excluded_reason"] == "scene_removed"
+    assert removed["report"]["solo_excluded_reason"] == "scene_removed"
+    assert not np.any(decode(tmp_path / "removed-scene.wav"))
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_sub_sample_boundary_quantization_excludes_track_consistently(tmp_path, media, monkeypatch, loop):
+    monkeypatch.chdir(tmp_path)
+    invoke("load", str(media[0]), "--as", "speaker", "--no-transcribe", "--no-frames")
+    args = ["audio", "add", str(media[1]), "--as", "bed", "--kind", "music",
+            "--at", "2", "--from", "0", "--to", "4", "--gain-db", "-6"]
+    if loop:
+        args.append("--loop")
+    invoke(*args)
+    # 2.000004 * 48000 = 96000.192 -> rounds to 96000 = exact 2.0s (zero samples of `bed`).
+    result = invoke("audio", "inspect", "--from", "1.0", "--to", "2.000004", "--out", "boundary.wav")
+    bed_layer = next(l for l in result["report"]["layers"] if l["id"] == "bed")
+    assert bed_layer["excluded_reason"] == "outside_window"
+    assert bed_layer["result_range_ms"] == []
+    assert bed_layer["source_ranges_ms"] == []
+    assert bed_layer["coverage_fraction"] == 0.0
+    assert bed_layer["loudness"] is None

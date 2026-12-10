@@ -124,7 +124,9 @@ def _track_source_ranges_ms(track, left, right):
     start_off = left - placed_start
     end_off = right - placed_start
     if not track.get("loop", False):
-        return [[round((source_from + start_off) * 1000), round((source_from + end_off) * 1000)]]
+        s_ms = round((source_from + start_off) * 1000)
+        e_ms = round((source_from + end_off) * 1000)
+        return [[s_ms, e_ms]] if e_ms > s_ms else []
     seg_len = source_to - source_from
     if seg_len <= 0:
         return []
@@ -208,21 +210,22 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
     measured_runtime = inspection_runtime()
     state["input_manifest_sha256"] = digest_json(before)
 
+    win_start, win_end = first / RATE, last / RATE
     routed_ranges = []
     offset = 0.0
     for a, b in slices:
-        left, right = max(start, offset), min(end, offset + b - a)
+        left, right = max(win_start, offset), min(win_end, offset + b - a)
         if right > left:
             routed_ranges.append([round((a + left - offset) * 1000), round((a + right - offset) * 1000)])
         offset += b - a
-    layer_plans = [("source", mix["source_audio"], routed_ranges, [start, end], None)]
+    layer_plans = [("source", mix["source_audio"], routed_ranges, [win_start, win_end], None)]
     for track in mix["tracks"]:
         placed_start = float(track["placed_range"]["from"]["seconds"])
         placed_end = float(track["placed_range"]["to"]["seconds"])
-        left = max(start, placed_start)
-        right = min(end, placed_end)
+        left = max(win_start, placed_start)
+        right = min(win_end, placed_end)
         ranges = _track_source_ranges_ms(track, left, right)
-        layer_plans.append((track["id"], track, ranges, [left, right], track.get("inactive")))
+        layer_plans.append((track["id"], track, ranges, [left, right], track.get("inactive_reason")))
 
     layer_reasons = {}
     for identity, controls, _source_ranges, coverage, inactive in layer_plans:
@@ -311,7 +314,7 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
                          kind="source_audio" if identity == "source" else controls["kind"],
                          fade_in=controls["fade_in"], fade_out=controls["fade_out"],
                          result_range_ms=[round(coverage[0] * 1000), round(coverage[1] * 1000)] if coverage[1] > coverage[0] else [],
-                         coverage_fraction=max(0.0, coverage[1] - coverage[0]) / (end - start),
+                         coverage_fraction=max(0.0, coverage[1] - coverage[0]) / (win_end - win_start),
                          source_ranges_ms=source_ranges if coverage[1] > coverage[0] else [],
                          stage="post_layer_processing_pre_sum", loudness=None)
             if identity != "source":
