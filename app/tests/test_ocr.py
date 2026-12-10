@@ -247,3 +247,43 @@ class TestLiveOCRAndBoxedRendering:
         render_ocr_boxed_image(frame, boxed, ocr)
         assert boxed.exists()
         assert boxed.stat().st_size > 0
+
+
+def test_run_ocr_on_image_validates_capability_report_availability_and_language(
+    monkeypatch, tmp_path
+):
+    img = tmp_path / "frame.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xd9")
+
+    # Passing an unavailable capability_report must raise OCRNotAvailableError,
+    # not bypass check_ocr_available and fail with FileNotFoundError.
+    monkeypatch.setattr("moviestar.ocr.shutil.which", lambda _: None)
+    unavailable_report = ocr_capability_report("eng")
+    assert unavailable_report["available"] is False
+    with pytest.raises(OCRNotAvailableError) as exc_info:
+        run_ocr_on_image(img, capability_report=unavailable_report)
+    assert exc_info.value.code == "tesseract_not_found"
+
+    # Passing a report probed only for "eng" alongside language="fra" must
+    # re-validate "fra" via check_ocr_available and raise ocr_language_not_found.
+    monkeypatch.setattr("moviestar.ocr.shutil.which", lambda _: "/usr/bin/tesseract")
+
+    class _FakeProc:
+        def __init__(self, stdout: str, rc: int = 0) -> None:
+            self.stdout = stdout
+            self.stderr = ""
+            self.returncode = rc
+
+    def _fake_run(cmd, **_kwargs):
+        if "--version" in cmd:
+            return _FakeProc("tesseract 5.5.0\n")
+        if "--list-langs" in cmd:
+            return _FakeProc("List of available languages in \"/usr/share/\" (1):\neng\n")
+        raise AssertionError(f"Unexpected subprocess call: {cmd}")
+
+    monkeypatch.setattr("moviestar.ocr.subprocess.run", _fake_run)
+    eng_report = ocr_capability_report("eng")
+    assert eng_report["available"] is True
+    with pytest.raises(OCRNotAvailableError) as lang_exc:
+        run_ocr_on_image(img, language="fra", capability_report=eng_report)
+    assert lang_exc.value.code == "ocr_language_not_found"

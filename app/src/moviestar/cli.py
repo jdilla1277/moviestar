@@ -4961,10 +4961,16 @@ def _inspect_cached_ocr(frames_out: Path, identity: dict, frame_names: list[str]
     """Load cached OCR results matching this exact inspect cache identity."""
     try:
         manifest = json.loads((frames_out / "ocr-results.json").read_text())
+        if not isinstance(manifest, dict):
+            return None
         entries = manifest.get("frames")
         if (
             manifest.get("identity") != identity
             or not isinstance(entries, list)
+            or not all(
+                isinstance(entry, dict) and isinstance(entry.get("ocr"), dict)
+                for entry in entries
+            )
             or [entry.get("file") for entry in entries] != frame_names
         ):
             return None
@@ -7874,10 +7880,19 @@ def _render_platform_preview_in_place(command: str, planned: dict | None) -> Non
             os.remove(temp_output)
 
 
+_SRT_COMMA_TIMECODE_RE = re.compile(r"^\s*\d{1,2}:\d{2}:\d{2},\d{3}\s*$")
+
+
 def _parse_screenshot_timecodes(raw_values: tuple[str, ...]) -> list[float]:
     """Parse one or more --at values (supporting repeated and comma-separated timecodes)."""
     tokens: list[str] = []
     for raw in raw_values:
+        if _SRT_COMMA_TIMECODE_RE.match(raw):
+            _error_exit_with_hint(
+                "screenshot",
+                f"Invalid timecode '{raw.strip()}': comma milliseconds (SRT format) are not supported.",
+                "Use '.' for milliseconds instead of ',' (for example, '00:00:01.250').",
+            )
         for part in raw.split(","):
             stripped = part.strip()
             if stripped:
@@ -8394,6 +8409,10 @@ def _screenshot_batch_in_project(
             if dry_run:
                 envelope["dry_run"] = True
                 envelope["frames_count"] = len(frames_out)
+                envelope["hint"] = (
+                    "Dry-run only — no screenshots written. Re-run without --dry-run "
+                    "to capture this batch."
+                )
             else:
                 envelope["frames_returned"] = len(frames_out)
             if ocr_enabled:
@@ -8464,6 +8483,10 @@ def _screenshot_batch_in_project(
     if dry_run:
         envelope["dry_run"] = True
         envelope["frames_count"] = len(frames_out)
+        envelope["hint"] = (
+            "Dry-run only — no screenshots written. Re-run without --dry-run "
+            "to capture this batch."
+        )
     else:
         envelope["frames_returned"] = len(frames_out)
     if ocr_enabled:
@@ -8535,8 +8558,9 @@ def _screenshot_file_mode(
             f"screenshot_{at_seconds:.3f}s.jpg"
         )
     abs_output = os.path.realpath(output)
-    if not allow_missing_parent:
-        _validate_output_parent("screenshot", abs_output)
+    _validate_output_parent(
+        "screenshot", abs_output, allow_missing_parent=allow_missing_parent
+    )
     platform_preview = None
     if platform is not None:
         frame_width = int((video_stream or {}).get("width") or 0)
@@ -8725,8 +8749,9 @@ def _screenshot_in_project(
             f"screenshot_{at_seconds:.3f}s.jpg"
         )
     abs_output = os.path.realpath(output)
-    if not allow_missing_parent:
-        _validate_output_parent("screenshot", abs_output)
+    _validate_output_parent(
+        "screenshot", abs_output, allow_missing_parent=allow_missing_parent
+    )
     planned_overlays = None
     source_canvas = (int(source.get("width") or 0), int(source.get("height") or 0))
     if not composition and len(project["sources"]) == 1 and spec.get("overlays"):
@@ -8902,8 +8927,9 @@ def _screenshot_scene_layout_composition(
             f"screenshot_{at_seconds:.3f}s.jpg"
         )
     abs_output = os.path.realpath(output)
-    if not allow_missing_parent:
-        _validate_output_parent("screenshot", abs_output)
+    _validate_output_parent(
+        "screenshot", abs_output, allow_missing_parent=allow_missing_parent
+    )
     active_scene = render_plan["scene_window"]
     slots_at_time = []
     for slot in _instant_render_slots(render_plan, at_seconds):
@@ -8997,10 +9023,10 @@ def _screenshot_scene_layout_composition(
             click.echo(json.dumps(result, indent=2))
         return result
 
-    if allow_missing_parent:
-        os.makedirs(os.path.dirname(abs_output), exist_ok=True)
-    _write_highlight_ass(planned_overlays)
     try:
+        if allow_missing_parent:
+            os.makedirs(os.path.dirname(abs_output), exist_ok=True)
+        _write_highlight_ass(planned_overlays)
         ffmpeg_cmd = render_layout_frame(
             render_plan["render_slots"],
             abs_output,
@@ -9014,6 +9040,13 @@ def _screenshot_scene_layout_composition(
         _error_exit("screenshot", str(exc))
     except RuntimeError as exc:
         _error_exit("screenshot", str(exc))
+    except OSError as exc:
+        _error_exit_with_hint(
+            "screenshot",
+            f"Could not write screenshot: {exc}",
+            "Check that the output directory and existing output are writable, "
+            "then retry with --out pointing to an image file.",
+        )
 
     width, height = _probe_output_dimensions(abs_output)
     ocr_result = _apply_screenshot_ocr(
@@ -9719,12 +9752,29 @@ def _storyboard_in_project(
     )
 
 
-def _validate_output_parent(command: str, abs_output: str) -> None:
+def _validate_output_parent(
+    command: str, abs_output: str, *, allow_missing_parent: bool = False
+) -> None:
     output_parent = os.path.dirname(abs_output)
-    if output_parent and not os.path.isdir(output_parent):
+    if not output_parent:
+        return
+    if not allow_missing_parent:
+        if not os.path.isdir(output_parent):
+            _error_exit(
+                command,
+                f"Cannot write to {abs_output}: parent directory does not exist",
+            )
+        return
+    probe = output_parent
+    while probe and not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if probe and os.path.exists(probe) and not os.path.isdir(probe):
         _error_exit(
             command,
-            f"Cannot write to {abs_output}: parent directory does not exist",
+            f"Cannot write to {abs_output}: ancestor path is not a directory ({probe})",
         )
 
 

@@ -308,7 +308,24 @@ def run_ocr_on_image(
     capability_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run Tesseract OCR on an image file and return structured lines/blocks/words."""
-    report = capability_report or check_ocr_available(language)
+    if (
+        isinstance(capability_report, dict)
+        and capability_report.get("available") is True
+        and (
+            (
+                isinstance(capability_report.get("languages"), list)
+                and language in capability_report["languages"]
+            )
+            or (
+                capability_report.get("languages") is None
+                and capability_report.get("default_language", OCR_DEFAULT_LANGUAGE)
+                == language
+            )
+        )
+    ):
+        report = capability_report
+    else:
+        report = check_ocr_available(language)
     binary = report.get("path") or "tesseract"
     path_str = str(image_path)
     if not os.path.exists(path_str):

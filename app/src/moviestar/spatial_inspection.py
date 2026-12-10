@@ -124,7 +124,13 @@ def _validate_image_destination(spec, output, root, *, allow_missing_parent=Fals
         raise ValueError('spatial screenshot output must be PNG or JPEG')
     if output.parent.exists() and not output.parent.is_dir():
         raise ValueError(f'output parent path is not a directory: {output.parent}')
-    if not allow_missing_parent and not output.parent.is_dir():
+    if allow_missing_parent:
+        ancestor = output.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f'output ancestor path is not a directory: {ancestor}')
+    elif not output.parent.is_dir():
         raise ValueError(f'output parent directory does not exist: {output.parent}')
     assets = [s['path'] for s in spec['sources']]
     assets += [a['path'] for a in (spec.get('spatial') or {}).get('assets', {}).values()]
@@ -197,7 +203,7 @@ def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dr
                ocr=False, ocr_boxed=False, ocr_capability=None, emit=True,
                allow_missing_parent=False):
     from moviestar import cli as c
-    from moviestar.ocr import OCR_DEFAULT_LANGUAGE
+    from moviestar.ocr import OCR_DEFAULT_LANGUAGE, OCRNotAvailableError
 
     ocr_enabled = bool(ocr or ocr_boxed)
     try:
@@ -249,6 +255,8 @@ def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dr
         if emit:
             c.click.echo(json.dumps(result, indent=2))
         return result
+    except OCRNotAvailableError as exc:
+        c._error_exit_with_hint('screenshot', str(exc), exc.hint, code=exc.code)
     except (ValueError, OSError, RuntimeError) as exc:
         c._error_exit('screenshot', str(exc), diagnostics=getattr(exc, 'diagnostics', None))
 
@@ -272,6 +280,7 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
     from moviestar.ocr import (
         OCR_DEFAULT_LANGUAGE,
         OCR_MAX_READ_WIDTH,
+        OCRNotAvailableError,
         render_ocr_boxed_image,
         run_ocr_on_image,
     )
@@ -362,7 +371,14 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
                         render_preset_frame(spec, preset, plan['canvas'], output_path=full, project_root=root,
                             browser_session=browser)
                         if ocr_enabled:
-                            ocr_result = run_ocr_on_image(full, capability_report=ocr_capability)
+                            read_w = max(width, min(int(plan['canvas_tuple'][0]), OCR_MAX_READ_WIDTH))
+                            if int(plan['canvas_tuple'][0]) > read_w:
+                                ocr_stage = stage / f'ocr_{path.name}'
+                                _convert_image(full, ocr_stage, width=read_w)
+                                ocr_result = run_ocr_on_image(ocr_stage, capability_report=ocr_capability)
+                                ocr_stage.unlink()
+                            else:
+                                ocr_result = run_ocr_on_image(full, capability_report=ocr_capability)
                         _convert_image(full, rendered, width=width)
                         full.unlink()
                         if ocr_enabled and ocr_boxed:
@@ -387,5 +403,7 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
         c.click.echo(json.dumps(result, indent=2))
     except c.FFmpegCapabilityError as exc:
         c._ffmpeg_capability_error_exit('inspect', exc, 'Frame extraction failed')
+    except OCRNotAvailableError as exc:
+        c._error_exit_with_hint('inspect', str(exc), exc.hint, code=exc.code)
     except (ValueError, OSError, RuntimeError) as exc:
         c._error_exit('inspect', f'Frame extraction failed: {exc}', diagnostics=getattr(exc, 'diagnostics', None))
