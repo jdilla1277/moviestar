@@ -1,11 +1,13 @@
 """Bounded, source-free encode/assembly qualification; no spatial extras needed."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 from moviestar.ffmpeg import (
-    FFmpegCapabilityError, build_render_layout_video_command,
+    FFmpegCapabilityError, _audio_number, _concat_file_line,
+    build_concat_stream_copy_command, build_render_layout_video_command,
     build_render_segments_command,
 )
 
@@ -54,19 +56,41 @@ def probe_spatial_encoding(encoder, *, directory=None):
             report['temporary_storage_error'] = str(exc)
         return report
     folder = Path(directory)
-    scene, assembled = folder/'scene.mp4', folder/'assembled.mp4'
+    scene, scene_one = folder/'scene.mp4', folder/'scene_one.mp4'
+    assembled, stream_copied = folder/'assembled.mp4', folder/'stream_copied.mp4'
+    concat_list = folder/'concat.txt'
     report = {'status': 'failed', 'encoder': encoder, 'stages': []}
     try:
         commands = [
             ('scene_encode', build_render_layout_video_command([], str(scene), (160, 90),
-                3, output_fps=30, video_encoder=encoder, frame_stream=True), scene, 90),
+                3, output_fps=30, video_encoder=encoder, frame_stream=True,
+                stream_copy_compatible=True), scene, 90),
             ('assembly', build_render_segments_command([(str(scene), 0, 3)]*2,
                 str(assembled), precise=True, video_encoder=encoder,
                 segment_has_audio=[False, False], output_fps=30), assembled, 180),
+            ('stream_copy_assembly', build_concat_stream_copy_command(
+                [str(scene_one), str(scene)], [1/30, 3], str(stream_copied),
+                concat_list_path=str(concat_list)), stream_copied, 91),
         ]
         for name, command, output, count in commands:
             stage = {'name': name, 'command': command}
             report['stages'].append(stage)
+            if name == 'stream_copy_assembly':
+                # Pair a 1-frame clip with the 90-frame clip so missing concat
+                # demuxer support or ignored `-bf 0` edit-list offsets fail closed
+                # before launching Chrome.
+                one_frame_cmd = build_render_layout_video_command(
+                    [], str(scene_one), (160, 90), 1/30, output_fps=30,
+                    video_encoder=encoder, frame_stream=True, stream_copy_compatible=True,
+                )
+                _run(one_frame_cmd, input=bytes([42])*160*90*3)
+                concat_list.write_text(
+                    f'{_concat_file_line(os.path.abspath(str(scene_one)))}\n'
+                    f'duration {_audio_number(1/30)}\n'
+                    f'{_concat_file_line(os.path.abspath(str(scene)))}\n'
+                    f'duration {_audio_number(3)}\n',
+                    encoding='utf-8',
+                )
             # Vary submitted pictures; neither input cadence nor timestamps
             # depend on wall-clock speed or on any source's timestamps.
             pixels = b''.join(bytes([i % 256])*160*90*3 for i in range(90)) if name == 'scene_encode' else None

@@ -3661,7 +3661,8 @@ def _append_audio_from_inputs(
         # Seeking to zero can discard the AAC priming packet and its first
         # playable samples. Only seek when there is actually time to skip.
         if af_from:
-            cmd += ["-ss", str(af_from)]
+            af_from_text = _audio_number(af_from) if "e" in str(af_from).lower() else str(af_from)
+            cmd += ["-ss", af_from_text]
         cmd += ["-i", af_path]
         labels.append(f"af{j}")
     return labels
@@ -3673,6 +3674,7 @@ def _audio_from_filter_parts(
     audio_from_input: tuple[str, list[tuple[float, float]]] | None,
     audio_speed: float = 1.0,
     audio_format: str | None = None,
+    prefix: str = "af",
 ) -> tuple[list[str], str | None]:
     if audio_from_input is None:
         return [], None
@@ -3681,7 +3683,7 @@ def _audio_from_filter_parts(
     labels: list[str] = []
     for j, (af_from, af_to) in enumerate(af_slices):
         duration = af_to - af_from
-        label = f"af{j}"
+        label = f"{prefix}{j}"
         retime = ""
         if not math.isclose(audio_speed, 1.0):
             remaining = audio_speed
@@ -3695,17 +3697,19 @@ def _audio_from_filter_parts(
             if not math.isclose(remaining, 1.0):
                 factors.append(remaining)
             retime = "," + ",".join(f"atempo={factor}" for factor in factors)
+        duration_text = _audio_number(duration) if "e" in str(duration).lower() else str(duration)
         parts.append(
             f"[{start_index + j}:a]aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,"
             + (audio_format + "," if audio_format else "")
-            + f"apad,atrim=start=0:end={duration},"
+            + f"apad,atrim=start=0:end={duration_text},"
             f"asetpts=PTS-STARTPTS{retime}[{label}]"
         )
         labels.append(f"[{label}]")
     if len(labels) == 1:
         return parts, labels[0]
-    parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[afout]")
-    return parts, "[afout]"
+    out_label = f"{prefix}out"
+    parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[{out_label}]")
+    return parts, f"[{out_label}]"
 
 
 def build_render_layout_video_command(
@@ -3723,6 +3727,8 @@ def build_render_layout_video_command(
     frame_sequence: str | None = None,
     sample_offset: float | None = None,
     frame_stream: bool = False,
+    review: bool = False,
+    stream_copy_compatible: bool = False,
 ) -> list[str]:
     """Render simultaneous layout slots composited onto one canvas.
 
@@ -3799,7 +3805,12 @@ def build_render_layout_video_command(
     # authored cadence must also reach the output encoder explicitly.
     if external_frames or output_fps is not None:
         cmd += ["-r", str(output_fps or 30)]
-    cmd += _h264_video_args(preview, video_encoder)
+    cmd += _h264_video_args(preview, video_encoder, review=review)
+    if stream_copy_compatible:
+        # Zero B-frames eliminates per-clip MP4 edit lists and negative DTS
+        # offsets so `-f concat -c:v copy` preserves exact CFR across cuts,
+        # including 1-frame scenes.
+        cmd += ["-bf", "0"]
     if audio_label is not None:
         cmd += ["-c:a", "aac"]
     # The video filter limits the finite PNG sequence independently. An
@@ -4598,6 +4609,294 @@ def _command_with_filter_script(command: list[str]):
         yield execution_command
 
 
+def _concat_file_line(path: str) -> str:
+    text = str(path)
+    if "\n" in text or "\r" in text:
+        raise ValueError("concat_stream_copy: path cannot contain newline characters")
+    escaped = text.replace("'", "'\\''")
+    return f"file '{escaped}'"
+
+
+def build_concat_stream_copy_command(
+    video_paths: list[str],
+    segment_durations: list[float],
+    output_path: str,
+    *,
+    concat_list_path: str | None = None,
+    scene_audio_inputs: list[tuple[str, list[tuple[float, float]]] | None] | None = None,
+    scene_audio_speeds: list[float] | None = None,
+    audio_join_fade: float | None = None,
+) -> list[str]:
+    """Stream-copy CFR video-only scene clips while assembling routed audio directly.
+
+    Uses FFmpeg's concat demuxer (or direct ``-i`` for a single scene) so video
+    is never re-encoded, while routed scene audio slices, silence fills, speed
+    changes, and join fades are assembled once directly from source inputs.
+    """
+    if not video_paths:
+        raise ValueError("concat_stream_copy: empty video_paths list")
+    if len(segment_durations) != len(video_paths):
+        raise ValueError(
+            "concat_stream_copy: segment_durations length must match video_paths"
+        )
+    for i, duration in enumerate(segment_durations):
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration <= 0
+        ):
+            raise ValueError(
+                f"concat_stream_copy: segment_durations[{i}] must be positive and finite"
+            )
+    for path in video_paths:
+        _concat_file_line(path)
+    if len(video_paths) > 1:
+        if not concat_list_path or "\n" in concat_list_path or "\r" in concat_list_path:
+            raise ValueError(
+                "concat_stream_copy: concat_list_path is required for multi-scene concat"
+            )
+    if scene_audio_inputs is None:
+        scene_audio_inputs = [None] * len(video_paths)
+    if len(scene_audio_inputs) != len(video_paths):
+        raise ValueError(
+            "concat_stream_copy: scene_audio_inputs length must match video_paths"
+        )
+    if scene_audio_speeds is None:
+        scene_audio_speeds = [1.0] * len(video_paths)
+    if len(scene_audio_speeds) != len(video_paths):
+        raise ValueError(
+            "concat_stream_copy: scene_audio_speeds length must match video_paths"
+        )
+    for i, speed in enumerate(scene_audio_speeds):
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise ValueError(
+                f"concat_stream_copy: scene_audio_speeds[{i}] must be positive and finite"
+            )
+    if audio_join_fade is not None:
+        if (
+            isinstance(audio_join_fade, bool)
+            or not isinstance(audio_join_fade, (int, float))
+            or not math.isfinite(audio_join_fade)
+            or audio_join_fade < 0
+        ):
+            raise ValueError("concat_stream_copy: audio_join_fade cannot be negative")
+        if audio_join_fade == 0:
+            audio_join_fade = None
+    if audio_join_fade is not None:
+        shortest = min(segment_durations)
+        if audio_join_fade > shortest / 2:
+            raise ValueError(
+                "concat_stream_copy: audio_join_fade must be no longer than half "
+                "the shortest segment duration"
+            )
+
+    cmd: list[str] = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-progress", "pipe:2", "-nostats",
+    ]
+    if len(video_paths) == 1:
+        cmd += ["-i", video_paths[0]]
+    else:
+        assert concat_list_path is not None
+        cmd += ["-f", "concat", "-safe", "0", "-i", concat_list_path]
+
+    use_audio = any(item is not None for item in scene_audio_inputs)
+    if not use_audio:
+        cmd += ["-map", "0:v:0", "-c:v", "copy", output_path]
+        return cmd
+
+    filter_parts: list[str] = []
+    next_input = 1
+    n = len(video_paths)
+    for i, (duration, audio_input, audio_speed) in enumerate(
+        zip(segment_durations, scene_audio_inputs, scene_audio_speeds)
+    ):
+        duration_text = _audio_number(duration)
+        fade_chain = ""
+        if audio_join_fade is not None:
+            fade_text = _audio_number(audio_join_fade)
+            if i > 0:
+                fade_chain += f",afade=t=in:st=0:d={fade_text}"
+            if i < n - 1:
+                fade_start = _audio_number(max(0.0, duration - audio_join_fade))
+                fade_chain += f",afade=t=out:st={fade_start}:d={fade_text}"
+        if audio_input is not None:
+            _append_audio_from_inputs(cmd, next_input, audio_input)
+            parts, scene_label = _audio_from_filter_parts(
+                start_index=next_input,
+                audio_from_input=audio_input,
+                audio_speed=audio_speed,
+                prefix=f"s{i}_af",
+            )
+            filter_parts.extend(parts)
+            assert scene_label is not None
+            filter_parts.append(
+                f"{scene_label}apad,atrim=start=0:end={duration_text},"
+                f"asetpts=PTS-STARTPTS{fade_chain}[a{i}]"
+            )
+            next_input += len(audio_input[1])
+        else:
+            filter_parts.append(
+                f"anullsrc=r={AUDIO_MIX_SAMPLE_RATE}:cl=stereo:d={duration_text},"
+                f"asetpts=PTS-STARTPTS{fade_chain}[a{i}]"
+            )
+
+    if n == 1:
+        mapped_audio = "[a0]"
+    else:
+        filter_parts.append(
+            f"{''.join(f'[a{i}]' for i in range(n))}concat=n={n}:v=0:a=1[outa]"
+        )
+        mapped_audio = "[outa]"
+
+    cmd += [
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "0:v:0",
+        "-map", mapped_audio,
+        "-c:v", "copy",
+        "-c:a", "aac",
+        output_path,
+    ]
+    return cmd
+
+
+def _run_ffmpeg_with_progress(
+    cmd: list[str],
+    *,
+    total_duration: float,
+    progress_cb=None,
+    overlay_plans: list[dict] | None = None,
+) -> list[str]:
+    with _command_with_filter_script(cmd) as execution_command:
+        if "-progress" not in cmd:
+            result = subprocess.run(
+                execution_command, capture_output=True, text=True,
+            )
+            if result.returncode != 0 or _has_bitmap_glyph_error(result.stderr):
+                raise RuntimeError(_failure_message("ffmpeg", result, overlay_plans=overlay_plans))
+            return cmd
+
+        if progress_cb is None:
+            progress_cb = lambda line: sys.stderr.write(line + "\n")
+
+        proc = subprocess.Popen(
+            execution_command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+        start = time.time()
+        last_emit = 0.0
+        error_lines: list[str] = []
+        assert proc.stderr is not None
+        for raw_line in proc.stderr:
+            line = raw_line.rstrip("\n")
+            if _PROGRESS_KV_LINE.match(line):
+                if line.startswith("out_time_us="):
+                    try:
+                        position = int(line.split("=", 1)[1]) / 1_000_000
+                    except ValueError:
+                        continue
+                    elapsed = time.time() - start
+                    if last_emit > 0 and (elapsed - last_emit) < 1.0:
+                        continue
+                    last_emit = elapsed
+                    if total_duration > 0:
+                        pct = min(100, int(position / total_duration * 100))
+                        pct_text = f" ({pct}%)"
+                    else:
+                        pct_text = ""
+                    progress_cb(
+                        f"[elapsed {_format_render_elapsed(elapsed)}] "
+                        f"rendered {_format_position(position)} / "
+                        f"{_format_position(total_duration)}{pct_text}"
+                    )
+            else:
+                error_lines.append(line)
+
+        proc.wait()
+        stderr_text = "\n".join(error_lines).strip()
+        if proc.returncode != 0 or _has_bitmap_glyph_error(stderr_text):
+            result = subprocess.CompletedProcess(cmd, proc.returncode, stderr=stderr_text)
+            raise RuntimeError(_failure_message("ffmpeg", result, overlay_plans=overlay_plans))
+    return cmd
+
+
+def render_concat_stream_copy(
+    video_paths: list[str],
+    segment_durations: list[float],
+    output_path: str,
+    *,
+    concat_list_path: str | None = None,
+    video_durations: list[float] | None = None,
+    scene_audio_inputs: list[tuple[str, list[tuple[float, float]]] | None] | None = None,
+    scene_audio_speeds: list[float] | None = None,
+    audio_join_fade: float | None = None,
+    progress_cb=None,
+) -> list[str]:
+    """Stream-copy CFR video-only scene clips and assemble routed audio in one FFmpeg pass."""
+    if not video_paths:
+        raise ValueError("concat_stream_copy: empty video_paths list")
+    if video_durations is not None:
+        if len(video_durations) != len(video_paths):
+            raise ValueError(
+                "concat_stream_copy: video_durations length must match video_paths"
+            )
+        for i, vdur in enumerate(video_durations):
+            if (
+                isinstance(vdur, bool)
+                or not isinstance(vdur, (int, float))
+                or not math.isfinite(vdur)
+                or vdur <= 0
+            ):
+                raise ValueError(
+                    f"concat_stream_copy: video_durations[{i}] must be positive and finite"
+                )
+    for path in video_paths:
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"File not found: {path}")
+    if scene_audio_inputs is not None:
+        for item in scene_audio_inputs:
+            if item is not None and not os.path.exists(item[0]):
+                raise FileNotFoundError(f"File not found: {item[0]}")
+
+    check_ffmpeg_available()
+    cmd = build_concat_stream_copy_command(
+        video_paths,
+        segment_durations,
+        output_path,
+        concat_list_path=concat_list_path,
+        scene_audio_inputs=scene_audio_inputs,
+        scene_audio_speeds=scene_audio_speeds,
+        audio_join_fade=audio_join_fade,
+    )
+    if len(video_paths) > 1:
+        assert concat_list_path is not None
+        # FFmpeg resolves relative `file` entries against dirname(concat_list_path),
+        # not cwd, so normalize every clip path to an absolute path before writing.
+        # Writing explicit `duration` directives from exact frame_encode_duration
+        # also prevents FFmpeg 5.x concat demuxer from using MP4's 1 ms-rounded
+        # mvhd container duration (e.g. 34 ms instead of 1/30 s) on short clips.
+        lines: list[str] = []
+        for i, path in enumerate(video_paths):
+            lines.append(_concat_file_line(os.path.abspath(path)))
+            if video_durations is not None:
+                lines.append(f"duration {_audio_number(video_durations[i])}")
+        Path(concat_list_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return _run_ffmpeg_with_progress(
+        cmd,
+        total_duration=sum(segment_durations),
+        progress_cb=progress_cb,
+    )
+
+
 def render_segments(
     segments: list[tuple[str, float, float]],
     output_path: str,
@@ -4676,72 +4975,12 @@ def render_segments(
         video_sample_offsets=video_sample_offsets,
     )
 
-    with _command_with_filter_script(cmd) as execution_command:
-        # Single-segment stream-copy shortcut skips the progress wiring —
-        # build_extract_clip_command doesn't add `-progress` and the
-        # operation is sub-second anyway. Detect by the absence of the
-        # progress flag we inject in the multi-segment path.
-        if "-progress" not in cmd:
-            result = subprocess.run(
-                execution_command, capture_output=True, text=True,
-            )
-            if result.returncode != 0 or _has_bitmap_glyph_error(result.stderr):
-                raise RuntimeError(_failure_message("ffmpeg", result, overlay_plans=overlay_plans))
-            return cmd
-
-        if progress_cb is None:
-            progress_cb = lambda line: sys.stderr.write(line + "\n")
-
-        total_duration = sum(src_to - src_from for _, src_from, src_to in segments)
-
-        proc = subprocess.Popen(
-            execution_command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-
-        start = time.time()
-        last_emit = 0.0
-        error_lines: list[str] = []
-        assert proc.stderr is not None
-        for raw_line in proc.stderr:
-            line = raw_line.rstrip("\n")
-            # Demux: ffmpeg's structured progress is `key=value`; real
-            # errors don't match that shape. Buffer the latter for the
-            # failure message; parse the former for the progress signal.
-            if _PROGRESS_KV_LINE.match(line):
-                if line.startswith("out_time_us="):
-                    try:
-                        position = int(line.split("=", 1)[1]) / 1_000_000
-                    except ValueError:
-                        continue
-                    elapsed = time.time() - start
-                    # Throttle to ~1/sec so a fast render doesn't spam the
-                    # console; emit immediately on the first sample.
-                    if last_emit > 0 and (elapsed - last_emit) < 1.0:
-                        continue
-                    last_emit = elapsed
-                    if total_duration > 0:
-                        pct = min(100, int(position / total_duration * 100))
-                        pct_text = f" ({pct}%)"
-                    else:
-                        pct_text = ""
-                    progress_cb(
-                        f"[elapsed {_format_render_elapsed(elapsed)}] "
-                        f"rendered {_format_position(position)} / "
-                        f"{_format_position(total_duration)}{pct_text}"
-                    )
-            else:
-                error_lines.append(line)
-
-        proc.wait()
-        stderr_text = "\n".join(error_lines).strip()
-        if proc.returncode != 0 or _has_bitmap_glyph_error(stderr_text):
-            # Synthesize the same shape as a captured CompletedProcess.
-            result = subprocess.CompletedProcess(cmd, proc.returncode, stderr=stderr_text)
-            raise RuntimeError(_failure_message("ffmpeg", result, overlay_plans=overlay_plans))
-    return cmd
+    return _run_ffmpeg_with_progress(
+        cmd,
+        total_duration=sum(src_to - src_from for _, src_from, src_to in segments),
+        progress_cb=progress_cb,
+        overlay_plans=overlay_plans,
+    )
 
 
 def render_layout_video(
@@ -4760,6 +4999,8 @@ def render_layout_video(
     frame_sequence: str | None = None,
     sample_offset: float | None = None,
     frame_source=None,
+    review: bool = False,
+    stream_copy_compatible: bool = False,
 ) -> list[str]:
     """Render simultaneous layout slots composited onto one MP4."""
     for slot in ([] if frame_sequence is not None or frame_source is not None else layout_slots):
@@ -4789,6 +5030,8 @@ def render_layout_video(
         **({'frame_sequence': frame_sequence} if frame_sequence is not None else {}),
         **({'sample_offset': sample_offset} if sample_offset is not None else {}),
         **({'frame_stream': True} if frame_source is not None else {}),
+        **({'review': True} if review else {}),
+        **({'stream_copy_compatible': True} if stream_copy_compatible else {}),
     )
     if progress_cb is None:
         progress_cb = lambda line: sys.stderr.write(line + "\n")
