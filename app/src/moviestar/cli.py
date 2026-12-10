@@ -60,6 +60,7 @@ from moviestar.ffmpeg import (
     FFmpegCapabilityError,
     FFmpegNotFoundError,
     FrameNotProducedError,
+    build_concat_stream_copy_command,
     build_extract_clip_command,
     build_extract_frame_command,
     build_render_segments_command,
@@ -74,6 +75,7 @@ from moviestar.ffmpeg import (
     compose_storyboard_tiles,
     extract_clip,
     extract_storyboard_frame,
+    render_concat_stream_copy,
     render_storyboard_padding_tile,
     render_segments,
     extract_frame,
@@ -6287,6 +6289,51 @@ def _scene_overlay_window(render_plan: dict, *, global_frame_grid: bool) -> tupl
     )
 
 
+def _can_stream_copy_scene_videos(
+    *,
+    render_plans: list[dict],
+    transition_render_plan: list[dict],
+    review: bool,
+    render_size: tuple[int, int] | None,
+) -> bool:
+    """Return whether hard-cut spatial scenes can stream-copy without re-encoding.
+
+    Evaluated statically from the resolved render plan before encoding so
+    ``--dry-run`` emits the exact same ``ffmpeg_command`` as real execution.
+    Nonzero ``video_sample_offset`` is intentionally allowed on hard cuts:
+    ``iter_spatial_frames`` already samples exact global-grid frames.
+    """
+    if not render_plans or transition_render_plan:
+        return False
+    if review:
+        if render_size is None:
+            return False
+        width, height = render_size
+        if max(width, height) > REVIEW_LONG_EDGE or min(width, height) > REVIEW_SHORT_EDGE:
+            return False
+    first_canvas = render_plans[0].get("canvas_tuple")
+    first_fps = render_plans[0].get("output_fps")
+    if (
+        not isinstance(first_canvas, tuple)
+        or len(first_canvas) != 2
+        or any(type(dim) is not int or dim <= 0 or dim % 2 for dim in first_canvas)
+        or first_fps is None
+        or first_fps <= 0
+    ):
+        return False
+    for render_plan in render_plans:
+        if (
+            not render_plan.get("spatial_render")
+            or "preset_sample_offset" in render_plan
+            or render_plan.get("overlay_plans")
+            or render_plan.get("canvas_tuple") != first_canvas
+            or render_plan.get("output_fps") != first_fps
+            or render_plan.get("frame_encode_duration", 0) <= 0
+        ):
+            return False
+    return True
+
+
 def _scene_video_render_artifacts(
     *,
     command: str,
@@ -6389,6 +6436,13 @@ def _scene_video_render_artifacts(
                 scene_planned,
                 render_plan["canvas_tuple"],
             )
+    stream_copy_scenes = _can_stream_copy_scene_videos(
+        render_plans=render_plans,
+        transition_render_plan=transition_render_plan,
+        review=review,
+        render_size=render_size,
+    )
+    scene_review = review and stream_copy_scenes
     scene_clip_paths = [
         work_dir / f"scene_{i + 1:04d}.mp4"
         for i, render_plan in enumerate(render_plans)
@@ -6408,7 +6462,7 @@ def _scene_video_render_artifacts(
                 render_plan.get('frame_encode_duration', render_plan['video_duration']),
                 preview=preview,
                 video_encoder=video_encoder,
-                audio_from_input=render_plan["audio_from_input"],
+                audio_from_input=None if stream_copy_scenes else render_plan["audio_from_input"],
                 audio_speed=render_plan.get("audio_speed", 1.0),
                 output_fps=render_plan.get("output_fps"),
                 overlay_plans=render_plan["overlay_plans"],
@@ -6417,6 +6471,8 @@ def _scene_video_render_artifacts(
                 ),
                 **({'frame_stream': True} if render_plan.get('spatial_render') else {}),
                 **({'sample_offset': render_plan['preset_sample_offset']} if 'preset_sample_offset' in render_plan else {}),
+                **({'review': True} if scene_review else {}),
+                **({'stream_copy_compatible': True} if stream_copy_scenes else {}),
             ),
             "duration": format_timecode(render_plan["duration"]),
             "video_duration": format_timecode(render_plan["video_duration"]),
@@ -6445,25 +6501,46 @@ def _scene_video_render_artifacts(
         noun="scene",
     )
     separate_video_audio = bool(transition_render_plan) or global_frame_grid
-    concat_command = build_render_segments_command(
-        concat_segments,
-        abs_output,
-        precise=True,
-        video_encoder=video_encoder,
-        preview=False,
-        review=review,
-        segment_has_audio=segment_has_audio,
-        fill_missing_audio_with_silence=True,
-        audio_join_fade=audio_join_fade,
-        output_fps=render_plans[0]["output_fps"],
-        video_segment_durations=(
-            [max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0)) for render_plan in render_plans]
-            if separate_video_audio
-            else None
-        ),
-        video_transitions=transition_render_plan if separate_video_audio else None,
-        **({'video_sample_offsets': [p['video_sample_offset'] for p in render_plans]} if global_frame_grid else {}),
+    concat_list_path = (
+        str(work_dir / "concat.txt")
+        if stream_copy_scenes and len(render_plans) > 1
+        else None
     )
+    if stream_copy_scenes:
+        concat_command = build_concat_stream_copy_command(
+            [str(path) for path in scene_clip_paths],
+            [float(render_plan["duration"]) for render_plan in render_plans],
+            abs_output,
+            concat_list_path=concat_list_path,
+            scene_audio_inputs=[
+                render_plan["audio_from_input"] for render_plan in render_plans
+            ],
+            scene_audio_speeds=[
+                float(render_plan.get("audio_speed", 1.0))
+                for render_plan in render_plans
+            ],
+            audio_join_fade=audio_join_fade,
+        )
+    else:
+        concat_command = build_render_segments_command(
+            concat_segments,
+            abs_output,
+            precise=True,
+            video_encoder=video_encoder,
+            preview=False,
+            review=review,
+            segment_has_audio=segment_has_audio,
+            fill_missing_audio_with_silence=True,
+            audio_join_fade=audio_join_fade,
+            output_fps=render_plans[0]["output_fps"],
+            video_segment_durations=(
+                [max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0)) for render_plan in render_plans]
+                if separate_video_audio
+                else None
+            ),
+            video_transitions=transition_render_plan if separate_video_audio else None,
+            **({'video_sample_offsets': [p['video_sample_offset'] for p in render_plans]} if global_frame_grid else {}),
+        )
     setup_commands = _dry_run_setup_commands_for_outputs(
         [*scene_clip_paths, abs_output]
     )
@@ -6476,6 +6553,9 @@ def _scene_video_render_artifacts(
     return {
         "video_encoder": video_encoder,
         "review": review,
+        "scene_review": scene_review,
+        "stream_copy_scenes": stream_copy_scenes,
+        "concat_list_path": concat_list_path,
         "work_dir": work_dir,
         "render_plans": render_plans,
         "scene_clip_paths": scene_clip_paths,
@@ -6716,6 +6796,7 @@ def _render_scene_video_artifacts(
                                         media_session=media_session,
                                         stream=True,
                                         progress_cb=None if quiet else lambda message: click.echo(message, err=True))
+            stream_copy_scenes = bool(artifacts.get("stream_copy_scenes"))
             render_layout_video(
                 render_plan["render_slots"],
                 str(path),
@@ -6723,11 +6804,13 @@ def _render_scene_video_artifacts(
                 render_plan.get('frame_encode_duration', render_plan.get('video_duration', render_plan['duration'])),
                 preview=preview,
                 video_encoder=video_encoder,
-                audio_from_input=render_plan["audio_from_input"],
+                audio_from_input=None if stream_copy_scenes else render_plan["audio_from_input"],
                 audio_speed=render_plan.get("audio_speed", 1.0),
                 output_fps=render_plan.get("output_fps"),
                 **({'frame_source': frame_source} if frame_source is not None else {}),
                 **({'sample_offset': render_plan['preset_sample_offset']} if 'preset_sample_offset' in render_plan else {}),
+                **({'review': True} if artifacts.get("scene_review") else {}),
+                **({'stream_copy_compatible': True} if stream_copy_scenes else {}),
                 progress_cb=lambda _line: None,
                 overlay_plans=render_plan.get("overlay_plans"),
                 highlight_ass=_highlight_ass_arg(
@@ -6737,31 +6820,49 @@ def _render_scene_video_artifacts(
             checked_plan = ({**render_plan, 'video_duration': render_plan['frame_encode_duration']}
                             if 'frame_encode_duration' in render_plan else render_plan)
             _assert_scene_clip_duration(str(path), checked_plan)
-    ffmpeg_cmd = render_segments(
-        artifacts["concat_segments"],
-        abs_output,
-        precise=True,
-        video_encoder=video_encoder,
-        preview=False,
-        review=artifacts.get("review", False),
-        segment_has_audio=artifacts["segment_has_audio"],
-        fill_missing_audio_with_silence=True,
-        audio_join_fade=audio_join_fade,
-        output_fps=artifacts["output_fps"],
-        video_segment_durations=(
-            [
-                max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0))
+    if artifacts.get("stream_copy_scenes"):
+        ffmpeg_cmd = render_concat_stream_copy(
+            [str(path) for path in artifacts["scene_clip_paths"]],
+            [float(render_plan["duration"]) for render_plan in artifacts["render_plans"]],
+            abs_output,
+            concat_list_path=artifacts.get("concat_list_path"),
+            scene_audio_inputs=[
+                render_plan["audio_from_input"]
                 for render_plan in artifacts["render_plans"]
-            ]
-            if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan']))
-            else None
-        ),
-        video_transitions=(artifacts['transition_render_plan']
-            if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan'])) else None),
-        **({'video_sample_offsets': [p['video_sample_offset'] for p in artifacts['render_plans']]}
-           if artifacts.get('global_frame_grid') else {}),
-        progress_cb=_render_progress_cb(quiet),
-    )
+            ],
+            scene_audio_speeds=[
+                float(render_plan.get("audio_speed", 1.0))
+                for render_plan in artifacts["render_plans"]
+            ],
+            audio_join_fade=audio_join_fade,
+            progress_cb=_render_progress_cb(quiet),
+        )
+    else:
+        ffmpeg_cmd = render_segments(
+            artifacts["concat_segments"],
+            abs_output,
+            precise=True,
+            video_encoder=video_encoder,
+            preview=False,
+            review=artifacts.get("review", False),
+            segment_has_audio=artifacts["segment_has_audio"],
+            fill_missing_audio_with_silence=True,
+            audio_join_fade=audio_join_fade,
+            output_fps=artifacts["output_fps"],
+            video_segment_durations=(
+                [
+                    max(render_plan['video_duration'], render_plan.get('frame_encode_duration', 0))
+                    for render_plan in artifacts["render_plans"]
+                ]
+                if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan']))
+                else None
+            ),
+            video_transitions=(artifacts['transition_render_plan']
+                if artifacts.get('separate_video_audio', bool(artifacts['transition_render_plan'])) else None),
+            **({'video_sample_offsets': [p['video_sample_offset'] for p in artifacts['render_plans']]}
+               if artifacts.get('global_frame_grid') else {}),
+            progress_cb=_render_progress_cb(quiet),
+        )
     expected_duration = sum(end - start for _path, start, end in artifacts['concat_segments'])
     if artifacts.get('global_frame_grid', any(plan.get('spatial_render') for plan in artifacts['render_plans'])):
         fps = artifacts['output_fps']
