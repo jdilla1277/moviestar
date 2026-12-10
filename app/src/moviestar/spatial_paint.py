@@ -42,6 +42,19 @@ def _visual_nodes(nodes):
     return result
 
 
+def _visual_fonts(fonts):
+    result = []
+    changed = False
+    for entry in fonts:
+        url = entry.get('url')
+        if isinstance(url, str) and len(url) > 128:
+            result.append({**entry, 'url': _image_token(url)})
+            changed = True
+        else:
+            result.append(entry)
+    return result if changed else fonts
+
+
 class PaintCache:
     def __init__(self, *, max_bytes=64*1024*1024, max_decoded_bytes=128*1024*1024):
         if max_bytes < 0 or max_decoded_bytes < 0:
@@ -150,6 +163,15 @@ class PaintCache:
                     or any(type(raster[k]) is not int or not 0 < raster[k] <= logical.get(k, 0)
                            for k in ('width', 'height'))):
                 return None
+        if 'fonts' in request:
+            fonts = request['fonts']
+            if not isinstance(fonts, list):
+                return None
+            for entry in fonts:
+                if (not isinstance(entry, dict)
+                        or set(entry) - {'family', 'weight', 'url'}
+                        or ('url' in entry and not isinstance(entry['url'], str))):
+                    return None
         for node in _walk(request.get('nodes', [])):
             media = node.get('media_motion')
             if (node.get('motion')
@@ -166,6 +188,8 @@ class PaintCache:
             'scene_time_s', 'result_time_s'}}
         if 'nodes' in visual:
             visual['nodes'] = _visual_nodes(visual['nodes'])
+        if 'fonts' in visual:
+            visual['fonts'] = _visual_fonts(visual['fonts'])
         # CSS shorthand/longhand application order can affect paint. Preserve
         # object insertion order too; equivalent-but-reordered maps may miss.
         return sha256(json.dumps(visual, separators=(',', ':'), allow_nan=False).encode()).digest()
@@ -206,14 +230,22 @@ class PaintCache:
         if (key is None or not isinstance(result.get('video_planes'), list)
                 or any(d.get('severity') == 'error' for d in result.get('diagnostics', []))):
             return
+        paint_dir = request['paint_dir']
         names = ['base.png']
         for plane in result['video_planes']:
             identity = plane.get('id', '')
             if not re.fullmatch(r'video[0-9]+', identity):
                 return
+            if 'raster_clip' in plane:
+                rc = plane['raster_clip']
+                if (not isinstance(rc, list) or len(rc) != 4
+                        or any(type(v) is not int or v < 0 for v in rc)
+                        or rc[2] < rc[0] or rc[3] < rc[1]):
+                    return
+                if rc[2] == rc[0] or rc[3] == rc[1]:
+                    continue
             names.append(f'{identity}-white.png')
         report = json.dumps(result).encode()
-        paint_dir = request['paint_dir']
         paths = [Path(paint_dir) / name for name in names]
         if len(report) + sum(path.stat().st_size for path in paths) > self.max_bytes:
             return

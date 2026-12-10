@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'spatial_preview_performance'))
 from profile_preview import Resources,owned_process_rows
@@ -36,6 +37,7 @@ def worker(root, output, *, compositor='production'):
     if compositor == 'reference':
         import reference_composite as chosen
         spatial_composite.compose = reference_compose
+        os.environ['MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS'] = '1'
     stages = Stages()
     stages.install(compositor=chosen)
     digest = sha256()
@@ -125,21 +127,19 @@ def frame_parity(root, spec, project, folder):
     from moviestar.spatial_session import BrowserSession
     from moviestar.spatial_media import MediaSession
     from moviestar import spatial_composite
-    import reference_composite
     timeline=resolve_project(project,spec)
     durations={s['id']:s['duration']['seconds'] for s in project['sources']}
     frame=compile_spatial_frame(spec,timeline,.25,source_durations=durations)
     path=folder/'reference.png'
-    with BrowserSession() as browser,MediaSession() as media:
-        original = spatial_composite.compose
-        try:
-            spatial_composite.compose = reference_compose
+    with MediaSession() as media:
+        with (patch.dict(os.environ, {'MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS': '1'}),
+              patch.object(spatial_composite, 'compose', reference_compose),
+              BrowserSession() as browser):
             render_spatial_frame(spec,frame,timeline.canvas,output_path=path,
                 project_root=root,browser_session=browser,media_session=media)
-        finally:
-            spatial_composite.compose = original
-        direct=render_spatial_pixels(spec,frame,timeline.canvas,project_root=root,
-            browser_session=browser,media_session=media)
+        with BrowserSession() as browser:
+            direct=render_spatial_pixels(spec,frame,timeline.canvas,project_root=root,
+                browser_session=browser,media_session=media)
         actual=sha256(direct.to_ndarray(format='rgb24').tobytes()).hexdigest()
     with av.open(str(path)) as image:
         expected=sha256(next(image.decode(video=0)).to_ndarray(format='rgb24').tobytes()).hexdigest()
