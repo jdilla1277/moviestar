@@ -135,3 +135,90 @@ def test_ocr_unavailable_error_code_preserved(monkeypatch,tmp_path):
  res=CliRunner().invoke(cli,['cloud','screenshot',A,'--at','1','--ocr'])
  assert res.exit_code==1
  assert json.loads(res.output)['status']=='ocr_unavailable'
+
+
+def test_batch_screenshot_show_rejects_null_result_and_malformed_manifest(monkeypatch,tmp_path):
+ from moviestar import cloud_screenshot as screenshots
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','mvs_synthetic'))
+ def fail_open(*args,**kwargs):
+  raise AssertionError('must not download images for invalid manifests')
+ monkeypatch.setattr(screenshots,'build_opener',fail_open)
+ runner=CliRunner()
+ bad_jobs=[
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':None},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':1000,'file_size_bytes':4}],'frame_page':None}},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':1000,'file_size_bytes':4}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':0}}},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':'../0','at_ms':1000,'file_size_bytes':4}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':9999,'file_size_bytes':4}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':1000,'file_size_bytes':True}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}},
+  {'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[],'frame_page':{'from_index':0,'returned_count':0,'total':2,'next_index':0}}},
+ ]
+ for idx,job in enumerate(bad_jobs):
+  monkeypatch.setattr(cloud,'_request',lambda *a,_job=job,**kw:(200,{'job':_job}))
+  out_dir=tmp_path/f'bad_{idx}'
+  res=runner.invoke(cli,['cloud','screenshot-show',A,J,'--out-dir',str(out_dir)])
+  assert res.exit_code==1,res.output
+  assert res.exception is None or isinstance(res.exception,SystemExit)
+  assert json.loads(res.output)['status']=='image_unavailable'
+  assert not out_dir.exists()
+
+
+def test_batch_screenshot_show_rejects_bad_continuation_page(monkeypatch,tmp_path):
+ from email.message import Message
+ from moviestar import cloud_screenshot as screenshots
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','mvs_synthetic'))
+ img=b'\xff\xd8\xff\xd9'
+ pages={
+  f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}':(200,{'job':{'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':1000,'file_size_bytes':4}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}}}),
+  f'https://service.invalid/api/v1/assets/{A}/screenshots/{J}?start_index=1':(200,{'job':{'id':J,'asset_id':A,'at_ms':1000,'at_ms_list':[1000,2000],'state':'succeeded','result':{'frames':[{'index':0,'at_ms':1000,'file_size_bytes':4}],'frame_page':{'from_index':0,'returned_count':1,'total':2,'next_index':1}}}}),
+ }
+ monkeypatch.setattr(cloud,'_request',lambda url,cred,**kw:pages[url])
+ class Response:
+  status=200
+  headers=Message()
+  headers['Content-Type']='image/jpeg'
+  def __enter__(self):return self
+  def __exit__(self,*args):pass
+  def read(self,limit):return img
+ class Opener:
+  def open(self,request,**kwargs):return Response()
+ monkeypatch.setattr(screenshots,'build_opener',lambda *_:Opener())
+ res=CliRunner().invoke(cli,['cloud','screenshot-show',A,J,'--out-dir',str(tmp_path/'cont')])
+ assert res.exit_code==1
+ body=json.loads(res.output)
+ assert body['status']=='image_unavailable'
+ assert len(body['saved'])==1
+
+
+def test_single_frame_show_start_index_and_ocr_parity(monkeypatch,tmp_path):
+ from email.message import Message
+ from moviestar import cloud_screenshot as screenshots
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','mvs_synthetic'))
+ img=b'\xff\xd8\xff\xd9'
+ job={'id':J,'asset_id':A,'at_ms':1234,'state':'succeeded','result':{'file_size_bytes':4,'image_mode':'ocr_boxed'}}
+ monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(200,{'job':job}))
+ class Response:
+  status=200
+  headers=Message()
+  headers['Content-Type']='image/jpeg'
+  def __enter__(self):return self
+  def __exit__(self,*args):pass
+  def read(self,limit):return img
+ class Opener:
+  def open(self,request,**kwargs):return Response()
+ monkeypatch.setattr(screenshots,'build_opener',lambda *_:Opener())
+ runner=CliRunner()
+ bad_start=runner.invoke(cli,['cloud','screenshot-show',A,J,'--start-index','2','--out-dir',str(tmp_path/'skip')])
+ assert bad_start.exit_code==1
+ assert json.loads(bad_start.output)['status']=='invalid_request'
+ assert not (tmp_path/'skip').exists()
+ out_dir=tmp_path/'single'
+ ok=runner.invoke(cli,['cloud','screenshot-show',A,J,'--out-dir',str(out_dir)])
+ assert ok.exit_code==0,ok.output
+ payload=json.loads(ok.output)
+ assert payload['saved']==[{'index':0,'at_ms':1234,'path':str((out_dir/'screenshot_00_1234ms.jpg').resolve()),'image_mode':'ocr_boxed'}]
+ bad_size_job={'id':J,'asset_id':A,'at_ms':1234,'state':'succeeded','result':{'file_size_bytes':99,'image_mode':'ocr_boxed'}}
+ monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(200,{'job':bad_size_job}))
+ mismatch=runner.invoke(cli,['cloud','screenshot-show',A,J,'--out-dir',str(tmp_path/'mismatch')])
+ assert mismatch.exit_code==1
+ assert json.loads(mismatch.output)['status']=='image_unavailable'

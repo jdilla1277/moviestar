@@ -87,6 +87,54 @@ def _download_jpeg(url, credential):
     return image
 
 
+def _validate_batch_page(current_job, expected_at_ms_list, expected_start):
+    if current_job.get('at_ms_list') != expected_at_ms_list:
+        raise ValueError('Changed retained batch screenshot')
+    job_result = current_job.get('result')
+    if not isinstance(job_result, dict):
+        raise ValueError('Invalid batch result metadata')
+    frames = job_result.get('frames')
+    total = len(expected_at_ms_list)
+    if not isinstance(frames, list) or not frames or len(frames) > total:
+        raise ValueError('Invalid batch frames metadata')
+    if 'frame_page' in job_result:
+        page = job_result['frame_page']
+        if not isinstance(page, dict):
+            raise ValueError('Invalid batch page metadata')
+        from_index = page.get('from_index')
+        returned_count = page.get('returned_count')
+        page_total = page.get('total')
+        next_index = page.get('next_index')
+        if (type(from_index) is not int or from_index != expected_start
+                or type(returned_count) is not int or returned_count != len(frames)
+                or type(page_total) is not int or page_total != total):
+            raise ValueError('Invalid batch page metadata')
+        expected_next = from_index + len(frames) if from_index + len(frames) < total else None
+        if expected_next is None:
+            if next_index is not None:
+                raise ValueError('Invalid batch page metadata')
+        elif type(next_index) is not int or not expected_start < next_index < total or next_index != expected_next:
+            raise ValueError('Invalid batch page metadata')
+    else:
+        if expected_start != 0 or len(frames) != total:
+            raise ValueError('Invalid batch page metadata')
+        next_index = None
+    for offset, frame in enumerate(frames):
+        expected_idx = expected_start + offset
+        if not isinstance(frame, dict):
+            raise ValueError('Invalid batch frame metadata')
+        idx = frame.get('index')
+        at_ms = frame.get('at_ms')
+        file_size = frame.get('file_size_bytes')
+        if (type(idx) is not int or idx != expected_idx or not 0 <= idx < total
+                or type(at_ms) is not int or at_ms != expected_at_ms_list[idx]
+                or type(file_size) is not int or not 4 <= file_size <= 1048576):
+            raise ValueError('Invalid batch frame metadata')
+        if 'image_mode' in frame and not isinstance(frame['image_mode'], str):
+            raise ValueError('Invalid batch frame metadata')
+    return frames, next_index
+
+
 def register_screenshot_commands(cloud):
     @cloud.command('screenshot')
     @click.argument('asset_id')
@@ -167,6 +215,10 @@ def register_screenshot_commands(cloud):
         _check(status, body)
         job = _job(body, asset_id, job_id)
         is_batch = isinstance(job.get('at_ms_list'), list)
+        if not is_batch and start_index != 0:
+            service._fail(command, 'invalid_request', '--start-index is only valid for multi-timestamp screenshot jobs.', job=job)
+        if is_batch and start_index >= len(job['at_ms_list']):
+            service._fail(command, 'invalid_request', '--start-index is out of range for this screenshot batch.', job=job)
         result = {'command': command, 'job': job}
         if out is not None:
             if is_batch:
@@ -174,7 +226,18 @@ def register_screenshot_commands(cloud):
             if job['state'] != 'succeeded':
                 service._fail(command, 'result_not_ready', 'Poll these same IDs until the screenshot succeeds.', job=job)
             try:
+                job_result = job.get('result')
+                expected_size = None
+                if job_result is not None:
+                    if not isinstance(job_result, dict):
+                        raise ValueError('Invalid screenshot result metadata')
+                    if 'file_size_bytes' in job_result:
+                        expected_size = job_result['file_size_bytes']
+                        if type(expected_size) is not int or not 4 <= expected_size <= 1048576:
+                            raise ValueError('Invalid image bytes')
                 image = _download_jpeg(url + '/image', credential)
+                if expected_size is not None and len(image) != expected_size:
+                    raise ValueError('Invalid image bytes')
                 with out.open('xb') as output:
                     output.write(image)
                 result['out'] = str(out.resolve())
@@ -185,9 +248,22 @@ def register_screenshot_commands(cloud):
                 service._fail(command, 'result_not_ready', 'Poll these same IDs until the screenshot succeeds.', job=job)
             saved = []
             try:
-                out_dir.mkdir(parents=True, exist_ok=True)
                 if not is_batch:
+                    job_result = job.get('result')
+                    expected_size = None
+                    if job_result is not None:
+                        if not isinstance(job_result, dict):
+                            raise ValueError('Invalid screenshot result metadata')
+                        if 'file_size_bytes' in job_result:
+                            expected_size = job_result['file_size_bytes']
+                            if type(expected_size) is not int or not 4 <= expected_size <= 1048576:
+                                raise ValueError('Invalid image bytes')
+                        if 'image_mode' in job_result and not isinstance(job_result['image_mode'], str):
+                            raise ValueError('Invalid screenshot result metadata')
+                    out_dir.mkdir(parents=True, exist_ok=True)
                     image = _download_jpeg(url + '/image', credential)
+                    if expected_size is not None and len(image) != expected_size:
+                        raise ValueError('Invalid image bytes')
                     path = out_dir / f"screenshot_00_{job['at_ms']}ms.jpg"
                     if path.exists() or path.is_symlink():
                         if path.is_symlink() or path.stat().st_size != len(image) or path.read_bytes() != image:
@@ -195,13 +271,17 @@ def register_screenshot_commands(cloud):
                     else:
                         with path.open('xb') as output:
                             output.write(image)
-                    saved.append({'index': 0, 'at_ms': job['at_ms'], 'path': str(path.resolve())})
+                    entry = {'index': 0, 'at_ms': job['at_ms'], 'path': str(path.resolve())}
+                    if isinstance(job_result, dict) and 'image_mode' in job_result:
+                        entry['image_mode'] = job_result['image_mode']
+                    saved.append(entry)
                 else:
+                    expected_at_ms_list = job['at_ms_list']
+                    expected_start = start_index
                     current_job = job
+                    frames, next_index = _validate_batch_page(current_job, expected_at_ms_list, expected_start)
+                    out_dir.mkdir(parents=True, exist_ok=True)
                     while True:
-                        frames = current_job.get('result', {}).get('frames')
-                        if not isinstance(frames, list):
-                            raise ValueError('Invalid batch frames metadata')
                         for frame in frames:
                             idx = frame['index']
                             at_ms = frame['at_ms']
@@ -219,14 +299,15 @@ def register_screenshot_commands(cloud):
                             if 'image_mode' in frame:
                                 entry['image_mode'] = frame['image_mode']
                             saved.append(entry)
-                        next_index = current_job.get('result', {}).get('frame_page', {}).get('next_index')
                         if next_index is None:
                             break
                         p_status, p_body = service._request(url + f'?start_index={next_index}', credential)
                         _check(p_status, p_body)
-                        current_job = _job(p_body, asset_id, job_id)
+                        current_job = _job(p_body, asset_id, job_id, at_ms_list=expected_at_ms_list)
                         if current_job.get('state') != 'succeeded':
                             raise ValueError('Changed retained batch screenshot')
+                        expected_start = next_index
+                        frames, next_index = _validate_batch_page(current_job, expected_at_ms_list, expected_start)
             except (HTTPError, URLError, HTTPException, OSError, ValueError, KeyError, TypeError):
                 service._fail(command, 'image_unavailable', 'Retained server result and completed local files are safe. Retry these IDs; use a new folder if existing files differ.', job=job, saved=saved)
             result['saved'] = saved
