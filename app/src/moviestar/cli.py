@@ -6826,6 +6826,10 @@ def _render_scene_video_artifacts(
             [float(render_plan["duration"]) for render_plan in artifacts["render_plans"]],
             abs_output,
             concat_list_path=artifacts.get("concat_list_path"),
+            video_durations=[
+                float(render_plan["frame_encode_duration"])
+                for render_plan in artifacts["render_plans"]
+            ],
             scene_audio_inputs=[
                 render_plan["audio_from_input"]
                 for render_plan in artifacts["render_plans"]

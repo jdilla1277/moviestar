@@ -4835,6 +4835,7 @@ def render_concat_stream_copy(
     output_path: str,
     *,
     concat_list_path: str | None = None,
+    video_durations: list[float] | None = None,
     scene_audio_inputs: list[tuple[str, list[tuple[float, float]]] | None] | None = None,
     scene_audio_speeds: list[float] | None = None,
     audio_join_fade: float | None = None,
@@ -4843,6 +4844,21 @@ def render_concat_stream_copy(
     """Stream-copy CFR video-only scene clips and assemble routed audio in one FFmpeg pass."""
     if not video_paths:
         raise ValueError("concat_stream_copy: empty video_paths list")
+    if video_durations is not None:
+        if len(video_durations) != len(video_paths):
+            raise ValueError(
+                "concat_stream_copy: video_durations length must match video_paths"
+            )
+        for i, vdur in enumerate(video_durations):
+            if (
+                isinstance(vdur, bool)
+                or not isinstance(vdur, (int, float))
+                or not math.isfinite(vdur)
+                or vdur <= 0
+            ):
+                raise ValueError(
+                    f"concat_stream_copy: video_durations[{i}] must be positive and finite"
+                )
     for path in video_paths:
         if not os.path.exists(path):
             raise FileNotFoundError(f"File not found: {path}")
@@ -4865,7 +4881,14 @@ def render_concat_stream_copy(
         assert concat_list_path is not None
         # FFmpeg resolves relative `file` entries against dirname(concat_list_path),
         # not cwd, so normalize every clip path to an absolute path before writing.
-        lines = [_concat_file_line(os.path.abspath(path)) for path in video_paths]
+        # Writing explicit `duration` directives from exact frame_encode_duration
+        # also prevents FFmpeg 5.x concat demuxer from using MP4's 1 ms-rounded
+        # mvhd container duration (e.g. 34 ms instead of 1/30 s) on short clips.
+        lines: list[str] = []
+        for i, path in enumerate(video_paths):
+            lines.append(_concat_file_line(os.path.abspath(path)))
+            if video_durations is not None:
+                lines.append(f"duration {_audio_number(video_durations[i])}")
         Path(concat_list_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return _run_ffmpeg_with_progress(
         cmd,

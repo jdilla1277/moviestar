@@ -202,8 +202,13 @@ def test_render_concat_stream_copy_resolves_relative_video_paths_against_cwd(tmp
         [0.1, 1 / 30],
         'out.mp4',
         concat_list_path='work/concat.txt',
+        video_durations=[0.1, 1 / 30],
         progress_cb=lambda _line: None,
     )
+    concat_body = (work / 'concat.txt').read_text(encoding='utf-8')
+    assert f"file '{(work / 'scene_0.mp4').resolve()}'" in concat_body or str((work / 'scene_0.mp4').absolute()) in concat_body
+    assert 'duration 0.1' in concat_body
+    assert 'duration 0.033333' in concat_body
     _assert_exact_cfr(tmp_path / 'out.mp4', expected_frames=4, expected_fps=30)
 
 

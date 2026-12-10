@@ -6,8 +6,9 @@ import subprocess
 import tempfile
 
 from moviestar.ffmpeg import (
-    FFmpegCapabilityError, _concat_file_line, build_concat_stream_copy_command,
-    build_render_layout_video_command, build_render_segments_command,
+    FFmpegCapabilityError, _audio_number, _concat_file_line,
+    build_concat_stream_copy_command, build_render_layout_video_command,
+    build_render_segments_command,
 )
 
 _TIMEOUT = 15
@@ -84,8 +85,10 @@ def probe_spatial_encoding(encoder, *, directory=None):
                 )
                 _run(one_frame_cmd, input=bytes([42])*160*90*3)
                 concat_list.write_text(
-                    '\n'.join(_concat_file_line(os.path.abspath(str(p)))
-                              for p in (scene_one, scene)) + '\n',
+                    f'{_concat_file_line(os.path.abspath(str(scene_one)))}\n'
+                    f'duration {_audio_number(1/30)}\n'
+                    f'{_concat_file_line(os.path.abspath(str(scene)))}\n'
+                    f'duration {_audio_number(3)}\n',
                     encoding='utf-8',
                 )
             # Vary submitted pictures; neither input cadence nor timestamps
