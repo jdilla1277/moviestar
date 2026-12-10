@@ -110,10 +110,10 @@ def parse_audio_source(value):
         raise EditValidationError('invalid_edit', 'Supply audio_source with gain_db, muted, fade_in_ms and/or fade_out_ms only.')
     patch = {}
     if 'gain_db' in value:
-        if (type(value['gain_db']) not in (int, float)
-                or not math.isfinite(value['gain_db']) or not -60 <= value['gain_db'] <= 24):
+        g = value['gain_db']
+        if type(g) not in (int, float) or not math.isfinite(g) or not -60 <= g <= 24:
             raise EditValidationError('invalid_edit', 'Use finite gain from -60 through 24 dB.', 'operation.gain_db')
-        patch['gain_db'] = value['gain_db']
+        patch['gain_db'] = 0.0 if type(g) is float and g == 0 else g
     if 'muted' in value:
         if type(value['muted']) is not bool:
             raise EditValidationError('invalid_edit', 'Use a boolean mute control.', 'operation.muted')
@@ -152,6 +152,7 @@ def parse_audio_track_add(value):
     gain_db = track['gain_db']
     if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -60 <= gain_db <= 24:
         raise EditValidationError('invalid_edit', 'Use finite gain from -60 through 24 dB.', 'operation.track.gain_db')
+    gain_db = 0.0 if type(gain_db) is float and gain_db == 0 else gain_db
     if type(track['muted']) is not bool:
         raise EditValidationError('invalid_edit', 'Use a boolean mute control.', 'operation.track.muted')
     fade_in_ms = _integer(track['fade_in_ms'], 0, 86400000, 'operation.track.fade_in_ms')
@@ -215,7 +216,7 @@ def parse_audio_track_update(value):
         g = raw_patch['gain_db']
         if type(g) not in (int, float) or not math.isfinite(g) or not -60 <= g <= 24:
             raise EditValidationError('invalid_edit', 'Use finite gain from -60 through 24 dB.', 'operation.patch.gain_db')
-        patch['gain_db'] = g
+        patch['gain_db'] = 0.0 if type(g) is float and g == 0 else g
     if 'muted' in raw_patch:
         if type(raw_patch['muted']) is not bool:
             raise EditValidationError('invalid_edit', 'Use a boolean mute control.', 'operation.patch.muted')
@@ -377,16 +378,19 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                     if 'scene' not in existing_track:
                         aid = _asset(existing_track['path'])
                         if aid in assets:
-                            _validate_track_ms_bounds(
-                                round(parse_timecode(existing_track['at']) * 1000),
-                                round(parse_timecode(existing_track['source_from']) * 1000),
-                                None if existing_track['source_to'] is None else round(parse_timecode(existing_track['source_to']) * 1000),
-                                round(existing_track['fade_in'] * 1000),
-                                round(existing_track['fade_out'] * 1000),
-                                assets[aid]['duration_ms'],
-                                trimmed_ms,
-                                loop=bool(existing_track.get('loop', False)),
-                            )
+                            try:
+                                _validate_track_ms_bounds(
+                                    round(parse_timecode(existing_track['at']) * 1000),
+                                    round(parse_timecode(existing_track['source_from']) * 1000),
+                                    None if existing_track['source_to'] is None else round(parse_timecode(existing_track['source_to']) * 1000),
+                                    round(existing_track['fade_in'] * 1000),
+                                    round(existing_track['fade_out'] * 1000),
+                                    assets[aid]['duration_ms'],
+                                    trimmed_ms,
+                                    loop=bool(existing_track.get('loop', False)),
+                                )
+                            except EditValidationError as exc:
+                                raise EditValidationError(exc.code, str(exc), 'operation.to_ms') from None
         elif kind == 'undo':
             if set(operation) != {'type'}:
                 raise EditValidationError('invalid_edit', 'Undo accepts type only.')

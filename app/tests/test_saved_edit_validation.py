@@ -285,10 +285,32 @@ def test_trim_on_placed_track_enforces_exact_integer_ms_bounds():
     # Trimming to 12000ms leaves placed_ms=2000ms -> fade_in_ms=2000 passes cleanly.
     ok = prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':12000}, audio_assets=AUDIO_10S)
     assert ok['projected_resolved']['result_duration_ms'] == 12000
-    # Trimming to 11999ms leaves placed_ms=1999ms -> fade_in_ms=2000 rejected with exact ms bound (no +1ms float slack).
+    # Trimming to 11999ms leaves placed_ms=1999ms -> fade_in_ms=2000 rejected with exact ms bound (no +1ms float slack) and trim field.
     with pytest.raises(EditValidationError) as exc:
         prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':11999}, audio_assets=AUDIO_10S)
     assert exc.value.code == 'invalid_edit'
+    assert exc.value.field == 'operation.to_ms'
+
+
+def test_negative_zero_gain_db_is_canonicalized_across_audio_operations():
+    import json
+    spec = saved()
+    spec['audio_mix']['source_audio']['gain_db'] = 0
+    src_noop = prepare_saved_edit(VIDEO_20S, spec, {'type': 'audio_source', 'gain_db': -0.0})
+    assert src_noop['changes'] is False
+    assert '"-0.0"' not in json.dumps(src_noop['candidate_spec'])
+
+    added = prepare_saved_edit(VIDEO_20S, spec, _add_op(gain_db=-0.0), audio_assets=AUDIO_10S)
+    assert added['changes'] is True
+    assert '"-0.0"' not in json.dumps(added['candidate_spec'])
+
+    upd_noop = prepare_saved_edit(
+        VIDEO_20S, added['candidate_spec'],
+        {'type': 'audio_track_update', 'track_id': 'narration', 'patch': {'gain_db': -0.0}},
+        audio_assets=AUDIO_10S,
+    )
+    assert upd_noop['changes'] is False
+    assert '"-0.0"' not in json.dumps(upd_noop['candidate_spec'])
 
 
 def test_audio_source_fades_and_trim_fade_bounds():
