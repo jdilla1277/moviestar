@@ -3661,7 +3661,8 @@ def _append_audio_from_inputs(
         # Seeking to zero can discard the AAC priming packet and its first
         # playable samples. Only seek when there is actually time to skip.
         if af_from:
-            cmd += ["-ss", str(af_from)]
+            af_from_text = _audio_number(af_from) if "e" in str(af_from).lower() else str(af_from)
+            cmd += ["-ss", af_from_text]
         cmd += ["-i", af_path]
         labels.append(f"af{j}")
     return labels
@@ -3696,10 +3697,11 @@ def _audio_from_filter_parts(
             if not math.isclose(remaining, 1.0):
                 factors.append(remaining)
             retime = "," + ",".join(f"atempo={factor}" for factor in factors)
+        duration_text = _audio_number(duration) if "e" in str(duration).lower() else str(duration)
         parts.append(
             f"[{start_index + j}:a]aresample={AUDIO_MIX_SAMPLE_RATE}:async=1:first_pts=0,"
             + (audio_format + "," if audio_format else "")
-            + f"apad,atrim=start=0:end={duration},"
+            + f"apad,atrim=start=0:end={duration_text},"
             f"asetpts=PTS-STARTPTS{retime}[{label}]"
         )
         labels.append(f"[{label}]")
@@ -4715,13 +4717,15 @@ def build_concat_stream_copy_command(
     for i, (duration, audio_input, audio_speed) in enumerate(
         zip(segment_durations, scene_audio_inputs, scene_audio_speeds)
     ):
+        duration_text = _audio_number(duration)
         fade_chain = ""
         if audio_join_fade is not None:
+            fade_text = _audio_number(audio_join_fade)
             if i > 0:
-                fade_chain += f",afade=t=in:st=0:d={audio_join_fade}"
+                fade_chain += f",afade=t=in:st=0:d={fade_text}"
             if i < n - 1:
-                fade_start = max(0.0, duration - audio_join_fade)
-                fade_chain += f",afade=t=out:st={fade_start}:d={audio_join_fade}"
+                fade_start = _audio_number(max(0.0, duration - audio_join_fade))
+                fade_chain += f",afade=t=out:st={fade_start}:d={fade_text}"
         if audio_input is not None:
             _append_audio_from_inputs(cmd, next_input, audio_input)
             parts, scene_label = _audio_from_filter_parts(
@@ -4733,13 +4737,13 @@ def build_concat_stream_copy_command(
             filter_parts.extend(parts)
             assert scene_label is not None
             filter_parts.append(
-                f"{scene_label}apad,atrim=start=0:end={duration},"
+                f"{scene_label}apad,atrim=start=0:end={duration_text},"
                 f"asetpts=PTS-STARTPTS{fade_chain}[a{i}]"
             )
             next_input += len(audio_input[1])
         else:
             filter_parts.append(
-                f"anullsrc=r={AUDIO_MIX_SAMPLE_RATE}:cl=stereo:d={duration},"
+                f"anullsrc=r={AUDIO_MIX_SAMPLE_RATE}:cl=stereo:d={duration_text},"
                 f"asetpts=PTS-STARTPTS{fade_chain}[a{i}]"
             )
 
@@ -4859,7 +4863,9 @@ def render_concat_stream_copy(
     )
     if len(video_paths) > 1:
         assert concat_list_path is not None
-        lines = [_concat_file_line(path) for path in video_paths]
+        # FFmpeg resolves relative `file` entries against dirname(concat_list_path),
+        # not cwd, so normalize every clip path to an absolute path before writing.
+        lines = [_concat_file_line(os.path.abspath(path)) for path in video_paths]
         Path(concat_list_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return _run_ffmpeg_with_progress(
         cmd,

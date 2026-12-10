@@ -115,6 +115,22 @@ def test_build_concat_stream_copy_command_shapes_and_validation():
     assert 'afade=t=out:st=' in fg
     assert 'concat=n=3:v=0:a=1[outa]' in fg
 
+    # Small positive floats (< 1e-4) must never serialize in scientific notation
+    # (FFmpeg's AV_OPT_TYPE_DURATION parser rejects strings like "5e-05").
+    tiny = build_concat_stream_copy_command(
+        ['/tmp/s1.mp4', '/tmp/s2.mp4'],
+        [0.1, 0.1],
+        '/tmp/out.mp4',
+        concat_list_path='/tmp/concat.txt',
+        scene_audio_inputs=[('/tmp/a.mp4', [(0.00005, 0.10005)]), None],
+        audio_join_fade=0.00005,
+    )
+    tiny_fg = tiny[tiny.index('-filter_complex') + 1]
+    assert 'e-' not in tiny_fg.lower()
+    assert 'e-' not in ' '.join(tiny).lower()
+    assert 'afade=t=in:st=0:d=0.00005' in tiny_fg
+    assert 'afade=t=out:st=0.09995:d=0.00005' in tiny_fg
+
     # Validation errors fail closed.
     with pytest.raises(ValueError, match='empty'):
         build_concat_stream_copy_command([], [], '/tmp/out.mp4')
@@ -162,6 +178,63 @@ def test_render_concat_stream_copy_escapes_quotes_and_spaces_in_paths(tmp_path):
         progress_cb=lambda _line: None,
     )
     _assert_exact_cfr(out, expected_frames=8, expected_fps=30)
+
+
+def test_render_concat_stream_copy_resolves_relative_video_paths_against_cwd(tmp_path, monkeypatch):
+    work = tmp_path / 'work'
+    work.mkdir()
+    for i, count in enumerate([3, 1]):
+        clip = work / f'scene_{i}.mp4'
+        raw = bytes([40 + i * 60, 80, 120]) * (160 * 90 * count)
+        cmd = build_render_layout_video_command(
+            [], str(clip), (160, 90), count / 30,
+            frame_stream=True, output_fps=30, video_encoder='x264',
+            stream_copy_compatible=True,
+        )
+        subprocess.run(cmd, input=raw, check=True)
+
+    # FFmpeg resolves relative entries inside work/concat.txt against work/,
+    # not cwd; render_concat_stream_copy must write absolute paths so
+    # cwd-relative inputs work regardless of where concat.txt lives.
+    monkeypatch.chdir(tmp_path)
+    render_concat_stream_copy(
+        ['work/scene_0.mp4', 'work/scene_1.mp4'],
+        [0.1, 1 / 30],
+        'out.mp4',
+        concat_list_path='work/concat.txt',
+        progress_cb=lambda _line: None,
+    )
+    _assert_exact_cfr(tmp_path / 'out.mp4', expected_frames=4, expected_fps=30)
+
+
+def test_render_concat_stream_copy_handles_tiny_audio_join_fade_in_real_ffmpeg(tmp_path):
+    audio_src = tmp_path / 'tone.mkv'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-y', '-f', 'lavfi',
+        '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+        '-c:a', 'pcm_s16le', str(audio_src),
+    ], check=True)
+    clips = []
+    for i in range(2):
+        clip = tmp_path / f's{i}.mp4'
+        raw = bytes([30 + i * 50, 70, 110]) * (160 * 90 * 3)
+        cmd = build_render_layout_video_command(
+            [], str(clip), (160, 90), 0.1,
+            frame_stream=True, output_fps=30, video_encoder='x264',
+            stream_copy_compatible=True,
+        )
+        subprocess.run(cmd, input=raw, check=True)
+        clips.append(str(clip))
+
+    out = tmp_path / 'tiny-fade.mp4'
+    render_concat_stream_copy(
+        clips, [0.1, 0.1], str(out),
+        concat_list_path=str(tmp_path / 'concat.txt'),
+        scene_audio_inputs=[(str(audio_src), [(0.00005, 0.10005)]), None],
+        audio_join_fade=0.00005,
+        progress_cb=lambda _line: None,
+    )
+    _assert_exact_cfr(out, expected_frames=6, expected_fps=30)
 
 
 def test_dry_run_static_eligibility_and_fallback_rules(video_project, tmp_path):
@@ -349,6 +422,15 @@ def test_hard_cut_spatial_export_stream_copies_cfr_video_with_audio_mix_fades_an
                       '--loudness-target', '-16', '--quiet', '--video-encoder', 'x264'])
     assert result['status'] == 'exported'
     assert result['ffmpeg_command'][result['ffmpeg_command'].index('-c:v') + 1] == 'copy'
+    # Full argv parity between --dry-run and real render (modulo staging temp dir).
+    dry_root = str(tmp_path / 'moviestar' / 'scene-renders' / 'spatial-plan')
+    real_root = str(Path(result['ffmpeg_command'][-1]).parent)
+    normalize = lambda argv, root: [tok.replace(root, '<STAGE>') for tok in argv]
+    assert normalize(dry['ffmpeg_command'], dry_root) == normalize(result['ffmpeg_command'], real_root)
+    assert (
+        [normalize(item['command'], dry_root) for item in dry['scene_render_commands']]
+        == [normalize(item['command'], real_root) for item in result['scene_render_commands']]
+    )
     assert clip_audio_streams == [[], [], [], []], 'Eligible spatial scene clips must be video-only'
 
     out = tmp_path / 'final.mp4'
