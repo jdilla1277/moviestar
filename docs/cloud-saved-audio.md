@@ -90,12 +90,14 @@ moviestar cloud edits show PROJECT_ID
 ```
 
 Expect `would_apply` and a candidate mix, followed by the same original saved
-revision/mix on the second read. Candidate gain affects already-routed source
-audio, not camera selection. Only supplied gain/mute controls change; track and
-fade settings and routing remain. Gain must be a finite number from -60 through
-+24 dB; `muted` is strictly boolean. Supply at least one of them. Unknown fields,
-stale revisions, unavailable dependencies and unsupported states fail clearly.
-A no-op reports `changes: false`, no changed fields and unchanged undo depth.
+revision/mix on the second read. Candidate gain/fade controls affect already-routed
+source audio, not camera selection. Only supplied controls change; omitted source
+controls, tracks and routing remain. Gain must be a finite number from -60 through
++24 dB; `muted` is strictly boolean; `fade_in_ms` and `fade_out_ms` are integer
+milliseconds within the finished result duration. Supply at least one of them.
+Unknown fields, stale revisions, unavailable dependencies and unsupported states
+fail clearly. A no-op reports `changes: false`, no changed fields and unchanged
+undo depth.
 
 The API and hosted MCP use the same project edit read/validate boundary. No
 separate audio endpoint, local project selection, processing charge or saved
@@ -115,13 +117,27 @@ events, processing jobs and customer usage. Reopen the project after checking:
 the current revision and controls must still match the first read. The CLI
 rejects missing/mismatched candidate evidence instead of confirming it.
 
-## Save source gain/mute and undo
+## Save source audio, layered tracks and undo
 
-When `editing.write_operations` includes `audio_source`, and the account is
-separately enrolled, the same apply command saves source-layer controls for one
-owned saved video with no independently added tracks. The initial unsaved
-baseline still supports trim only. No source selector, fades or track editing
-is added. Omitted controls and existing fades/routing/timing stay unchanged.
+When `editing.write_operations` includes `audio_source` and the account is
+separately enrolled, the same `apply` command saves source-layer controls
+(`gain_db`, `muted`, `fade_in_ms`, `fade_out_ms`) for one owned saved video.
+When `editing.write_operations` includes `audio_track_add`, `audio_track_update`
+and `audio_track_remove` (separate audio-track enrollment), you can assemble and
+revise layered mixes of up to 32 tracks from ready owned audio references
+attached to the project—including overlapping placements, repeated audio assets,
+`loop`, and `ducking` (`{"under": ["source", ...], "preset": "speech"}`).
+
+- `audio_track_add` works on both an unsaved baseline (`expected_base_revision: null`)
+  and a saved mix (`expected_base_revision: current_revision`).
+- `audio_track_update` revises an existing track in place by `track_id` (`kind`,
+  `at_ms`, `source_from_ms`, `source_to_ms`, `gain_db`, `muted`, `fade_in_ms`,
+  `fade_out_ms`, `loop`, `ducking`) and rejects self-ducking or ducking cycles.
+- `audio_track_remove` removes an existing track by `track_id` (rejecting removal
+  while another track's `ducking.under` still references it).
+- Scene-attached audio (`scene`) requires Cloud scene compositions and is rejected
+  explicitly as `unsupported_feature`. Omitted controls and source routing stay
+  unchanged.
 
 ```sh
 moviestar cloud edits show PROJECT_ID
@@ -131,11 +147,15 @@ moviestar cloud edits show PROJECT_ID
 ```
 
 Use the actual current revision in `audio.json` with operation
-`{"type":"audio_source","gain_db":-6}` or `{"type":"audio_source","muted":true}`;
-`muted:false` unmutes. `committed` returns the new immutable revision, saved spec,
-resolved mix, read-back verification and one unmetered saved-edit Activity event.
+`{"type":"audio_source","gain_db":-6,"fade_in_ms":250,"fade_out_ms":250}`,
+`{"type":"audio_source","muted":true}`, `{"type":"audio_track_add","track":{...}}`,
+`{"type":"audio_track_update","track_id":"bed","patch":{...}}` or
+`{"type":"audio_track_remove","track_id":"bed"}`; `muted:false` unmutes.
+`committed` returns the new immutable revision, saved spec, resolved mix,
+read-back verification and one unmetered saved-edit Activity event.
 The save proof's `execution_ready:false` means input bytes/output have not been
-checked by saving; render admission performs its own checks, separately.
+checked by saving; render and audio-inspection admission perform their own checks
+separately (including rejecting layered features until those workers admit them).
 A no-op returns `unchanged`, retains a retry receipt and creates no new revision
 or event. Existing originals and historical versions stay intact.
 
