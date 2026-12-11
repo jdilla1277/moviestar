@@ -25,7 +25,13 @@ overwritten. Retain the job ID if a transfer is interrupted or you reconnect.
 Reading a result does not start another execution.
 
 The defaults match local visual inspection: a 0.5-second interval and 640-pixel
-width. Use `--interval SECONDS` and `--width PIXELS` to change them. Qualified
+width. Use `--interval SECONDS` and `--width PIXELS` to change them. Pass
+`--ocr` to run opt-in Tesseract OCR (English `eng` by default) at a readable
+resolution (up to `1920px`) **before** downscaling thumbnails to `--width`,
+returning grouped text `blocks`, `lines`, child `words`, normalized `0–1`
+bounding boxes, and confidence alongside clean thumbnails. Pass `--ocr-boxed`
+(implies `--ocr`) to replace each clean thumbnail with a boxed/annotated
+thumbnail (1 image per frame, preserving MCP's 8-frame page capacity). Qualified
 account-budget workers accept longer ranges and collections under account
 processing/output allowance, without separate input-size, two-minute or
 240-frame job ceilings. Frame uploads remain bounded to eight JPEGs; metadata

@@ -148,13 +148,20 @@ or increase the limit. The profile preserves authored layout and text wrapping;
 see [review exports](review-exports.md) for sizing, source-time watch behavior,
 and the full-resolution review limits.
 
-Use `moviestar screenshot --at TIMECODE` to check the current result. A flat
+Use `moviestar screenshot --at TIMECODE` to check the current result, or pass
+repeated / comma-separated `--at` values (up to 24 timestamps, with `--out-dir`)
+to capture a batch in one call (invalid timestamps fail fast up front). A flat
 single-source project burns active stored captions and manual overlays onto
 the source-size frame, including spoken-word highlighting. The response's
 `overlays` block reports active IDs and fonts; `--dry-run` reports the plan
 without writing an image or highlight assets. Trims and cuts still map the
 result timecode to the correct source frame. Use `screenshot --file VIDEO`
 to inspect raw or exported file pixels without applying project edits or text.
+Pass `--ocr` on `screenshot` or `inspect` to run opt-in Tesseract OCR (returning
+grouped `blocks`, `lines`, child `words`, normalized `0–1` boxes, and confidence;
+`inspect` reads at up to `1920px` before downscaling thumbnails). Pass
+`--ocr-boxed` (implies `--ocr`) to replace each clean image with a boxed image
+(1 image per frame). Check OCR readiness with `moviestar doctor`.
 
 `load` now persists a decoded-time thumbnail index. `skim` reads that metadata
 without running media tools: `requested_timecode` identifies the prepared grid

@@ -100,3 +100,26 @@ def test_invalid_decoded_clock_rejected(change):
  if change=='unknown_basis':job['result']['sampling']['time_basis']='unknown'
  if change=='legacy_mixed':job['result']['sampling']['time_basis']='nominal_source_time'
  with pytest.raises(Exit):_frames(job)
+
+
+def test_cloud_inspect_ocr_options_and_error_handling(monkeypatch,tmp_path):
+ monkeypatch.setenv('MOVIESTAR_ACCOUNT_STATE',str(tmp_path/'account.json'))
+ monkeypatch.setattr(cloud,'_connection',lambda _:('https://service.invalid/api/v1/account/cloud','synthetic'))
+ calls=[]
+ def request(url,credential,**kwargs):
+  calls.append(kwargs)
+  return 202,{'job':{'id':J,'asset_id':A,'state':'queued','options':kwargs['payload']},'idempotency_key':kwargs['key']}
+ monkeypatch.setattr(cloud,'_request',request)
+ runner=CliRunner()
+ res=runner.invoke(cli,['cloud','inspect',A,'--from','0','--to','2','--ocr-boxed'])
+ assert res.exit_code==0,res.output
+ assert calls[0]['payload']=={'from_ms':0,'to_ms':2000,'interval_ms':500,'width':640,'ocr':True,'ocr_boxed':True,'ocr_language':'eng'}
+
+ monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(503,{'error':{'code':'ocr_unavailable'}}))
+ unavailable=runner.invoke(cli,['cloud','inspect',A,'--from','0','--to','2','--ocr','--idempotency-key','unavail-key'])
+ assert unavailable.exit_code==1
+ assert json.loads(unavailable.output)['status']=='ocr_unavailable'
+
+ bad=runner.invoke(cli,['cloud','inspect',A,'--from','0','--to','2','--ocr-language','eng'])
+ assert bad.exit_code==1
+ assert json.loads(bad.output)['status']=='invalid_request'
