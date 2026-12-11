@@ -23,6 +23,7 @@ from moviestar.timecodes import parse_timecode
 
 PROFILE = 'audio-inspection-pcm-v1'
 _HASH = re.compile(r'^[a-f0-9]{64}$')
+_LAYER_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
 _MAX_MS = 9007199254740991
 
 
@@ -87,7 +88,8 @@ def valid_artifact_summary(value):
             and isinstance(value.get('sha256'), str) and _HASH.fullmatch(value['sha256']) is not None)
 
 
-def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms=None):
+def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms=None,
+                    solo_layer=None, check_solo=False):
     if not isinstance(value, dict):
         return False
     if (not isinstance(value.get('id'), str) or not service._UUID.fullmatch(value['id'])
@@ -99,14 +101,26 @@ def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms
     if value.get('profile') != PROFILE:
         return False
     req = value.get('request')
-    if (not isinstance(req, dict) or req.get('revision_id') != value['revision_id']
+    req_keys = set(req) if isinstance(req, dict) else set()
+    base_keys = {'revision_id', 'from_ms', 'to_ms', 'profile'}
+    if (not isinstance(req, dict) or not base_keys <= req_keys <= (base_keys | {'solo_layer'})
+            or req.get('revision_id') != value['revision_id']
             or req.get('profile') != PROFILE
             or type(req.get('from_ms')) is not int or type(req.get('to_ms')) is not int
             or not 0 <= req['from_ms'] < req['to_ms'] <= _MAX_MS):
         return False
+    if 'solo_layer' in req and (not isinstance(req['solo_layer'], str) or _LAYER_ID.fullmatch(req['solo_layer']) is None):
+        return False
     if from_ms is not None and req['from_ms'] != from_ms:
         return False
     if to_ms is not None and req['to_ms'] != to_ms:
+        return False
+    if check_solo:
+        if solo_layer is None and 'solo_layer' in req:
+            return False
+        if solo_layer is not None and req.get('solo_layer') != solo_layer:
+            return False
+    elif solo_layer is not None and req.get('solo_layer') != solo_layer:
         return False
     state = value.get('state')
     if state not in ('queued', 'running', 'succeeded', 'failed', 'cancelled'):
@@ -244,26 +258,32 @@ def register_audio(cloud):
     @click.option('--revision', required=True, help='Exact immutable saved revision; never inferred from latest.')
     @click.option('--from', 'from_tc', required=True, help='Start on the finished-video result clock (seconds or timecode).')
     @click.option('--to', 'to_tc', required=True, help='Exclusive end on the finished-video result clock (seconds or timecode).')
+    @click.option('--solo', 'solo_layer', default=None, help="Audition one layer in isolation ('source' or a track ID) with full post-effects processing, including ducking from other layers.")
     @click.option('--dry-run', is_flag=True, help='Plan execution from saved metadata only; no processing, measurements, job or reservation.')
     @click.option('--idempotency-key', help='Retain on retries. Generated and saved before sending if omitted. Not valid with --dry-run.')
-    def inspect_cmd(project_id, revision, from_tc, to_tc, dry_run, idempotency_key):
+    def inspect_cmd(project_id, revision, from_tc, to_tc, solo_layer, dry_run, idempotency_key):
         """Measure and audition a section of an exact saved Cloud revision.
 
-        Processes full authored audio before cropping to --from/--to so limiter
-        and fade state match the whole mix; no video frames render. Layer metrics
-        are post-effects/pre-sum and combined PCM is stereo 48 kHz float WAV
-        before final mastering/AAC encoding.
+        Supports layered mixes (up to 32 fixed-time tracks, repeated assets,
+        looping, speech ducking, and source fades). Processes full authored
+        audio before cropping to --from/--to so compressor/ducking, loop phase,
+        limiter and fade state match the whole mix; no video frames render.
+        Pass --solo LAYER_ID to audition one layer's post-effects signal
+        ('source' or an active track ID) while still measuring every layer.
 
-        Use --dry-run to validate the exact revision and window with zero bytes,
-        jobs or usage reservations. Real submissions return a durable job; poll
-        and download with 'moviestar cloud audio inspect-show PROJECT JOB'.
-        After an uncertain reply, repeat the identical command/key.
+        Use --dry-run to validate the exact revision, window, and optional
+        --solo layer with zero bytes, jobs or usage reservations. Real
+        submissions return a durable job; poll and download with
+        'moviestar cloud audio inspect-show PROJECT JOB'. After an uncertain
+        reply, repeat the identical command/key.
         """
         project_id, revision = ids(project_id, revision)
         from_ms = parse_result_ms(from_tc, '--from')
         to_ms = parse_result_ms(to_tc, '--to')
         if not 0 <= from_ms < to_ms:
             fail('invalid_request', 'Use a result-time window with 0 <= --from < --to.')
+        if solo_layer is not None and (not isinstance(solo_layer, str) or _LAYER_ID.fullmatch(solo_layer) is None):
+            fail('invalid_request', "Use 'source' or a valid track ID for --solo.")
         if dry_run and idempotency_key is not None:
             fail('invalid_request', 'Dry-run planning creates no durable job and does not accept --idempotency-key.')
         if idempotency_key is not None and not service._KEY.fullmatch(idempotency_key):
@@ -271,13 +291,16 @@ def register_audio(cloud):
 
         endpoint, credential = service._connection('cloud audio inspect')
         intent = {'revision_id': revision, 'from_ms': from_ms, 'to_ms': to_ms, 'profile': PROFILE}
+        if solo_layer is not None:
+            intent['solo_layer'] = solo_layer
 
         if dry_run:
             url = endpoint + f'/projects/{project_id}/audio-inspections/validate'
             status, body = service._request(url, credential, payload=intent, timeout=30)
             checked(status, body)
             if (body.get('status') != 'would_process' or body.get('project_id') != project_id
-                    or body.get('revision_id') != revision or body.get('measurements') is not None):
+                    or body.get('revision_id') != revision or body.get('measurements') is not None
+                    or (solo_layer is not None and body.get('solo_layer') != solo_layer)):
                 fail('invalid_response', 'The service returned an incompatible audio inspection validation response.')
             click.echo(json.dumps(body, indent=2))
             return
@@ -287,8 +310,9 @@ def register_audio(cloud):
             with creation_request(url, credential, json.dumps(intent, sort_keys=True), idempotency_key) as pending:
                 pending.save()
                 status, body = service._request(url, credential, payload=intent, key=pending.key, timeout=270)
+                solo_flag = f' --solo {solo_layer}' if solo_layer is not None else ''
                 recovery = (f'moviestar cloud audio inspect {project_id} --revision {revision} '
-                            f'--from {from_tc} --to {to_tc} --idempotency-key {pending.key}')
+                            f'--from {from_tc} --to {to_tc}{solo_flag} --idempotency-key {pending.key}')
                 if status not in (200, 202):
                     if status == 0 or status >= 500:
                         fail('submission_unconfirmed',
@@ -300,7 +324,9 @@ def register_audio(cloud):
                     checked(status, body, idempotency_key=pending.key, recovery_command=recovery)
                 if (body.get('status') != 'accepted' or body.get('idempotency_key') != pending.key
                         or type(body.get('replayed')) is not bool
-                        or not valid_audio_job(body.get('job'), project_id, revision=revision, from_ms=from_ms, to_ms=to_ms)):
+                        or not valid_audio_job(body.get('job'), project_id, revision=revision,
+                                               from_ms=from_ms, to_ms=to_ms,
+                                               solo_layer=solo_layer, check_solo=True)):
                     fail('submission_unconfirmed',
                          'No matching durable receipt was confirmed. Retain this revision/window/key and retry.',
                          idempotency_key=pending.key, recovery_command=recovery)

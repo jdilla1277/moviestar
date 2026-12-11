@@ -39,7 +39,7 @@ def _fake_wav(samples=96):
     return header + pcm
 
 
-def _job(state='queued', wav_bytes=None, failure_code=None):
+def _job(state='queued', wav_bytes=None, failure_code=None, solo_layer=None):
     artifact = None
     if state == 'succeeded':
         assert wav_bytes is not None
@@ -53,18 +53,21 @@ def _job(state='queued', wav_bytes=None, failure_code=None):
             'size_bytes': len(wav_bytes),
             'sha256': hashlib.sha256(wav_bytes).hexdigest(),
         }
+    req = {
+        'revision_id': REVISION,
+        'from_ms': 12000,
+        'to_ms': 14000,
+        'profile': 'audio-inspection-pcm-v1',
+    }
+    if solo_layer is not None:
+        req['solo_layer'] = solo_layer
     return {
         'id': JOB,
         'project_id': PROJECT,
         'revision_id': REVISION,
         'profile': 'audio-inspection-pcm-v1',
         'state': state,
-        'request': {
-            'revision_id': REVISION,
-            'from_ms': 12000,
-            'to_ms': 14000,
-            'profile': 'audio-inspection-pcm-v1',
-        },
+        'request': req,
         'created_at': '2026-12-07T00:00:00Z',
         'failure_code': failure_code,
         'artifact': artifact,
@@ -441,5 +444,170 @@ def test_cloud_edits_capabilities_preserves_audio_inspection_block(tmp_path):
         payload = json.loads(res.output)
         assert payload['audio_inspection']['profile'] == 'audio-inspection-pcm-v1'
         assert payload['audio_inspection']['max_output_bytes'] == 67108864
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_solo_dry_run_validation_and_submit_recovery(tmp_path):
+    calls = []
+    keys = []
+    mode = {'mismatch': False}
+
+    def handle(method, path, headers, raw):
+        payload = json.loads(raw.decode())
+        calls.append((method, path, headers, payload))
+        if path.endswith('/audio-inspections/validate'):
+            body = json.dumps({
+                'status': 'would_process',
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'solo_layer': payload.get('solo_layer'),
+                'selection': 'solo_layer' if payload.get('solo_layer') else 'combined_mix',
+                'request': payload,
+                'window': {'time_space': 'composition_result', 'from_ms': 12000, 'to_ms': 14000, 'duration_ms': 2000},
+                'processing_context': {'strategy': 'full_audio_then_crop', 'processing_bounds_ms': [0, 20000]},
+                'measurements': None,
+                'estimated_cost': None,
+                'effects': {'saved_revisions': 0, 'processing_jobs': 0, 'usage_reservations': 0, 'activity_events': 0},
+            }).encode()
+            return 200, {'Content-Type': 'application/json'}, body
+        key = headers.get('Idempotency-Key')
+        keys.append(key)
+        if len(keys) == 1:
+            return 503, {'Content-Type': 'application/json'}, json.dumps({
+                'error': {'code': 'audio_inspection_unavailable', 'message': 'temp', 'details': {}, 'retryable': True},
+            }).encode()
+        echoed_solo = None if mode['mismatch'] else payload.get('solo_layer')
+        body = json.dumps({
+            'status': 'accepted',
+            'project_id': PROJECT,
+            'revision_id': REVISION,
+            'job': _job('queued', solo_layer=echoed_solo),
+            'idempotency_key': key,
+            'replayed': True,
+        }).encode()
+        return 200, {'Content-Type': 'application/json'}, body
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        env = _env(tmp_path, base)
+        # Invalid --solo values fail locally before touching network
+        for bad_solo in ('', 'bad id!', '-leading', 'bed\n'):
+            bad = runner.invoke(
+                cli,
+                ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--solo', bad_solo, '--dry-run'],
+                env=env,
+            )
+            assert bad.exit_code == 1
+            assert json.loads(bad.output)['error']['code'] == 'invalid_request'
+        assert calls == []
+
+        # Dry-run with --solo sends solo_layer and checks response match
+        dry = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--solo', 'bed', '--dry-run'],
+            env=env,
+        )
+        assert dry.exit_code == 0, dry.output
+        assert json.loads(dry.output)['solo_layer'] == 'bed'
+        assert calls[-1][3] == {
+            'revision_id': REVISION, 'from_ms': 12000, 'to_ms': 14000,
+            'profile': 'audio-inspection-pcm-v1', 'solo_layer': 'bed',
+        }
+
+        # Submit with --solo retains key & includes --solo in recovery_command
+        first = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--solo', 'bed'],
+            env=env,
+        )
+        assert first.exit_code == 1
+        err = json.loads(first.output)
+        assert err['error']['code'] == 'submission_unconfirmed'
+        retained = err['idempotency_key']
+        assert '--solo bed' in err['recovery_command']
+        assert f'--idempotency-key {retained}' in err['recovery_command']
+
+        # Mismatched solo echo from server is rejected as submission_unconfirmed
+        mode['mismatch'] = True
+        bad_echo = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--solo', 'bed'],
+            env=env,
+        )
+        assert bad_echo.exit_code == 1
+        assert json.loads(bad_echo.output)['error']['code'] == 'submission_unconfirmed'
+
+        # Matching echo succeeds and replays exact retained key
+        mode['mismatch'] = False
+        second = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--solo', 'bed'],
+            env=env,
+        )
+        assert second.exit_code == 0, second.output
+        ok = json.loads(second.output)
+        assert ok['job']['request']['solo_layer'] == 'bed'
+        assert ok['idempotency_key'] == retained
+        assert keys == [retained, retained, retained]
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_show_supports_solo_jobs(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+
+    def handle(method, path, headers, raw):
+        if method == 'GET' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}':
+            body = json.dumps({
+                'job': _job('succeeded', wav, solo_layer='bed'),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'current_revision': REVISION,
+                'report': {
+                    'measurement_status': 'measured',
+                    'profile': 'audio-inspection-pcm-v1',
+                    'solo_layer': 'bed',
+                    'solo_stage': 'post_layer_processing_pre_sum',
+                    'artifact': {
+                        'format': 'wav', 'codec': 'pcm_f32le', 'sample_rate': 48000, 'channels': 2,
+                        'sample_count': 96, 'size_bytes': len(wav), 'sha256': sha, 'selection': 'solo_layer',
+                    },
+                    'layers': [],
+                },
+            }).encode()
+            return 200, {'Content-Type': 'application/json'}, body
+        if method == 'POST' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}/download':
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            body = json.dumps({
+                'job': _job('succeeded', wav, solo_layer='bed'),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {'method': 'GET', 'url': f'{base}/storage/solo.wav', 'required_headers': {}, 'expires_at': expires},
+            }).encode()
+            return 200, {'Content-Type': 'application/json'}, body
+        if method == 'GET' and path == '/storage/solo.wav':
+            return 200, {'Content-Type': 'audio/wav'}, wav
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        out_dir = tmp_path / 'solo-out'
+        res = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(out_dir)],
+            env=_env(tmp_path, base),
+        )
+        assert res.exit_code == 0, res.output
+        data = json.loads(res.output)
+        assert data['files_saved'] is True
+        assert data['job']['request']['solo_layer'] == 'bed'
+        assert json.loads((out_dir / 'report.json').read_text())['solo_layer'] == 'bed'
     finally:
         server.shutdown()
