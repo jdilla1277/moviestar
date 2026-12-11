@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from moviestar.cli import cli, _add_loudness_result, _finalize_loudness_normalization
-from moviestar.ffmpeg import run_loudness_probe
+from moviestar.ffmpeg import normalize_loudness, run_loudness_probe
 
 
 def finalize(tmp_path, monkeypatch, integrated, peak):
@@ -44,6 +44,7 @@ def test_loudness_and_peak_compliance_are_independent(
     env = result["loudness_normalization"]
     assert env["target_met"] is lufs_met  # preserve the existing LUFS contract
     assert env["true_peak_limit_met"] is peak_met
+    assert env["acceptance_met"] is (lufs_met and peak_met)
     assert env["true_peak_status"] == ("compliant" if peak_met else "exceeded")
     assert env["true_peak_tolerance_db"] == 0.1
     assert env["true_peak_overshoot_db"] == pytest.approx(max(0, peak + 1.5))
@@ -76,6 +77,7 @@ def test_unmeasurable_peak_never_claims_compliance(tmp_path, monkeypatch, peak):
     env = result["loudness_normalization"]
     assert env["target_met"] is True
     assert env["true_peak_limit_met"] is None
+    assert env["acceptance_met"] is False
     assert env["true_peak_status"] == "unmeasurable"
     assert env["true_peak_overshoot_db"] is None
     assert env["measured"]["true_peak_dbtp"] is None
@@ -92,6 +94,7 @@ def test_unmeasurable_loudness_does_not_hide_valid_peak(tmp_path, monkeypatch, i
     assert env["delta_lu"] is None
     assert env["measured"]["integrated_lufs"] is None
     assert env["true_peak_limit_met"] is False
+    assert env["acceptance_met"] is False
 
 
 def test_dry_run_does_not_claim_peak_was_measured():
@@ -101,6 +104,7 @@ def test_dry_run_does_not_claim_peak_was_measured():
     assert env["true_peak_status"] == "not_measured"
     assert env["true_peak_limit_met"] is None
     assert env["true_peak_overshoot_db"] is None
+    assert env["acceptance_met"] is None
     assert env["measured"] is None
     assert "target_met" not in env
     assert "warnings" not in result
@@ -146,6 +150,7 @@ def test_export_peak_report_matches_finished_aac_artifact(
     env = result["loudness_normalization"]
     assert env["target_met"] is True
     assert env["true_peak_limit_met"] is peak_met
+    assert env["acceptance_met"] is peak_met
     assert env["true_peak_status"] == ("compliant" if peak_met else "exceeded")
     assert env["measured"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
     assert result["audio_loudness"]["final_mix"]["loudness"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
@@ -200,8 +205,136 @@ def test_real_aac_roundtrip_warns_even_when_lufs_is_met(tmp_path):
     env = result["loudness_normalization"]
     assert env["target_met"] is True
     assert env["true_peak_limit_met"] is False
+    assert env["acceptance_met"] is False
     assert env["true_peak_status"] == "exceeded"
     assert env["measured"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
     warning = next(w for w in result["warnings"] if w["code"] == "true_peak_limit_exceeded")
     assert warning["measured_true_peak_dbtp"] == measured["true_peak_dbtp"]
     assert result["file_size_bytes"] == artifact.stat().st_size
+
+
+def _video_packet_fingerprint(path) -> tuple[list[dict], str]:
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_packets", "-show_entries",
+            "packet=pts,dts,duration,size,flags", "-of", "json", str(path),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    packets = json.loads(probe.stdout)["packets"]
+    md5 = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-i", str(path),
+            "-map", "0:v:0", "-c:v", "copy", "-f", "framemd5", "-",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    return packets, md5.stdout
+
+
+def test_loudness_true_peak_option_validation_and_propagation(tmp_path, loaded_project):
+    source = tmp_path / "tone.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+        "color=black:s=160x120:r=10:d=3", "-f", "lavfi", "-i",
+        "sine=frequency=440:sample_rate=48000:duration=3",
+        "-af", "volume=0.2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(source),
+    ], check=True)
+    loaded_project(source, frames=False)
+    runner = CliRunner()
+
+    # --loudness-true-peak without --loudness-target fails cleanly
+    missing_target = runner.invoke(cli, ["export", "--dry-run", "--loudness-true-peak", "-2.0"])
+    assert missing_target.exit_code != 0
+    assert "--loudness-true-peak requires --loudness-target" in missing_target.output
+
+    # Out-of-range and non-finite true-peak values fail cleanly
+    for bad in ("-9.5", "0.5", "nan"):
+        res = runner.invoke(
+            cli,
+            ["export", "--dry-run", "--loudness-target", "-18", "--loudness-true-peak", bad],
+        )
+        assert res.exit_code != 0
+
+    # Dry-run propagates custom ceiling with acceptance_met: None
+    dry = invoke("export", "--dry-run", "--loudness-target", "-18", "--loudness-true-peak", "-2.5")
+    dry_env = dry["loudness_normalization"]
+    assert dry_env["true_peak_limit_dbtp"] == -2.5
+    assert dry_env["acceptance_met"] is None
+
+    # Real export enforces custom ceiling and reports independent + combined acceptance
+    out = tmp_path / "custom-tp.mp4"
+    real = invoke(
+        "export", "--out", str(out),
+        "--loudness-target", "-18", "--loudness-true-peak", "-2.5",
+    )
+    measured, _ = run_loudness_probe(str(out), target_lufs=-18.0, true_peak=-2.5)
+    env = real["loudness_normalization"]
+    assert env["true_peak_limit_dbtp"] == -2.5
+    assert env["measured"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
+    assert env["target_met"] is True
+    assert env["true_peak_limit_met"] is (measured["true_peak_dbtp"] <= -2.4)
+    assert env["acceptance_met"] is (env["target_met"] and env["true_peak_limit_met"] is True)
+
+
+@pytest.mark.parametrize("composition", [False, True], ids=["source", "scene"])
+def test_loudness_postpass_preserves_encoded_video_packets(tmp_path, loaded_project, composition):
+    source = tmp_path / "video.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=160x90:rate=10:duration=4", "-f", "lavfi", "-i",
+        "sine=frequency=440:sample_rate=48000:duration=4",
+        "-af", "volume=0.15",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(source),
+    ], check=True)
+    loaded_project(source, frames=False)
+    if composition:
+        invoke(
+            "scenes", "set", "--canvas", "160x90",
+            "--scene", "main=single", "--slot", "main:main=src_0",
+            "--from", "0", "--to", "4",
+        )
+    artifact = tmp_path / "rendered.mp4"
+    invoke("export", "--out", str(artifact))
+    before_packets, before_md5 = _video_packet_fingerprint(artifact)
+    assert len(before_packets) >= 35
+
+    normalize_loudness(str(artifact), target_lufs=-18.0, true_peak_limit=-1.5)
+    after_packets, after_md5 = _video_packet_fingerprint(artifact)
+    assert after_packets == before_packets
+    assert after_md5 == before_md5
+
+
+def test_dynamic_speech_baseline_linear_cap_and_independent_aac_check(tmp_path, loaded_project):
+    # Synthetic peaky dynamic speech + quiet music bed + music-only chapter (#10 baseline).
+    # Linear gain is peak-limited far below -16 LUFS and must report honest failure + independent AAC metrics.
+    source = tmp_path / "peaky_chapters.mp4"
+    expr = (
+        r"lt(t\,6)*(0.07*(sin(2*PI*200*t)+0.5*sin(2*PI*400*t))*gt(sin(2*PI*0.9*t)\,-0.1)"
+        r"+0.55*exp(-220*mod(t\,1.1))*sin(2*PI*2500*mod(t\,1.1))*lt(mod(t\,1.1)\,0.02))"
+        r"+0.025*(sin(2*PI*330*t)+0.5*sin(2*PI*495*t))"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+        "color=black:s=160x90:r=10:d=12", "-f", "lavfi", "-i",
+        f"aevalsrc={expr}:s=48000:d=12",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(source),
+    ], check=True)
+    loaded_project(source, frames=False)
+    out = tmp_path / "linear-peaky.mp4"
+    result = invoke(
+        "export", "--out", str(out),
+        "--loudness-target", "-16", "--loudness-true-peak", "-1.5",
+    )
+    measured, _ = run_loudness_probe(str(out), target_lufs=-16.0, true_peak=-1.5)
+    env = result["loudness_normalization"]
+    assert env["method"] == "measured_linear_gain"
+    assert env["gain_limited_by_true_peak"] is True
+    assert env["target_met"] is False
+    assert env["acceptance_met"] is False
+    assert env["limiting_constraint"] == "true_peak_limit"
+    assert env["measured"]["integrated_lufs"] == measured["integrated_lufs"]
+    assert env["measured"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
+    assert any(w["code"] == "loudness_target_missed" for w in result.get("warnings", []))
