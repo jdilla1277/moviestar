@@ -149,7 +149,8 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
     if (not isinstance(report, dict)
             or not isinstance(report.get('artifact'), dict)
             or report['artifact'].get('sha256') != artifact['sha256']
-            or report['artifact'].get('size_bytes') != artifact['size_bytes']):
+            or report['artifact'].get('size_bytes') != artifact['size_bytes']
+            or report.get('solo_layer') != job['request'].get('solo_layer')):
         fail('invalid_response', 'The audio inspection report did not match the verified WAV artifact identity.')
 
     target_dir = out_dir.expanduser().absolute()
@@ -300,7 +301,7 @@ def register_audio(cloud):
             checked(status, body)
             if (body.get('status') != 'would_process' or body.get('project_id') != project_id
                     or body.get('revision_id') != revision or body.get('measurements') is not None
-                    or (solo_layer is not None and body.get('solo_layer') != solo_layer)):
+                    or body.get('solo_layer') != solo_layer):
                 fail('invalid_response', 'The service returned an incompatible audio inspection validation response.')
             click.echo(json.dumps(body, indent=2))
             return
@@ -320,7 +321,7 @@ def register_audio(cloud):
                              idempotency_key=pending.key, recovery_command=recovery)
                     if isinstance(body.get('error'), dict) and body['error'].get('code') == 'idempotency_conflict':
                         checked(status, body, idempotency_key=pending.key,
-                                hint='Recover the original project/revision/window/key. Use a new key only to deliberately request different work.')
+                                hint='Recover the original project/revision/window/solo layer/key. Use a new key only to deliberately request different work.')
                     checked(status, body, idempotency_key=pending.key, recovery_command=recovery)
                 if (body.get('status') != 'accepted' or body.get('idempotency_key') != pending.key
                         or type(body.get('replayed')) is not bool

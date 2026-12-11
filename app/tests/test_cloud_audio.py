@@ -451,7 +451,7 @@ def test_cloud_edits_capabilities_preserves_audio_inspection_block(tmp_path):
 def test_cloud_audio_inspect_solo_dry_run_validation_and_submit_recovery(tmp_path):
     calls = []
     keys = []
-    mode = {'mismatch': False}
+    mode = {'mismatch': False, 'unexpected_dry_solo': False}
 
     def handle(method, path, headers, raw):
         payload = json.loads(raw.decode())
@@ -461,7 +461,7 @@ def test_cloud_audio_inspect_solo_dry_run_validation_and_submit_recovery(tmp_pat
                 'status': 'would_process',
                 'project_id': PROJECT,
                 'revision_id': REVISION,
-                'solo_layer': payload.get('solo_layer'),
+                'solo_layer': 'bed' if mode['unexpected_dry_solo'] else payload.get('solo_layer'),
                 'selection': 'solo_layer' if payload.get('solo_layer') else 'combined_mix',
                 'request': payload,
                 'window': {'time_space': 'composition_result', 'from_ms': 12000, 'to_ms': 14000, 'duration_ms': 2000},
@@ -502,6 +502,17 @@ def test_cloud_audio_inspect_solo_dry_run_validation_and_submit_recovery(tmp_pat
             assert bad.exit_code == 1
             assert json.loads(bad.output)['error']['code'] == 'invalid_request'
         assert calls == []
+
+        # Dry-run without --solo rejects an unexpected non-null solo_layer in response
+        mode['unexpected_dry_solo'] = True
+        bad_dry = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', '--dry-run'],
+            env=env,
+        )
+        assert bad_dry.exit_code == 1
+        assert json.loads(bad_dry.output)['error']['code'] == 'invalid_response'
+        mode['unexpected_dry_solo'] = False
 
         # Dry-run with --solo sends solo_layer and checks response match
         dry = runner.invoke(
@@ -558,6 +569,7 @@ def test_cloud_audio_inspect_solo_dry_run_validation_and_submit_recovery(tmp_pat
 def test_cloud_audio_inspect_show_supports_solo_jobs(tmp_path):
     wav = _fake_wav()
     sha = hashlib.sha256(wav).hexdigest()
+    mismatch_box = {'bad_report_solo': False}
 
     def handle(method, path, headers, raw):
         if method == 'GET' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}':
@@ -569,7 +581,7 @@ def test_cloud_audio_inspect_show_supports_solo_jobs(tmp_path):
                 'report': {
                     'measurement_status': 'measured',
                     'profile': 'audio-inspection-pcm-v1',
-                    'solo_layer': 'bed',
+                    'solo_layer': None if mismatch_box['bad_report_solo'] else 'bed',
                     'solo_stage': 'post_layer_processing_pre_sum',
                     'artifact': {
                         'format': 'wav', 'codec': 'pcm_f32le', 'sample_rate': 48000, 'channels': 2,
@@ -609,5 +621,18 @@ def test_cloud_audio_inspect_show_supports_solo_jobs(tmp_path):
         assert data['files_saved'] is True
         assert data['job']['request']['solo_layer'] == 'bed'
         assert json.loads((out_dir / 'report.json').read_text())['solo_layer'] == 'bed'
+
+        # Mismatched report solo_layer is rejected before writing files
+        mismatch_box['bad_report_solo'] = True
+        bad_dir = tmp_path / 'solo-mismatch'
+        bad = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(bad_dir)],
+            env=_env(tmp_path, base),
+        )
+        assert bad.exit_code == 1
+        assert json.loads(bad.output)['error']['code'] == 'invalid_response'
+        assert not (bad_dir / 'section.wav').exists()
+        assert not (bad_dir / 'report.json').exists()
     finally:
         server.shutdown()
