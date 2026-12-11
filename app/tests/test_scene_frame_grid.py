@@ -1,6 +1,10 @@
 """Authored frame cuts survive persistence without relaxing native admission."""
 from copy import deepcopy
 import json
+from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
 
 from click.testing import CliRunner
@@ -260,3 +264,234 @@ def test_decoded_render_and_native_pcm_keep_adjacent_source_frames(tmp_path, mon
             spectrum = np.abs(np.fft.rfft(window * np.hanning(len(window))))
             frequencies = np.fft.rfftfreq(len(window), 1 / 48000)
             assert frequencies[np.argmax(spectrum)] == pytest.approx(500 + 200 * source_frame, abs=90)
+
+
+def _setup_30fps_project(tmp_path, source_id, duration_s=45):
+    from moviestar.spec import empty_spec
+    source = tmp_path / f'{source_id}.mp4'
+    source.write_bytes(b'30 fps documentation verification fixture')
+    spec = empty_spec([{'id': source_id, 'path': str(source)}])
+    project = {'sources': [{
+        'id': source_id, 'path': str(source), 'duration': {'seconds': duration_s},
+        'width': 640, 'height': 360, 'fps': 30, 'audio_codec': 'aac', 'video_codec': 'h264',
+    }]}
+    save_spec(spec, cwd=tmp_path)
+    save_project(project, cwd=tmp_path)
+    return tmp_path
+
+
+def _setup_spatial_interview_fixture(tmp_path):
+    """Mirror prepare_interview's 8s 30 fps three-camera spatial bindings without PyAV."""
+    from moviestar.spec import empty_spec
+    sources = []
+    project_sources = []
+    for name in ('alice', 'bob', 'casey'):
+        path = tmp_path / f'{name}.mp4'
+        path.write_bytes(f'interview {name} fixture'.encode())
+        sources.append({'id': name, 'path': str(path)})
+        project_sources.append({
+            'id': name, 'path': str(path), 'duration': {'seconds': 8},
+            'width': 640, 'height': 360, 'fps': 30, 'audio_codec': 'aac', 'video_codec': 'h264',
+        })
+    spec = empty_spec(sources)
+    spec['composition_canvas'] = {'preset': None, 'width': 640, 'height': 360, 'aspect_ratio': '16:9'}
+    spec['composition'] = [
+        {'id': 'intro', 'name': 'Alice leads', 'layout': {'preset': 'single'}, 'audio_from': 'alice',
+         'slots': [{'id': 'slot_intro', 'slot': 'main', 'source': 'alice',
+                    'source_from': '0:00:01.000', 'source_to': '0:00:04.000'}]},
+        {'id': 'reply', 'name': 'Bob leads', 'layout': {'preset': 'single'}, 'audio_from': 'bob',
+         'slots': [{'id': 'slot_reply', 'slot': 'main', 'source': 'bob',
+                    'source_from': '0:00:02.000', 'source_to': '0:00:05.000'}]},
+    ]
+    def clip_node(node_id, asset_id, start):
+        return {'id': node_id, 'type': 'video',
+                'content': {'asset_id': asset_id, 'source': {'start': start, 'end': start + 3}},
+                'layout': {'width': '100%', 'height': '100%'}}
+    spec['spatial'] = {
+        'definitions': {},
+        'scenes': {
+            'intro': {'layout': {'children': [
+                clip_node('speaker', 'alice', 1),
+                clip_node('left', 'bob', 2),
+                clip_node('right', 'casey', 3),
+            ]}},
+            'reply': {'layout': {'children': [
+                clip_node('speaker', 'bob', 2),
+                clip_node('left', 'alice', 3),
+                clip_node('right', 'casey', 4),
+            ]}},
+        },
+    }
+    save_spec(spec, cwd=tmp_path)
+    save_project({'sources': project_sources}, cwd=tmp_path)
+    return tmp_path
+
+
+def _extract_walkthrough_frame_aligned_doc():
+    walkthrough = (Path(__file__).parents[2] / 'docs/spatial-interview.md').read_text()
+    blocks = re.findall(r'```json\n(.*?)\n```', walkthrough, flags=re.DOTALL)
+    matching = [block for block in blocks if '0:00:03.966666666667' in block]
+    assert matching, 'Expected a runnable JSON scene example using 0:00:03.966666666667 in docs/spatial-interview.md'
+    return walkthrough, json.loads(matching[0])
+
+
+def test_scenes_set_help_30fps_example_runs_dry_run_without_off_grid_warning(tmp_path, monkeypatch):
+    help_result = CliRunner().invoke(cli, ['scenes', 'set', '--help'])
+    assert help_result.exit_code == 0, help_result.output
+    compact = ' '.join(help_result.output.split())
+    assert '0:00:33.966666666667' in compact
+    assert '0:00:33.967' in compact
+    assert 'native_scene_boundary_off_grid' in compact
+    assert 'millisecond' in compact.lower()
+    assert 'suggested' in compact.lower()
+    assert 'result' in compact.lower()
+    assert 'slot_from + (suggested.seconds - scene_result_start)' in compact
+
+    joined = re.sub(r'\\\s*\n\s*', ' ', help_result.output)
+    match = re.search(r'(moviestar scenes set [^\n]*0:00:33\.966666666667[^\n]*)', joined)
+    assert match, f'Expected a runnable 30 fps scenes set example in --help:\n{help_result.output}'
+    args = shlex.split(match.group(1))
+    assert args[:3] == ['moviestar', 'scenes', 'set']
+    assert '--dry-run' in args
+    slot_arg = args[args.index('--slot') + 1]
+    source_id = slot_arg.split('=', 1)[1]
+
+    _setup_30fps_project(tmp_path, source_id, duration_s=800)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    dry = invoke(*args[1:])
+    assert dry['status'] == 'would_set_scene_composition'
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in dry.get('warnings', []))
+    assert dry['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(1019 / 30, abs=1e-11, rel=0)
+
+    rounded_args = ['0:00:33.967' if a == '0:00:33.966666666667' else a for a in args[1:]]
+    warned = invoke(*rounded_args)
+    off_grid = [w for w in warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(off_grid) == 1
+    assert off_grid[0]['clock'] == 'result'
+    assert off_grid[0]['suggested']['text'] == '0:00:33.966666666667'
+
+    # Non-zero from offset (e.g. 0:12:10 from the JSON example at the top of --help):
+    # suggested.text is on the result clock (0:00:33.966666666667), so slot_from +
+    # (suggested.seconds - scene_result_start) yields 0:12:43.966666666667.
+    offset_warned = invoke(
+        'scenes', 'set', '--canvas', 'short', '--scene', 'intro=single',
+        '--slot', f'intro:main={source_id}', '--from', '0:12:10', '--to', '0:12:43.967',
+        '--audio-from', f'intro={source_id}', '--dry-run',
+    )
+    offset_off_grid = [w for w in offset_warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(offset_off_grid) == 1
+    assert offset_off_grid[0]['clock'] == 'result'
+    assert offset_off_grid[0]['suggested']['text'] == '0:00:33.966666666667'
+    slot_from_s = parse_timecode_string('0:12:10', 'from')
+    scene_result_start_s = offset_warned['scenes'][0]['result_range']['from']['seconds']
+    adjusted_to = format_timecode(
+        slot_from_s + (offset_off_grid[0]['suggested']['seconds'] - scene_result_start_s),
+        precision=12,
+    )['text']
+    assert adjusted_to == '0:12:43.966666666667'
+    offset_fixed = invoke(
+        'scenes', 'set', '--canvas', 'short', '--scene', 'intro=single',
+        '--slot', f'intro:main={source_id}', '--from', '0:12:10', '--to', adjusted_to,
+        '--audio-from', f'intro={source_id}', '--dry-run',
+    )
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in offset_fixed.get('warnings', []))
+
+
+def test_spatial_walkthrough_30fps_example_runs_dry_run_without_off_grid_warning(tmp_path, monkeypatch):
+    walkthrough, doc = _extract_walkthrough_frame_aligned_doc()
+    compact = ' '.join(walkthrough.split())
+    assert '0:00:33.966666666667' in compact
+    assert '0:00:33.967' in compact
+    assert 'native_scene_boundary_off_grid' in compact
+    assert 'millisecond' in compact.lower()
+    assert 'suggested' in compact.lower()
+    assert 'slot_from + (suggested.seconds - scene_result_start)' in compact
+    assert [scene['id'] for scene in doc['scenes']] == ['intro', 'reply']
+
+    root = _setup_spatial_interview_fixture(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr('moviestar.cli.probe_last_video_packet_timestamp', lambda *a: None)
+    scene_file = root / 'frame-aligned-scenes.json'
+    scene_file.write_text(json.dumps(doc))
+    dry = invoke('scenes', 'set', str(scene_file), '--dry-run')
+    assert dry['status'] == 'would_set_scene_composition'
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in dry.get('warnings', []))
+    assert dry['scenes'][0]['result_range']['to']['seconds'] == pytest.approx(89 / 30, abs=1e-11, rel=0)
+    assert dry['scenes'][1]['result_range']['to']['seconds'] == pytest.approx(179 / 30, abs=1e-11, rel=0)
+
+    # Applying the walkthrough JSON must remain natively playable across both scenes.
+    applied = invoke('scenes', 'set', str(scene_file))
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in applied.get('warnings', []))
+    packet, _ = compile_snapshot(read_snapshot(root, 0, 179 / 30))
+    assert [len(s['packet']['samples']) for s in packet['segments']] == [89, 90]
+
+    # Rounding intro's `to` to milliseconds (0:00:03.967) warns on BOTH scenes on the
+    # result clock; translating intro's result-clock suggestion with its 1.0s offset
+    # lands both scenes back on the frame grid.
+    rounded_doc = deepcopy(doc)
+    rounded_doc['scenes'][0]['slots'][0]['to'] = '0:00:03.967'
+    rounded_file = root / 'rounded-scenes.json'
+    rounded_file.write_text(json.dumps(rounded_doc))
+    warned = invoke('scenes', 'set', str(rounded_file), '--dry-run')
+    off_grid = [w for w in warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert len(off_grid) == 2
+    assert off_grid[0]['scene_id'] == 'intro'
+    assert off_grid[0]['clock'] == 'result'
+    assert off_grid[0]['suggested']['text'] == '0:00:02.966666666667'
+    assert off_grid[1]['scene_id'] == 'reply'
+    assert off_grid[1]['clock'] == 'result'
+    assert off_grid[1]['suggested']['text'] == '0:00:05.966666666667'
+
+    intro_from_s = parse_timecode_string(rounded_doc['scenes'][0]['slots'][0]['from'], 'from')
+    intro_result_start_s = warned['scenes'][0]['result_range']['from']['seconds']
+    adjusted_intro_to = format_timecode(
+        intro_from_s + (off_grid[0]['suggested']['seconds'] - intro_result_start_s),
+        precision=12,
+    )['text']
+    assert adjusted_intro_to == '0:00:03.966666666667'
+    fixed_doc = deepcopy(rounded_doc)
+    fixed_doc['scenes'][0]['slots'][0]['to'] = adjusted_intro_to
+    fixed_file = root / 'fixed-scenes.json'
+    fixed_file.write_text(json.dumps(fixed_doc))
+    fixed_dry = invoke('scenes', 'set', str(fixed_file), '--dry-run')
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in fixed_dry.get('warnings', []))
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='FFmpeg required')
+def test_spatial_walkthrough_30fps_example_in_prepare_interview_and_native_compile(tmp_path, monkeypatch):
+    pytest.importorskip('av')
+    pytest.importorskip('numpy')
+    repo = Path(__file__).parents[2]
+    monkeypatch.syspath_prepend(str(repo / 'experiments/live_browser_preview'))
+    from interview import prepare_interview
+
+    _, doc = _extract_walkthrough_frame_aligned_doc()
+    root = tmp_path / 'interview'
+    prepare_interview(root)
+    monkeypatch.chdir(root)
+
+    before = (root / 'moviestar/spec.json').read_bytes()
+    scene_file = root / 'frame-aligned-scenes.json'
+    scene_file.write_text(json.dumps(doc))
+    dry = invoke('scenes', 'set', str(scene_file), '--dry-run')
+    assert (root / 'moviestar/spec.json').read_bytes() == before
+    assert dry['status'] == 'would_set_scene_composition'
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in dry.get('warnings', []))
+
+    applied = invoke('scenes', 'set', str(scene_file))
+    assert not any(w['code'] == 'native_scene_boundary_off_grid' for w in applied.get('warnings', []))
+    packet, _ = compile_snapshot(read_snapshot(root, 0, 179 / 30))
+    assert [len(s['packet']['samples']) for s in packet['segments']] == [89, 90]
+
+    rounded_doc = deepcopy(doc)
+    rounded_doc['scenes'][0]['slots'][0]['to'] = '0:00:03.967'
+    rounded_file = root / 'rounded-scenes.json'
+    rounded_file.write_text(json.dumps(rounded_doc))
+    warned = invoke('scenes', 'set', str(rounded_file), '--dry-run')
+    off_grid = [w for w in warned.get('warnings', []) if w['code'] == 'native_scene_boundary_off_grid']
+    assert [(w['scene_id'], w['clock'], w['suggested']['text']) for w in off_grid] == [
+        ('intro', 'result', '0:00:02.966666666667'),
+        ('reply', 'result', '0:00:05.966666666667'),
+    ]
+    invoke('undo')

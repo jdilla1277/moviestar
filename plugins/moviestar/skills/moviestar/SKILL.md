@@ -24,6 +24,10 @@ time-mapping, rendering, and structured verification data.
    or modifies the source files.
 2. Run `moviestar doctor`. If the command is missing or the environment is not
    ready, follow the bundled [installation guidance](references/installation.md).
+   For a requested local Scene Composer, spatial render, or preview workflow,
+   check the spatial installation profile even when `doctor` reports ready.
+   If the libraries are missing, enable them in the task environment and retry
+   the requested operation. Ask about setup only when permission is needed.
 3. Run `moviestar probe VIDEO` when source dimensions, codecs, duration, or
    audio presence matter.
 4. Use `moviestar --help` and `moviestar COMMAND --help` before unfamiliar

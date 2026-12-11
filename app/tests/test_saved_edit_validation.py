@@ -157,23 +157,58 @@ def test_audio_track_add_validates_places_and_undoes_without_touching_files(tmp_
     assert undone['projected_resolved']['undo_remaining'] == 0
 
 
-@pytest.mark.parametrize('extra', [{'loop':True}, {'loop':False}, {'ducking':{'under':['source'],'preset':'speech'}}, {'ducking':None}, {'scene':'scene_1'}])
-def test_audio_track_add_rejects_checkpoint2_fields_as_unsupported(extra):
+def test_audio_track_add_rejects_scene_field_as_unsupported():
     spec = saved()
     with pytest.raises(EditValidationError) as exc:
-        prepare_saved_edit(VIDEO_20S, spec, _add_op(**extra), audio_assets=AUDIO_10S)
+        prepare_saved_edit(VIDEO_20S, spec, _add_op(scene='scene_1'), audio_assets=AUDIO_10S)
     assert exc.value.code == 'unsupported_feature'
 
 
-def test_audio_track_add_rejects_second_track_and_duplicate_id():
+def test_audio_track_add_supports_layered_multi_track_looping_ducking_and_repeated_assets():
     spec = saved()
-    added = prepare_saved_edit(VIDEO_20S, spec, _add_op(), audio_assets=AUDIO_10S)['candidate_spec']
+    c_id = '00000000-0000-4000-8000-000000000023'
+    ref_c = '00000000-0000-4000-8000-000000000033'
+    audio_assets = [
+        *AUDIO_10S,
+        {'asset_id': c_id, 'media': {'duration_ms': 4000, 'audio_codec': 'pcm_s16le', 'sample_rate': 48000, 'channels': 2}},
+    ]
+    # Add first voiceover, then repeated-asset second overlapping voiceover.
+    r1 = prepare_saved_edit(VIDEO_20S, spec, _add_op(id='vo_1', at_ms=1000, source_from_ms=0, source_to_ms=4000), audio_assets=audio_assets)
+    r2 = prepare_saved_edit(VIDEO_20S, r1['candidate_spec'], _add_op(id='vo_2', at_ms=3000, source_from_ms=2000, source_to_ms=7000, gain_db=-9), audio_assets=audio_assets)
+    assert r2['projected_resolved']['track_count'] == 2
+    # Duplicate id still rejected as invalid_edit.
     with pytest.raises(EditValidationError) as dup:
-        prepare_saved_edit(VIDEO_20S, added, _add_op(), audio_assets=AUDIO_10S)
+        prepare_saved_edit(VIDEO_20S, r2['candidate_spec'], _add_op(id='vo_1'), audio_assets=audio_assets)
     assert dup.value.code == 'invalid_edit'
-    with pytest.raises(EditValidationError) as second:
-        prepare_saved_edit(VIDEO_20S, added, _add_op(id='music', kind='music'), audio_assets=AUDIO_10S)
-    assert second.value.code == 'unsupported_feature'
+    # Add looping music bed ducking under source + vo_1 with fade longer than 4s source clip (valid because loop=True spans 20s!).
+    r3 = prepare_saved_edit(
+        VIDEO_20S, r2['candidate_spec'],
+        _add_op(id='bed', kind='music', asset_id=c_id, reference_id=ref_c, at_ms=0, source_from_ms=0, source_to_ms=4000,
+                gain_db=-12, fade_in_ms=5000, fade_out_ms=6000, loop=True, ducking={'under': ['source', 'vo_1'], 'preset': 'speech'}),
+        audio_assets=audio_assets,
+    )
+    assert r3['projected_resolved']['track_count'] == 3
+    bed_spec = r3['candidate_spec']['audio_mix']['tracks'][2]
+    assert bed_spec['loop'] is True
+    assert bed_spec['ducking'] == {'under': ['source', 'vo_1'], 'preset': 'speech'}
+    bed_res = r3['projected_resolved']['audio_mix']['tracks'][2]
+    assert bed_res['placed_range']['to']['text'] == '0:00:20.000'
+    assert bed_res['loop_count'] == 5.0
+    # Self-ducking and unknown sidechain rejected.
+    with pytest.raises(EditValidationError) as self_duck:
+        prepare_saved_edit(VIDEO_20S, r3['candidate_spec'], _add_op(id='extra', ducking={'under': ['extra'], 'preset': 'speech'}), audio_assets=audio_assets)
+    assert self_duck.value.code == 'invalid_edit'
+    with pytest.raises(EditValidationError) as missing_duck:
+        prepare_saved_edit(VIDEO_20S, r3['candidate_spec'], _add_op(id='extra', ducking={'under': ['does_not_exist'], 'preset': 'speech'}), audio_assets=audio_assets)
+    assert missing_duck.value.code == 'invalid_edit'
+    # 32-track ceiling: 33rd track rejected as invalid_edit.
+    cur = spec
+    for i in range(32):
+        cur = prepare_saved_edit(VIDEO_20S, cur, _add_op(id=f't{i}', at_ms=0, source_from_ms=0, source_to_ms=1000, fade_in_ms=0, fade_out_ms=0), audio_assets=AUDIO_10S)['candidate_spec']
+    assert len(cur['audio_mix']['tracks']) == 32
+    with pytest.raises(EditValidationError) as over_cap:
+        prepare_saved_edit(VIDEO_20S, cur, _add_op(id='t32', at_ms=0, source_from_ms=0, source_to_ms=1000, fade_in_ms=0, fade_out_ms=0), audio_assets=AUDIO_10S)
+    assert over_cap.value.code == 'invalid_edit'
 
 
 @pytest.mark.parametrize('op', [
@@ -250,7 +285,98 @@ def test_trim_on_placed_track_enforces_exact_integer_ms_bounds():
     # Trimming to 12000ms leaves placed_ms=2000ms -> fade_in_ms=2000 passes cleanly.
     ok = prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':12000}, audio_assets=AUDIO_10S)
     assert ok['projected_resolved']['result_duration_ms'] == 12000
-    # Trimming to 11999ms leaves placed_ms=1999ms -> fade_in_ms=2000 rejected with exact ms bound (no +1ms float slack).
+    # Trimming to 11999ms leaves placed_ms=1999ms -> fade_in_ms=2000 rejected with exact ms bound (no +1ms float slack) and trim field.
     with pytest.raises(EditValidationError) as exc:
         prepare_saved_edit(VIDEO_20S, added, {'type':'trim','source_id':'speaker','time_space':'source_result','from_ms':0,'to_ms':11999}, audio_assets=AUDIO_10S)
     assert exc.value.code == 'invalid_edit'
+    assert exc.value.field == 'operation.to_ms'
+
+
+def test_negative_zero_gain_db_is_canonicalized_across_audio_operations():
+    import json
+    spec = saved()
+    spec['audio_mix']['source_audio']['gain_db'] = 0
+    src_noop = prepare_saved_edit(VIDEO_20S, spec, {'type': 'audio_source', 'gain_db': -0.0})
+    assert src_noop['changes'] is False
+    assert '"-0.0"' not in json.dumps(src_noop['candidate_spec'])
+
+    added = prepare_saved_edit(VIDEO_20S, spec, _add_op(gain_db=-0.0), audio_assets=AUDIO_10S)
+    assert added['changes'] is True
+    assert '"-0.0"' not in json.dumps(added['candidate_spec'])
+
+    upd_noop = prepare_saved_edit(
+        VIDEO_20S, added['candidate_spec'],
+        {'type': 'audio_track_update', 'track_id': 'narration', 'patch': {'gain_db': -0.0}},
+        audio_assets=AUDIO_10S,
+    )
+    assert upd_noop['changes'] is False
+    assert '"-0.0"' not in json.dumps(upd_noop['candidate_spec'])
+
+
+def test_audio_source_fades_and_trim_fade_bounds():
+    spec = saved()
+    patched = prepare_saved_edit(VIDEO_20S, spec, {'type': 'audio_source', 'fade_in_ms': 1500, 'fade_out_ms': 2500})
+    assert patched['changes'] is True
+    assert patched['candidate_spec']['audio_mix']['source_audio']['fade_in'] == 1.5
+    assert patched['candidate_spec']['audio_mix']['source_audio']['fade_out'] == 2.5
+    # Exact no-op preserves revision stack.
+    noop = prepare_saved_edit(VIDEO_20S, patched['candidate_spec'], {'type': 'audio_source', 'fade_in_ms': 1500})
+    assert noop['changes'] is False and noop['changed_fields'] == []
+    # Overrunning result duration fails with exact ms bound.
+    with pytest.raises(EditValidationError) as over:
+        prepare_saved_edit(VIDEO_20S, spec, {'type': 'audio_source', 'fade_in_ms': 20001})
+    assert over.value.code == 'invalid_edit'
+    # Trimming shorter than source_audio fade_out fails cleanly.
+    with pytest.raises(EditValidationError) as trim_over:
+        prepare_saved_edit(VIDEO_20S, patched['candidate_spec'], {'type': 'trim', 'source_id': 'speaker', 'time_space': 'source_result', 'from_ms': 0, 'to_ms': 2000})
+    assert trim_over.value.code == 'invalid_edit'
+
+
+def test_audio_track_update_and_remove_with_ducking_cycles_and_undo():
+    spec = saved()
+    r1 = prepare_saved_edit(VIDEO_20S, spec, _add_op(id='vo_1', at_ms=2000, source_from_ms=0, source_to_ms=4000, fade_in_ms=200, fade_out_ms=200), audio_assets=AUDIO_10S)['candidate_spec']
+    r2 = prepare_saved_edit(VIDEO_20S, r1, _add_op(id='bed', kind='music', at_ms=0, source_from_ms=0, source_to_ms=4000, fade_in_ms=5000, fade_out_ms=500, loop=True, ducking={'under': ['source', 'vo_1'], 'preset': 'speech'}), audio_assets=AUDIO_10S)['candidate_spec']
+
+    # Update move/re-trim/gain/mute/fades/ducking in place.
+    u1 = prepare_saved_edit(VIDEO_20S, r2, {'type': 'audio_track_update', 'track_id': 'vo_1', 'patch': {'at_ms': 3000, 'source_from_ms': 1000, 'source_to_ms': 5000, 'gain_db': -3, 'fade_in_ms': 400}}, audio_assets=AUDIO_10S)
+    assert u1['changes'] is True and u1['changed_fields'] == ['audio_mix']
+    vo_upd = u1['candidate_spec']['audio_mix']['tracks'][0]
+    assert vo_upd['at'] == '0:00:03.000' and vo_upd['source_from'] == '0:00:01.000' and vo_upd['source_to'] == '0:00:05.000' and vo_upd['gain_db'] == -3 and vo_upd['fade_in'] == 0.4
+    # Exact no-op produces changes=False.
+    u_noop = prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_update', 'track_id': 'vo_1', 'patch': {'gain_db': -3}}, audio_assets=AUDIO_10S)
+    assert u_noop['changes'] is False and u_noop['changed_fields'] == []
+
+    # Toggling loop=False on `bed` fails because fade_in=5000ms exceeds 4000ms non-looping clip!
+    with pytest.raises(EditValidationError) as loop_fade:
+        prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_update', 'track_id': 'bed', 'patch': {'loop': False}}, audio_assets=AUDIO_10S)
+    assert loop_fade.value.code == 'invalid_edit'
+
+    # Ducking cycle (bed -> vo_1, now vo_1 -> bed) fails as invalid_edit.
+    with pytest.raises(EditValidationError) as cyc:
+        prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_update', 'track_id': 'vo_1', 'patch': {'ducking': {'under': ['bed'], 'preset': 'speech'}}}, audio_assets=AUDIO_10S)
+    assert cyc.value.code == 'invalid_edit'
+
+    # Scene in update patch fails as unsupported_feature.
+    with pytest.raises(EditValidationError) as scene_upd:
+        prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_update', 'track_id': 'vo_1', 'patch': {'scene': 's1'}}, audio_assets=AUDIO_10S)
+    assert scene_upd.value.code == 'unsupported_feature'
+
+    # Removing `vo_1` while `bed` still ducks under `vo_1` fails as invalid_edit.
+    with pytest.raises(EditValidationError) as dangling:
+        prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_remove', 'track_id': 'vo_1'}, audio_assets=AUDIO_10S)
+    assert dangling.value.code == 'invalid_edit'
+
+    # Update `bed` ducking to remove `vo_1`, then remove `vo_1` cleanly and undo!
+    u2 = prepare_saved_edit(VIDEO_20S, u1['candidate_spec'], {'type': 'audio_track_update', 'track_id': 'bed', 'patch': {'ducking': {'under': ['source'], 'preset': 'speech'}}}, audio_assets=AUDIO_10S)
+    rem = prepare_saved_edit(VIDEO_20S, u2['candidate_spec'], {'type': 'audio_track_remove', 'track_id': 'vo_1'}, audio_assets=AUDIO_10S)
+    assert rem['changes'] is True and rem['projected_resolved']['track_count'] == 1
+    assert [t['id'] for t in rem['candidate_spec']['audio_mix']['tracks']] == ['bed']
+    undone = prepare_saved_edit(VIDEO_20S, rem['candidate_spec'], {'type': 'undo'}, audio_assets=AUDIO_10S)
+    assert undone['candidate_spec'] == u2['candidate_spec']
+    assert [t['id'] for t in undone['candidate_spec']['audio_mix']['tracks']] == ['vo_1', 'bed']
+
+    # Unknown track_id on update/remove fails as invalid_edit.
+    for op in ({'type': 'audio_track_update', 'track_id': 'missing', 'patch': {'muted': True}}, {'type': 'audio_track_remove', 'track_id': 'missing'}):
+        with pytest.raises(EditValidationError) as exc:
+            prepare_saved_edit(VIDEO_20S, r2, op, audio_assets=AUDIO_10S)
+        assert exc.value.code == 'invalid_edit'

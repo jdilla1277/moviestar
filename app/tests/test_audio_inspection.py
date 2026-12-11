@@ -129,29 +129,28 @@ def test_invalid_window_missing_input_and_existing_output_fail_without_publish(p
     assert not (project / "missing-result.wav").exists()
 
 
-def test_shared_engine_rejects_unsupported_mix_before_outputs(project):
+def test_shared_engine_rejects_unsupported_mix_before_outputs(project, media):
     from moviestar.audio_inspection import inspect_audio
-    spec = copy.deepcopy(load_spec(project))
-    spec["audio_mix"]["tracks"][0]["loop"] = True
+    invoke("load", str(media[0]), "--add", "--as", "second", "--no-transcribe", "--no-frames")
     with pytest.raises(ValueError, match="unsupported_audio_profile"):
-        inspect_audio(load_project(project), spec, project, 12, 14, project / "unsupported.wav")
+        inspect_audio(load_project(project), load_spec(project), project, 1, 3, project / "unsupported.wav")
     assert not (project / "unsupported.wav").exists()
 
 
-def test_cli_unsupported_mix_has_code_and_preserves_authored_effects(project):
-    invoke("audio", "dump", "--out", "loop.json")
-    document = json.loads(Path("loop.json").read_text())
-    document["audio_mix"]["tracks"][0]["loop"] = True
-    Path("loop.json").write_text(json.dumps(document))
-    invoke("audio", "set", "loop.json")
+def test_cli_unsupported_mix_has_code_and_preserves_authored_effects(tmp_path, media, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    invoke("load", str(media[0]), str(media[0]), "--as", "speaker", "--as", "second", "--no-transcribe", "--no-frames")
+    invoke("concat", "--segment", "speaker", "--from", "0", "--to", "5", "--segment", "second", "--from", "0", "--to", "5")
+    invoke("audio", "add", str(media[1]), "--as", "narration", "--kind", "voiceover",
+           "--at", "1", "--from", "0", "--to", "3", "--gain-db", "-6")
     before = Path("moviestar/spec.json").read_bytes()
-    result = CliRunner().invoke(cli, ["audio", "inspect", "--from", "12", "--to", "14", "--out", "loop.wav"])
+    result = CliRunner().invoke(cli, ["audio", "inspect", "--from", "1", "--to", "3", "--out", "multi.wav"])
     assert result.exit_code == 1
     value = json.loads(result.stdout)
     assert value["code"] == "unsupported_audio_profile"
     assert "export --loudness-report" in value["hint"]
     assert Path("moviestar/spec.json").read_bytes() == before
-    assert not Path("loop.wav").exists()
+    assert not Path("multi.wav").exists()
 
 
 def test_limiter_active_sections_match_full_mix_including_ending(project):
@@ -292,7 +291,7 @@ def test_measurement_failure_does_not_publish_audio(project, monkeypatch):
     import moviestar.audio_inspection as inspection
     def unavailable(*args, **kwargs):
         raise RuntimeError("analysis failed")
-    monkeypatch.setattr(inspection, "run_layer_loudness_probe", unavailable)
+    monkeypatch.setattr(inspection, "run_loudness_probe", unavailable)
     with pytest.raises(RuntimeError, match="analysis failed"):
         inspection.inspect_audio(load_project(project), load_spec(project), project, 12, 14, project/"failed.wav")
     assert not (project/"failed.wav").exists()
@@ -326,3 +325,196 @@ def test_positive_audio_origin_keeps_the_silent_prefix(tmp_path, monkeypatch):
     assert not np.any(actual[:6000])
     assert np.sqrt(np.mean(actual[6000:]**2)) > .04
     assert result["report"]["final_mix"]["limiter_applied"] is False
+
+
+def test_layered_multi_track_and_repeated_asset_inspection(project, media):
+    # Reuse the same narration WAV on a second overlapping track with different source range & gain.
+    invoke("audio", "add", str(media[1]), "--as", "narration_2", "--kind", "voiceover",
+           "--at", "11", "--from", "0", "--to", "4", "--gain-db", "-12")
+    result = invoke("audio", "inspect", "--from", "12", "--to", "14", "--out", "layered.wav")
+    actual = decode(project / "layered.wav")
+    source = decode(media[0])[12 * 48000:14 * 48000]
+    voice1 = decode(media[1])[4 * 48000:6 * 48000] * 10 ** (-6 / 20)
+    voice2 = decode(media[1])[1 * 48000:3 * 48000] * 10 ** (-12 / 20)
+    assert actual.shape == (96000, 2)
+    assert np.max(np.abs(actual - (source + voice1 + voice2))) < 2e-5
+    layers = {layer["id"]: layer for layer in result["report"]["layers"]}
+    assert set(layers) == {"source", "narration", "narration_2"}
+    assert layers["narration"]["source_ranges_ms"] == [[4000, 6000]]
+    assert layers["narration_2"]["source_ranges_ms"] == [[1000, 3000]]
+    assert layers["narration_2"]["loudness"]["integrated_lufs"] is not None
+
+
+def test_looping_track_preserves_loop_phase_and_source_ranges(project, media):
+    invoke("audio", "source", "--mute")
+    invoke("audio", "add", str(media[1]), "--as", "bed", "--kind", "music",
+           "--at", "0", "--from", "1", "--to", "3", "--gain-db", "-12", "--loop")
+    result = invoke("audio", "inspect", "--from", "2.5", "--to", "5.5", "--out", "looped.wav")
+    actual = decode(project / "looped.wav")
+    clip = decode(media[1])[1 * 48000:3 * 48000] * 10 ** (-12 / 20)
+    # Placed at 0s with 2s clip: 2.5-3.0 -> clip[0.5:1.0], 3.0-4.0 -> clip[1.0:2.0], 4.0-5.5 -> clip[0.0:1.5]
+    expected = np.concatenate((clip[24000:96000], clip[0:72000]))
+    assert actual.shape == (144000, 2)
+    assert np.max(np.abs(actual - expected)) < 2e-5
+    layers = {layer["id"]: layer for layer in result["report"]["layers"]}
+    assert layers["bed"]["loop"] is True
+    assert layers["bed"]["source_ranges_ms"] == [[1500, 3000], [1000, 2500]]
+
+
+def test_ducking_preserves_compressor_history_and_post_effects_solo(tmp_path, monkeypatch):
+    from moviestar.ffmpeg import run_loudness_probe
+
+    monkeypatch.chdir(tmp_path)
+    video = tmp_path / "speech-gap.mp4"
+    music = tmp_path / "music.wav"
+    # Speech active 0..4s (440 Hz @ -6 dBFS), silent 4..6s.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=black:s=64x64:r=10:d=6",
+        "-f", "lavfi", "-i", r"aevalsrc=if(lt(t\,4)\,0.5*sin(2*PI*440*t)\,0):s=48000:d=6",
+        "-c:v", "libx264", "-c:a", "aac", "-b:a", "192k", str(video),
+    ], check=True)
+    # Steady 880 Hz music bed for 6s.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "aevalsrc=0.25*sin(2*PI*880*t):s=48000:d=6",
+        "-c:a", "pcm_f32le", str(music),
+    ], check=True)
+    invoke("load", str(video), "--as", "speaker", "--no-transcribe", "--no-frames")
+    invoke("audio", "add", str(music), "--as", "music", "--kind", "music",
+           "--at", "0", "--gain-db", "0", "--duck-under", "source")
+
+    # Full-duration combined mix vs post-speech release window [4.0, 4.5].
+    invoke("audio", "inspect", "--from", "0", "--to", "6", "--out", "full-mix.wav")
+    invoke("audio", "inspect", "--from", "4.0", "--to", "4.5", "--out", "tail-mix.wav")
+    full_mix = decode(tmp_path / "full-mix.wav")
+    tail_mix = decode(tmp_path / "tail-mix.wav")
+    assert np.array_equal(tail_mix, full_mix[round(4.0 * 48000):round(4.5 * 48000)])
+
+    # Full-duration --solo music vs [4.0, 4.5] release tail AND [2.0, 3.0] active ducking window.
+    invoke("audio", "inspect", "--from", "0", "--to", "6", "--solo", "music", "--out", "full-solo.wav")
+    tail_solo_res = invoke("audio", "inspect", "--from", "4.0", "--to", "4.5", "--solo", "music", "--out", "tail-solo.wav")
+    ducked_res = invoke("audio", "inspect", "--from", "2.0", "--to", "3.0", "--solo", "music", "--out", "ducked-solo.wav")
+
+    full_solo = decode(tmp_path / "full-solo.wav")
+    tail_solo = decode(tmp_path / "tail-solo.wav")
+    ducked_solo = decode(tmp_path / "ducked-solo.wav")
+    assert np.array_equal(tail_solo, full_solo[round(4.0 * 48000):round(4.5 * 48000)])
+
+    # During speech [2, 3], ducked music must be heavily attenuated relative to raw music (-12 dB raw RMS vs ducked).
+    raw_music_rms = float(np.sqrt(np.mean(decode(music)[2 * 48000:3 * 48000] ** 2)))
+    ducked_rms = float(np.sqrt(np.mean(ducked_solo ** 2)))
+    attenuation_db = 20.0 * np.log10(ducked_rms / raw_music_rms)
+    assert attenuation_db < -6.0, f"expected strong ducking attenuation, got {attenuation_db:.2f} dB"
+
+    # Solo music must contain zero 440 Hz speech bleed; check FFT bin ratio.
+    spec_mag = np.abs(np.fft.rfft(ducked_solo[:, 0]))
+    freqs = np.fft.rfftfreq(len(ducked_solo), 1 / 48000)
+    speech_energy = spec_mag[np.argmin(np.abs(freqs - 440))]
+    music_energy = spec_mag[np.argmin(np.abs(freqs - 880))]
+    assert speech_energy / max(music_energy, 1e-12) < 1e-3
+
+    # Layer loudness reported for `music` must match the actual post-ducking solo WAV.
+    expected_lufs, _ = run_loudness_probe(str(tmp_path / "ducked-solo.wav"))
+    report = ducked_res["report"]
+    music_layer = next(l for l in report["layers"] if l["id"] == "music")
+    assert music_layer["ducking"]["under"] == ["source"]
+    assert music_layer["loudness"]["integrated_lufs"] == pytest.approx(expected_lufs["integrated_lufs"], abs=0.02)
+    assert report["solo_layer"] == "music"
+    assert report["solo_stage"] == "post_layer_processing_pre_sum"
+    assert report["artifact"]["selection"] == "solo_layer"
+    assert report["final_mix"]["loudness"]["integrated_lufs"] > music_layer["loudness"]["integrated_lufs"] + 3.0
+    assert tail_solo_res["report"]["solo_layer"] == "music"
+
+
+def test_solo_source_excluded_layer_dry_run_and_unknown_layer(project, media):
+    # --solo source isolates dialogue without narration bleed.
+    solo_src = invoke("audio", "inspect", "--from", "12", "--to", "14", "--solo", "source", "--out", "solo-src.wav")
+    expected_src = decode(media[0])[12 * 48000:14 * 48000]
+    assert np.max(np.abs(decode(project / "solo-src.wav") - expected_src)) < 1e-5
+    assert solo_src["report"]["solo_layer"] == "source"
+    assert solo_src["report"]["artifact"]["selection"] == "solo_layer"
+
+    # --solo on a track outside the requested window emits exact silent PCM + solo_excluded_reason.
+    outside = invoke("audio", "inspect", "--from", "1", "--to", "2", "--solo", "narration", "--out", "solo-out.wav")
+    silent = decode(project / "solo-out.wav")
+    assert silent.shape == (48000, 2)
+    assert not np.any(silent)
+    assert outside["report"]["solo_excluded_reason"] == "outside_window"
+
+    # --solo with --dry-run plans cleanly with zero files written.
+    dry = invoke("audio", "inspect", "--from", "12", "--to", "14", "--solo", "narration", "--out", "dry-solo.wav", "--dry-run")
+    assert dry["status"] == "would_process"
+    assert dry["solo_layer"] == "narration"
+    assert not (project / "dry-solo.wav").exists()
+
+    # Unknown --solo layer fails cleanly without creating files.
+    bad = CliRunner().invoke(cli, ["audio", "inspect", "--from", "12", "--to", "14", "--solo", "nonexistent", "--out", "bad-solo.wav"])
+    assert bad.exit_code != 0
+    assert not (project / "bad-solo.wav").exists()
+
+
+def test_scene_attached_track_inspection(tmp_path, media, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    invoke("load", str(media[0]), "--as", "speaker", "--no-transcribe", "--no-frames")
+    invoke(
+        "scenes", "set", "--canvas", "1280x720",
+        "--scene", "intro=single", "--slot", "intro:main=speaker", "--from", "0", "--to", "5",
+        "--scene", "main=single", "--slot", "main:main=speaker", "--from", "5", "--to", "15",
+    )
+    main_scene_id = invoke("scenes", "list")["scenes"][1]["scene_id"]
+    invoke("audio", "add", str(media[1]), "--as", "vo_main", "--kind", "voiceover",
+           "--scene", main_scene_id, "--at", "1", "--from", "2", "--to", "6", "--gain-db", "-6")
+    # Scene `main` starts at result 5s, so --at 1 places vo_main at result 6..10s.
+    result = invoke("audio", "inspect", "--from", "7", "--to", "9", "--out", "scene-vo.wav", "--solo", "vo_main")
+    actual = decode(tmp_path / "scene-vo.wav")
+    expected = decode(media[1])[3 * 48000:5 * 48000] * 10 ** (-6 / 20)
+    assert np.max(np.abs(actual - expected)) < 2e-5
+    vo_layer = next(l for l in result["report"]["layers"] if l["id"] == "vo_main")
+    assert vo_layer["scene"] == main_scene_id
+    assert vo_layer["source_ranges_ms"] == [[3000, 5000]]
+    assert vo_layer["result_range_ms"] == [7000, 9000]
+
+    # Attach another track at scene-local 8s, then trim `main` to 5s -> outside_scene.
+    invoke("audio", "add", str(media[1]), "--as", "vo_late", "--kind", "voiceover",
+           "--scene", main_scene_id, "--at", "8", "--from", "0", "--to", "2", "--gain-db", "-6")
+    invoke(
+        "scenes", "set", "--canvas", "1280x720",
+        "--scene", "intro=single", "--slot", "intro:main=speaker", "--from", "0", "--to", "5",
+        "--scene", "main=single", "--slot", "main:main=speaker", "--from", "5", "--to", "10",
+    )
+    trimmed = invoke("audio", "inspect", "--from", "0", "--to", "10", "--out", "trimmed-scene.wav", "--solo", "vo_late")
+    late_layer = next(l for l in trimmed["report"]["layers"] if l["id"] == "vo_late")
+    assert late_layer["excluded_reason"] == "outside_scene"
+    assert trimmed["report"]["solo_excluded_reason"] == "outside_scene"
+    assert not np.any(decode(tmp_path / "trimmed-scene.wav"))
+
+    # Remove `main` scene -> scene_removed.
+    invoke(
+        "scenes", "set", "--canvas", "1280x720",
+        "--scene", "intro=single", "--slot", "intro:main=speaker", "--from", "0", "--to", "5",
+    )
+    removed = invoke("audio", "inspect", "--from", "0", "--to", "5", "--out", "removed-scene.wav", "--solo", "vo_main")
+    removed_layer = next(l for l in removed["report"]["layers"] if l["id"] == "vo_main")
+    assert removed_layer["excluded_reason"] == "scene_removed"
+    assert removed["report"]["solo_excluded_reason"] == "scene_removed"
+    assert not np.any(decode(tmp_path / "removed-scene.wav"))
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_sub_sample_boundary_quantization_excludes_track_consistently(tmp_path, media, monkeypatch, loop):
+    monkeypatch.chdir(tmp_path)
+    invoke("load", str(media[0]), "--as", "speaker", "--no-transcribe", "--no-frames")
+    args = ["audio", "add", str(media[1]), "--as", "bed", "--kind", "music",
+            "--at", "2", "--from", "0", "--to", "4", "--gain-db", "-6"]
+    if loop:
+        args.append("--loop")
+    invoke(*args)
+    # 2.000004 * 48000 = 96000.192 -> rounds to 96000 = exact 2.0s (zero samples of `bed`).
+    result = invoke("audio", "inspect", "--from", "1.0", "--to", "2.000004", "--out", "boundary.wav")
+    bed_layer = next(l for l in result["report"]["layers"] if l["id"] == "bed")
+    assert bed_layer["excluded_reason"] == "outside_window"
+    assert bed_layer["result_range_ms"] == []
+    assert bed_layer["source_ranges_ms"] == []
+    assert bed_layer["coverage_fraction"] == 0.0
+    assert bed_layer["loudness"] is None

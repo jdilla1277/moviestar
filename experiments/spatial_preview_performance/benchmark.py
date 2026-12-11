@@ -11,6 +11,7 @@ import random
 from statistics import median
 import subprocess
 import time
+from unittest.mock import patch
 
 from compositors import ffmpeg_reference, fused_ffmpeg, in_process, vectorized, rgb_bytes
 
@@ -54,7 +55,6 @@ def capture(root, case, spec, project):
     import shutil
     destination = root / case
     destination.mkdir()
-    original = renderer._compose
     def save_inputs(temporary, canvas, planes, videos, output, *, paint_cache=None):
         # Capture uses the frozen reference, which has no decoded-paint cache.
         ffmpeg_reference(temporary, canvas, planes, videos, output)
@@ -62,15 +62,12 @@ def capture(root, case, spec, project):
             shutil.copyfile(file, destination / file.name)
         data = {"canvas":canvas,"planes":planes,"videos":{identity:{"decoded":value["decoded"].name} for identity,value in videos.items()}}
         (destination / "inputs.json").write_text(json.dumps(data,indent=2))
-    renderer._compose = save_inputs
-    try:
-        timeline = resolve_project(project,spec)
-        frame = compile_spatial_frame(spec,timeline,1.25,source_durations={"camera":6})
-        with BrowserSession() as browser:
-            render_spatial_frame(spec,frame,timeline.canvas,output_path=destination/"reference.png",
-                                 project_root=root,browser_session=browser)
-    finally:
-        renderer._compose = original
+    timeline = resolve_project(project,spec)
+    frame = compile_spatial_frame(spec,timeline,1.25,source_durations={"camera":6})
+    with (patch.dict(os.environ, {'MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS': '1'}),
+          patch.object(renderer, '_compose', save_inputs), BrowserSession() as browser):
+        render_spatial_frame(spec,frame,timeline.canvas,output_path=destination/"reference.png",
+                             project_root=root,browser_session=browser)
     return destination
 
 

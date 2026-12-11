@@ -15,11 +15,52 @@ Install the current Moviestar release from PyPI:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install moviestar
-# Add spatial rendering and local preview when the task needs them:
-python -m pip install 'moviestar[spatial]'
 # Add local speech recognition when the task needs it:
 python -m pip install 'moviestar[transcribe]'
 ```
+
+### Enable a requested feature on an existing install
+
+For Scene Composer, local spatial rendering, or local spatial preview, use
+the Python environment that runs the CLI. Check its Moviestar version first:
+
+```bash
+python -m moviestar --version
+```
+
+For an unpinned 0.8.6 install, upgrade to the 0.9.0 release with Scene
+Composer support:
+
+```bash
+python -m pip install 'moviestar[spatial]==0.9.0'
+```
+
+An extras-only install can leave 0.8.6 in place and still exit successfully.
+For a supported release that already has Scene Composer commands (0.9.0 or
+later), add only the missing libraries in the same environment:
+
+```bash
+python -m pip install 'moviestar[spatial]'
+```
+
+Honor explicit pins. Use `moviestar[spatial]==VERSION` for a compatible pinned
+release. If the pinned release lacks Scene Composer, explain the incompatibility
+and ask before changing the pin. Use `moviestar[spatial,transcribe]` with the
+same version selection when the workflow also needs local speech recognition.
+
+Check both the command and the libraries before retrying the requested edit:
+
+```bash
+python -m moviestar --version
+python -m moviestar composition model layouts
+python -c 'import av, numpy'
+```
+
+A ready `doctor` result covers FFmpeg readiness, not the Python imports, Node,
+or Chrome. Before spending time on a full export, render a representative
+still or short window. If setup is permitted, resolve missing dependencies and
+continue the requested workflow. If an installation needs permission, give
+the user the exact command and resume after setup.
 
 Confirm that `moviestar --version` reports v0.7.0 or newer before using v0.7
 commands.

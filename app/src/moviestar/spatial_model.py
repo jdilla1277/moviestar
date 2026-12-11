@@ -370,7 +370,7 @@ def validate_spatial_model(spec: dict) -> None:
 
 
 def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenance: bool = False,
-                         _identity_trace=None) -> dict:
+                         _identity_trace=None, _binding_targets: dict | None = None) -> dict:
     """Resolve a scene tree using current shared definitions and local bindings.
 
     The result carries stable occurrence paths and addressable diagnostics. A
@@ -492,7 +492,8 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
     def expand_nodes(nodes: list, path: list[str], inputs: dict,
                      required: set[str], reported: set[str],
                      ancestry: tuple[str, ...], edits: list[dict],
-                     input_requirements: dict[str, bool], dependencies: dict) -> list[dict]:
+                     input_requirements: dict[str, bool], dependencies: dict,
+                     binding_origins: dict[str, tuple[list[str], str] | None]) -> list[dict]:
         expanded = []
         for original in apply_child_edits(nodes, path, edits):
             node = deepcopy(original)
@@ -564,10 +565,22 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
                     item['content_provenance'] = {'input': name, 'required': input_requirements.get(name, False)}
                 if include_binding_provenance and declaration is not None:
                     item['content_provenance'] = {'input': declaration['name'], 'required': declaration.get('required', False)}
+                if _binding_targets is not None:
+                    if declaration is not None:
+                        _binding_targets[tuple(address)] = ("scene.bind", None, declaration["name"])
+                    elif isinstance(authored_content, dict) and isinstance(authored_content.get("input"), str):
+                        origin = binding_origins.get(authored_content["input"])
+                        if origin is not None:
+                            _binding_targets[tuple(address)] = ("input.bind", origin[0], origin[1])
+                        else:
+                            _binding_targets[tuple(address)] = ("apply", None, None)
+                    else:
+                        _binding_targets[tuple(address)] = ("apply", None, None)
                 if "children" in node or any(edit["op"] == "child_add" and reference_path(edit["path"]) == address
                                              for edit in edits):
                     item["children"] = expand_nodes(node.get("children", []), address, inputs,
-                                                    required, reported, ancestry, edits, input_requirements, dependencies)
+                                                    required, reported, ancestry, edits, input_requirements, dependencies,
+                                                    binding_origins)
                 expanded.append(item)
                 continue
             definition_id = node["definition_id"]
@@ -588,9 +601,16 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
             bindings = {}
             binding_requirements = {}
             child_dependencies = {}
+            child_origins: dict[str, tuple[list[str], str] | None] = {}
             declarations = _inputs(definition, f"spatial.definitions.{definition_id}")
             for name, declaration in declarations.items():
                 supplied = node.get("bindings", {}).get(name)
+                if not ancestry:
+                    child_origins[name] = (list(address), name)
+                elif isinstance(supplied, dict) and isinstance(supplied.get("forward"), str):
+                    child_origins[name] = binding_origins.get(supplied["forward"])
+                else:
+                    child_origins[name] = None
                 dependency = {'uses': 0, 'overrides': 0,
                               'content': declaration['type'] in {'video', 'image', 'text', 'caption'}}
                 child_dependencies[name] = [dependency]
@@ -611,7 +631,8 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
             reported_here: set[str] = set()
             item["children"] = expand_nodes(definition["children"], address, bindings,
                                             mandatory, reported_here,
-                                            (*ancestry, definition_id), [*local_edits, *edits], binding_requirements, child_dependencies)
+                                            (*ancestry, definition_id), [*local_edits, *edits], binding_requirements, child_dependencies,
+                                            child_origins)
             for name in mandatory:
                 value = bindings[name]
                 if (value is None or (isinstance(value, dict) and value.get("empty") is True)) and name not in reported_here:
@@ -622,7 +643,7 @@ def expand_spatial_scene(spec: dict, scene_id: str, *, include_binding_provenanc
         return expanded
 
     layout = scenes[scene_id]["layout"]
-    children = expand_nodes(layout["children"], [scene_id], {}, set(), set(), (), [], {}, {})
+    children = expand_nodes(layout["children"], [scene_id], {}, set(), set(), (), [], {}, {}, {})
     for address, name, dependency in pending_required:
         # A copied leaf contract has no assignment for a content input whose
         # consumers were all removed. Keep non-content requirements, and any
@@ -864,3 +885,274 @@ def _place_captions(spec: dict, nodes: list[dict], at_s: float, diagnostics: lis
             visit(node.get("children", []))
 
     visit(nodes)
+
+
+def _scene_dialogue_ranges(
+    project: dict, spec: dict, timeline: ResolvedProject
+) -> dict[str, dict]:
+    """Return each placed scene's audio-capable routed dialogue source and bounds."""
+    from moviestar.spec import parse_timecode_string
+
+    audio_capable_sources = {
+        source["id"]
+        for source in project.get("sources", [])
+        if isinstance(source, dict)
+        and isinstance(source.get("id"), str)
+        and bool(source.get("audio_codec"))
+    }
+
+    spans_by_scene: dict[str, list] = {}
+    for span in timeline.spans:
+        if span.scene_id:
+            spans_by_scene.setdefault(span.scene_id, []).append(span)
+
+    result: dict[str, dict] = {}
+    composition = spec.get("composition") or []
+    for scene_id, scene_spans in spans_by_scene.items():
+        first_span = scene_spans[0]
+        source_id = first_span.audio.source_id
+        if source_id is None or source_id not in audio_capable_sources:
+            continue
+        slices = [sl for span in scene_spans for sl in span.audio.slices]
+        if slices:
+            start_s, end_s = float(slices[0][0]), float(slices[-1][1])
+        elif first_span.audio.anchor_s is not None:
+            start_s = end_s = float(first_span.audio.anchor_s)
+        else:
+            authored = (
+                composition[first_span.scene_index]
+                if 0 <= first_span.scene_index < len(composition)
+                else {}
+            )
+            slot = next(
+                (item for item in authored.get("slots", []) if item.get("source") == source_id),
+                None,
+            )
+            if slot is None:
+                continue
+            start_s = parse_timecode_string(slot["source_from"], "slot.source_from")
+            end_s = parse_timecode_string(slot["source_to"], "slot.source_to")
+        result[scene_id] = {
+            "scene_name": first_span.scene_name,
+            "source_id": source_id,
+            "start_s": round(start_s, 12),
+            "end_s": round(end_s, 12),
+        }
+    return result
+
+
+def _alignment_tolerance_s(project: dict, asset_id: str, timeline: ResolvedProject) -> float:
+    """One frame on the coarser of source/output cadence, plus 1ms timecode rounding."""
+    rates: list[float] = []
+    if _finite_number(timeline.output_fps) and timeline.output_fps > 0:
+        rates.append(float(timeline.output_fps))
+    for source in project.get("sources", []):
+        if source.get("id") != asset_id:
+            continue
+        fps = source.get("fps")
+        if _finite_number(fps) and float(fps) > 0:
+            rates.append(float(fps))
+    fps = min(rates) if rates else 30.0
+    return (1.0 / fps) + 1e-3
+
+
+def spatial_video_sync_warnings(
+    project: dict,
+    old_spec: dict,
+    new_spec: dict,
+    *,
+    old_timeline: ResolvedProject | None = None,
+    new_timeline: ResolvedProject | None = None,
+) -> list[dict]:
+    """Warn when a scene start trim leaves a previously aligned spatial video out of sync.
+
+    Preserves independently timed cutaways (different asset, or same asset already
+    offset by more than one frame before the edit) and emits nothing for end-only
+    trims or reorders that keep dialogue and picture starts aligned.
+    """
+    from moviestar.resolved import ResolvedProjectError, resolve_project
+    from moviestar.spec import SpecValidationError
+    from moviestar.timecodes import format_timecode
+
+    old_spatial_scenes = (old_spec.get("spatial") or {}).get("scenes") or {}
+    new_spatial_scenes = (new_spec.get("spatial") or {}).get("scenes") or {}
+    if not old_spatial_scenes or not new_spatial_scenes:
+        return []
+
+    try:
+        if old_timeline is None:
+            old_timeline = resolve_project(project, old_spec)
+        if new_timeline is None:
+            new_timeline = resolve_project(project, new_spec)
+    except (ResolvedProjectError, SpecValidationError):
+        return []
+
+    if old_timeline.shape != "scenes" or new_timeline.shape != "scenes":
+        return []
+
+    old_dialogue = _scene_dialogue_ranges(project, old_spec, old_timeline)
+    new_dialogue = _scene_dialogue_ranges(project, new_spec, new_timeline)
+    source_durations = {
+        source["id"]: float(source["duration"]["seconds"])
+        for source in project.get("sources", [])
+        if isinstance(source, dict)
+        and isinstance(source.get("id"), str)
+        and isinstance(source.get("duration"), dict)
+        and _finite_number(source["duration"].get("seconds"))
+    }
+
+    def iter_video_nodes(nodes: list[dict]):
+        for node in nodes:
+            if node.get("type") == "video":
+                yield node
+            yield from iter_video_nodes(node.get("children") or [])
+
+    warnings: list[dict] = []
+    for scene_id, new_info in new_dialogue.items():
+        if scene_id not in new_spatial_scenes or scene_id not in old_spatial_scenes:
+            continue
+        old_info = old_dialogue.get(scene_id)
+        if old_info is None or old_info["source_id"] != new_info["source_id"]:
+            continue
+        if abs(new_info["start_s"] - old_info["start_s"]) <= TIMING_EPSILON_S:
+            continue
+        binding_targets: dict[tuple[str, ...], tuple[str, list[str] | None, str | None]] = {}
+        try:
+            expanded = expand_spatial_scene(
+                new_spec, scene_id, _binding_targets=binding_targets
+            )
+        except SpatialModelError:
+            continue
+
+        asset_id = new_info["source_id"]
+        tolerance_s = _alignment_tolerance_s(project, asset_id, new_timeline)
+        scene_name = new_info["scene_name"]
+        scene_label = (
+            f"{scene_name!r}"
+            if scene_name == scene_id
+            else f"{scene_name!r} (id {scene_id!r})"
+        )
+
+        for node in iter_video_nodes(expanded["children"]):
+            content = node.get("content")
+            if not isinstance(content, dict) or content.get("asset_id") != asset_id:
+                continue
+            source = content.get("source")
+            if source is None:
+                duration = source_durations.get(asset_id)
+                if duration is None:
+                    continue
+                pic_start_s, pic_end_s = 0.0, round(duration, 12)
+            else:
+                pic_start_s = round(float(source["start"]), 12)
+                pic_end_s = round(float(source["end"]), 12)
+
+            old_diff = abs(pic_start_s - old_info["start_s"])
+            new_diff = abs(pic_start_s - new_info["start_s"])
+            if old_diff > tolerance_s or new_diff <= tolerance_s:
+                continue
+
+            occurrence_path = list(node["occurrence_path"])
+            element_id = occurrence_path[-1]
+            path_str = "/".join(occurrence_path)
+            offset_s = round(pic_start_s - new_info["start_s"], 6)
+            direction = "behind" if offset_s < 0 else "ahead of"
+            pic_from = format_timecode(pic_start_s)["text"]
+            pic_to = format_timecode(pic_end_s)["text"]
+            dlg_from = format_timecode(new_info["start_s"])["text"]
+            dlg_to = format_timecode(new_info["end_s"])["text"]
+            suggested_end_s = (
+                new_info["end_s"]
+                if new_info["end_s"] > new_info["start_s"]
+                else round(new_info["start_s"] + 0.001, 12)
+            )
+            suggested_value = {
+                "asset_id": asset_id,
+                "source": {"start": new_info["start_s"], "end": suggested_end_s},
+            }
+
+            binding_kind, instance_path, input_name = binding_targets.get(
+                tuple(occurrence_path), ("apply", None, None)
+            )
+            if binding_kind == "scene.bind" and input_name is not None:
+                realign = {
+                    "method": "composition model edit",
+                    "request": {
+                        "op": "scene.bind",
+                        "target": {"scene_id": scene_id},
+                        "input": input_name,
+                        "value": suggested_value,
+                    },
+                }
+                hint = (
+                    f"Realign video element {element_id!r} by running "
+                    f"'moviestar composition model edit' with op 'scene.bind' for "
+                    f"scene {scene_id!r}, input {input_name!r}, and source "
+                    f"{dlg_from}-{dlg_to} (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+            elif binding_kind == "input.bind" and instance_path is not None and input_name is not None:
+                realign = {
+                    "method": "composition model edit",
+                    "request": {
+                        "op": "input.bind",
+                        "target": {"occurrence_path": instance_path},
+                        "input": input_name,
+                        "value": suggested_value,
+                    },
+                }
+                hint = (
+                    f"Realign video element {element_id!r} by running "
+                    f"'moviestar composition model edit' with op 'input.bind' on "
+                    f"target {'/'.join(instance_path)!r}, input {input_name!r}, "
+                    f"and source {dlg_from}-{dlg_to} (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+            else:
+                realign = {
+                    "method": "composition model apply",
+                    "occurrence_path": occurrence_path,
+                    "content": suggested_value,
+                }
+                hint = (
+                    f"Realign video element {element_id!r} ({path_str}) by updating "
+                    f"its content.source to {dlg_from}-{dlg_to} and applying with "
+                    f"'moviestar composition model apply' (inspect with "
+                    f"'moviestar composition model inspect {scene_id}')."
+                )
+
+            warnings.append(
+                {
+                    "code": "spatial_video_source_out_of_sync",
+                    "severity": "warning",
+                    "scene_id": scene_id,
+                    "scene": scene_name,
+                    "element_id": element_id,
+                    "occurrence_path": occurrence_path,
+                    "asset_id": asset_id,
+                    "picture_source": {
+                        "start_s": pic_start_s,
+                        "end_s": pic_end_s,
+                        "from": pic_from,
+                        "to": pic_to,
+                    },
+                    "dialogue_source": {
+                        "start_s": new_info["start_s"],
+                        "end_s": new_info["end_s"],
+                        "from": dlg_from,
+                        "to": dlg_to,
+                    },
+                    "previous_dialogue_source_start_s": old_info["start_s"],
+                    "offset_s": offset_s,
+                    "realign": realign,
+                    "message": (
+                        f"Scene {scene_label} video element {element_id!r} ({path_str}) "
+                        f"stays on source {pic_from}-{pic_to} ({pic_start_s:.3f}s) "
+                        f"while dialogue from {asset_id!r} now starts at {dlg_from} "
+                        f"({new_info['start_s']:.3f}s) — picture is "
+                        f"{abs(offset_s):.3f}s {direction} dialogue."
+                    ),
+                    "hint": hint,
+                }
+            )
+    return warnings

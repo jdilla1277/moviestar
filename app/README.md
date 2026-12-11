@@ -4,14 +4,13 @@
 
 Your agent loads one or many videos, fuzzy-searches the transcript, composes and shapes a timeline across multiple cameras, animates per-scene camera and layout motion, retimes footage, mixes source audio with voiceover and music, burns in captions with spoken-word highlighting, and renders with FFmpeg — or extracts any number of standalone clips in one pass. Editing commands return structured JSON. Source files are never modified — edits are described in a declarative spec and applied at render time.
 
-Version 0.8.6 keeps removed footage out of joined cuts, renders caption colors
-consistently, and measures loudness only within the requested range. Its remote
-CLI adds supplied transcripts, saved dialogue controls, exact-output inspections
-and reusable private render assets, with account-based limits on enabled services.
-See the [0.8.6 release notes](https://github.com/jdilla1277/moviestar/blob/v0.8.6/docs/releases/v0.8.6.md)
-for compatibility and service/enrollment limits. A client upgrade does not update
-an installed Cloud engine or enable a disabled operation. Developer-guide reads
-return Markdown by default; use `cloud docs show PAGE --json` for a JSON envelope.
+Version 0.9.0 adds editable local spatial scenes with layered footage, styled
+captions, reusable components and layout rules for different output shapes.
+Install `moviestar[spatial]` for local spatial rendering and review. See the
+[0.9.0 release notes](https://github.com/jdilla1277/moviestar/blob/v0.9.0/docs/releases/v0.9.0.md)
+for dependencies and compatibility. Cloud capabilities depend on the connected
+service and its installed engine. Developer-guide reads return Markdown by
+default; use `cloud docs show PAGE --json` for a JSON envelope.
 
 ## Quick start
 
