@@ -38,7 +38,11 @@ def _capability(command, endpoint, credential, action):
         _fail('edits_unavailable')
     if action and value.get(action + '_available') is not True:
         _fail('edits_unavailable')
-    return {**value, **({'rendering': body['rendering']} if isinstance(body.get('rendering'), dict) else {})}
+    return {
+        **value,
+        **({'rendering': body['rendering']} if isinstance(body.get('rendering'), dict) else {}),
+        **({'audio_inspection': body['audio_inspection']} if isinstance(body.get('audio_inspection'), dict) else {}),
+    }
 
 
 def _service_error(body, **extra):
@@ -158,6 +162,27 @@ def _normalize_proposal(proposal):
     return {**proposal, 'expected_base_revision': base.lower() if isinstance(base, str) else None, 'operation': op}
 
 
+def _source_controls_match_op(controls, operation):
+    for k, v in operation.items():
+        if k == 'type':
+            continue
+        if k in ('fade_in_ms', 'fade_out_ms'):
+            spec_k = 'fade_in' if k == 'fade_in_ms' else 'fade_out'
+            cv = controls.get(spec_k)
+            if type(v) is not int or type(cv) not in (int, float) or not math.isfinite(cv) or cv != v / 1000:
+                return False
+        elif k == 'muted':
+            if type(controls.get(k)) is not bool or controls[k] != v:
+                return False
+        elif k == 'gain_db':
+            cv = controls.get(k)
+            if type(v) not in (int, float) or type(cv) not in (int, float) or not math.isfinite(cv) or cv != v:
+                return False
+        else:
+            return False
+    return True
+
+
 def _track_matches_add(track, req_track):
     from moviestar.saved_edit_validation import format_ms_timecode
     try:
@@ -167,6 +192,8 @@ def _track_matches_add(track, req_track):
         source_to = None if req_track['source_to_ms'] is None else format_ms_timecode(req_track['source_to_ms'])
         fade_in = req_track['fade_in_ms'] / 1000
         fade_out = req_track['fade_out_ms'] / 1000
+        expected_loop = req_track.get('loop', False)
+        expected_ducking = req_track.get('ducking', None)
         return (isinstance(track, dict) and track.get('id') == req_track['id']
                 and track.get('kind') == req_track['kind']
                 and track.get('path') == f'asset:{asset_id}'
@@ -174,7 +201,8 @@ def _track_matches_add(track, req_track):
                 and track.get('source_to') == source_to
                 and type(track.get('gain_db')) in (int, float) and math.isfinite(track['gain_db']) and track['gain_db'] == req_track['gain_db']
                 and type(track.get('muted')) is bool and track['muted'] == req_track['muted']
-                and track.get('loop') is False and track.get('ducking') is None
+                and type(track.get('loop')) is bool and track['loop'] == expected_loop
+                and track.get('ducking') == expected_ducking
                 and type(track.get('fade_in')) in (int, float) and math.isfinite(track['fade_in']) and track['fade_in'] == fade_in
                 and type(track.get('fade_out')) in (int, float) and math.isfinite(track['fade_out']) and track['fade_out'] == fade_out)
     except (KeyError, TypeError, ValueError):
@@ -187,6 +215,48 @@ def _resolved_track_matches_add(res_track, spec_track, req_track):
             and res_track['placed_range']['from']['text'] == spec_track['at']
             and res_track['source_range']['from']['text'] == spec_track['source_from']
             and (spec_track['source_to'] is None or res_track['source_range']['to']['text'] == spec_track['source_to']))
+
+
+def _track_matches_patch(track, res_track, patch):
+    from moviestar.saved_edit_validation import format_ms_timecode
+    try:
+        if not isinstance(track, dict) or not _resolved_track_valid(res_track, track):
+            return False
+        for k, v in patch.items():
+            if k == 'kind':
+                if track.get('kind') != v:
+                    return False
+            elif k == 'at_ms':
+                if track.get('at') != format_ms_timecode(v) or res_track['placed_range']['from']['text'] != format_ms_timecode(v):
+                    return False
+            elif k == 'source_from_ms':
+                if track.get('source_from') != format_ms_timecode(v) or res_track['source_range']['from']['text'] != format_ms_timecode(v):
+                    return False
+            elif k == 'source_to_ms':
+                expected = None if v is None else format_ms_timecode(v)
+                if track.get('source_to') != expected:
+                    return False
+                if expected is not None and res_track['source_range']['to']['text'] != expected:
+                    return False
+            elif k == 'gain_db':
+                if type(track.get('gain_db')) not in (int, float) or not math.isfinite(track['gain_db']) or track['gain_db'] != v:
+                    return False
+            elif k in ('muted', 'loop'):
+                if type(track.get(k)) is not bool or track[k] != v:
+                    return False
+            elif k in ('fade_in_ms', 'fade_out_ms'):
+                spec_k = 'fade_in' if k == 'fade_in_ms' else 'fade_out'
+                tv = track.get(spec_k)
+                if type(tv) not in (int, float) or not math.isfinite(tv) or tv != v / 1000:
+                    return False
+            elif k == 'ducking':
+                if track.get('ducking') != v:
+                    return False
+            else:
+                return False
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _has_audio_dep(manifest, asset_id, reference_id):
@@ -212,15 +282,21 @@ def _audio_projection_valid(body, request):
                 and type(resolved['undo_remaining'])is int and resolved['undo_remaining']==projected_depth
                 and isinstance(spec['revisions'],list) and len(spec['revisions'])==projected_depth):
             return False
-        if normalized['operation'].get('type')=='audio_track_add':
+        op_type = normalized['operation'].get('type')
+        tracks=spec['audio_mix']['tracks'];rtracks=resolved['audio_mix']['tracks']
+        if op_type=='audio_track_add':
             req_track=normalized['operation']['track']
-            tracks=spec['audio_mix']['tracks'];rtracks=resolved['audio_mix']['tracks']
-            return (changes is True and len(tracks)==1 and len(rtracks)==1
-                    and _resolved_track_matches_add(rtracks[0],tracks[0],req_track)
+            return (changes is True and len(tracks)>=1 and len(rtracks)==len(tracks)
+                    and _resolved_track_matches_add(rtracks[-1],tracks[-1],req_track)
                     and _has_audio_dep(manifest,req_track['asset_id'],req_track['reference_id']))
-        return all(type(spec['audio_mix']['source_audio'][k]) is type(v) and spec['audio_mix']['source_audio'][k]==v
-                or type(v)in(int,float) and type(spec['audio_mix']['source_audio'][k])in(int,float) and spec['audio_mix']['source_audio'][k]==v
-                for k,v in normalized['operation'].items() if k!='type')
+        if op_type=='audio_track_update':
+            tid=normalized['operation']['track_id'];patch=normalized['operation']['patch']
+            idx=next((i for i,t in enumerate(tracks) if t.get('id')==tid),None)
+            return idx is not None and _track_matches_patch(tracks[idx],rtracks[idx],patch)
+        if op_type=='audio_track_remove':
+            tid=normalized['operation']['track_id']
+            return changes is True and all(t.get('id')!=tid for t in tracks) and all(t.get('id')!=tid for t in rtracks)
+        return _source_controls_match_op(spec['audio_mix']['source_audio'], normalized['operation'])
     except (KeyError,TypeError,ValueError):return False
 
 
@@ -234,7 +310,7 @@ def _response(status, body, project, validate, selected=None, request=None):
             or (current is not None and not saved)
             or body.get('status') != ('would_apply' if validate else 'opened' if saved else 'no_saved_edit')):
         _fail('invalid_response')
-    if validate and request and request['operation'].get('type') in ('audio_source','audio_track_add') and not _audio_projection_valid(body,request):
+    if validate and request and request['operation'].get('type') in ('audio_source','audio_track_add','audio_track_update','audio_track_remove') and not _audio_projection_valid(body,request):
         _fail('invalid_response')
     if validate:
         depth = body.get('current_undo_remaining')
@@ -273,18 +349,30 @@ def _confirmed_mutation(body, project, key, proposal):
         return False
     op_type = normalized['operation'].get('type')
     if revision is None:
-        return status=='unchanged' and op_type not in ('audio_source','audio_track_add')
+        return status=='unchanged' and op_type not in ('audio_source','audio_track_add','audio_track_update','audio_track_remove')
     if op_type=='audio_source':
         if not _saved_mix_read_valid(revision):return False
-        controls=revision['spec']['audio_mix']['source_audio']
-        if any(controls.get(k)!=v for k,v in normalized['operation'].items()if k!='type'):return False
+        if not _source_controls_match_op(revision['spec']['audio_mix']['source_audio'], normalized['operation']):return False
     elif op_type=='audio_track_add':
         if status!='committed' or not _saved_mix_read_valid(revision):return False
         req_track=normalized['operation'].get('track')
         tracks=revision['spec']['audio_mix']['tracks'];rtracks=revision['resolved']['audio_mix']['tracks']
-        if (len(tracks)!=1 or len(rtracks)!=1
-            or not _resolved_track_matches_add(rtracks[0],tracks[0],req_track)
+        if (len(tracks)<1 or len(rtracks)!=len(tracks)
+            or not _resolved_track_matches_add(rtracks[-1],tracks[-1],req_track)
             or not _has_audio_dep(revision.get('dependency_manifest'),req_track['asset_id'],req_track['reference_id'])):
+            return False
+    elif op_type=='audio_track_update':
+        if not _saved_mix_read_valid(revision):return False
+        tid=normalized['operation'].get('track_id');patch=normalized['operation'].get('patch')
+        tracks=revision['spec']['audio_mix']['tracks'];rtracks=revision['resolved']['audio_mix']['tracks']
+        idx=next((i for i,t in enumerate(tracks) if t.get('id')==tid),None)
+        if idx is None or not _track_matches_patch(tracks[idx],rtracks[idx],patch):
+            return False
+    elif op_type=='audio_track_remove':
+        if status!='committed' or not _saved_mix_read_valid(revision):return False
+        tid=normalized['operation'].get('track_id')
+        tracks=revision['spec']['audio_mix']['tracks'];rtracks=revision['resolved']['audio_mix']['tracks']
+        if any(t.get('id')==tid for t in tracks) or any(t.get('id')==tid for t in rtracks):
             return False
     return (isinstance(revision,dict) and isinstance(revision.get('id'),str) and bool(_UUID.fullmatch(revision['id']))
             and isinstance(revision.get('spec'),dict) and isinstance(revision.get('resolved'),dict)
@@ -299,8 +387,9 @@ def register_edits(cloud):
         Owned personal projects with ready owned video references (and attached
         ready owned audio references). An unsaved baseline is labelled
         explicitly; it is not a saved revision. Saved audio mixes support
-        gain/mute dry runs. Separately enabled source gain/mute and placed-track
-        (audio_track_add) saves use apply, alongside trim/undo. Use
+        gain/mute/fade dry runs and layered track edits. Separately enabled
+        source controls and layered tracks (audio_track_add, audio_track_update,
+        audio_track_remove) save via apply, alongside trim/undo. Use
         show --revision for exact older state.
         Saved instructions are verified by read-back; rendering is separate.
         These commands do not select or modify a local project.
@@ -352,7 +441,7 @@ def register_edits(cloud):
     @click.argument('project_id')
     @click.option('--request','request_file',required=True,type=click.Path(path_type=Path),help='JSON body, at most 4096 bytes; use source IDs from edits show.')
     def validate(project_id,request_file):
-        """Check a proposed trim, source audio patch or placed track without saving.
+        """Check a proposed trim, source audio patch or layered track edit without saving.
 
         Body: {"contract_version":"cloud-editing-v1",
         "expected_base_revision":null,"operation":{"type":"trim",
@@ -365,12 +454,16 @@ def register_edits(cloud):
         saved_candidate means derived from saved state, not saved itself.
         would_apply with changes:false is a no-op: no extra projected undo entry.
         For a saved mix, use its current_revision as expected_base_revision and
-        operation {"type":"audio_source","gain_db":-6} or muted:true/false.
+        operation {"type":"audio_source","gain_db":-6,"fade_in_ms":250,
+        "fade_out_ms":250} or muted:true/false.
         For an unsaved baseline (expected_base_revision:null) or saved mix,
         operation {"type":"audio_track_add","track":{id,kind,asset_id,
         reference_id,at_ms,source_from_ms,source_to_ms,gain_db,muted,
-        fade_in_ms,fade_out_ms}} places a ready owned audio reference attached
-        to the project.
+        fade_in_ms,fade_out_ms,loop?,ducking?}} places a ready owned audio
+        reference (up to 32 tracks; repeated assets, looping and speech ducking
+        supported). On a saved mix, {"type":"audio_track_update","track_id":...,
+        "patch":{...}} revises a track in place and {"type":"audio_track_remove",
+        "track_id":...} removes a track not referenced by another track's ducking.
         Source controls affect routed dialogue, not camera selection; omitted
         controls, tracks, fades and timing are preserved. Inspect candidate
         audio_mix and routing, then show again to confirm unchanged saved state.
@@ -379,7 +472,7 @@ def register_edits(cloud):
 
     @edits.command('apply')
     @click.argument('project_id')
-    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, audio_source, audio_track_add, or undo.')
+    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, audio_source, audio_track_add/update/remove, or undo.')
     @click.option('--recover',is_flag=True,help='Resend the exact pending request and retained key after an uncertain response.')
     @click.option('--idempotency-key',help='Optional explicit retained key; normally generated and saved before sending.')
     @click.option('--abandon-pending',is_flag=True,help='Archive the pending key/body and stop automatic retry locally. Does not undo/cancel a possible server commit.')
@@ -388,14 +481,14 @@ def register_edits(cloud):
 
         Read and validate first. Use the current revision as expected_base_revision,
         or null before the first save. Undo body operation is {"type":"undo"}.
-        Audio operation {"type":"audio_source","gain_db":-6} or muted:true/false
-        requires separate service/account enrollment and one saved owned video
-        (with at most one fixed-time placed track). Placing one fixed-time track
-        uses {"type":"audio_track_add","track":{...}} with separate enrollment,
-        no preexisting added tracks, and an attached ready owned audio reference
-        (on an unsaved baseline or saved mix); looping, ducking and scene
-        attachment are not supported yet. Omitted settings and source routing
-        stay unchanged.
+        Audio operation {"type":"audio_source","gain_db":-6,"fade_in_ms":250,
+        "fade_out_ms":250} or muted:true/false requires separate service/account
+        enrollment on one saved owned video. Layered track saves
+        (audio_track_add, audio_track_update, audio_track_remove) require
+        separate audio-track enrollment and attached ready owned audio references
+        (up to 32 tracks, repeated assets, looping and speech ducking); scene
+        attachment requires Cloud scene compositions and is not supported yet.
+        Omitted settings and source routing stay unchanged.
         A second trim uses the current edited source clock. On a lost response,
         run apply PROJECT_ID --recover; do not refresh the base or invent a key.
         A confirmed command reports saved ranges and exact revision. Its

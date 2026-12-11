@@ -68,7 +68,7 @@ jobs:
           echo "4426a94dd2c814945456600c8adfc402bee65ec14a70e8c531ec9a2cd651da7b  $RUNNER_TEMP/ffmpeg-7.0.tar.xz" | sha256sum --check
           tar -xf "$RUNNER_TEMP/ffmpeg-7.0.tar.xz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/ffmpeg-7.0"
-          ./configure --disable-autodetect --disable-network --disable-doc --disable-debug --disable-everything --enable-ffmpeg --enable-ffprobe --enable-protocol=file,pipe --enable-demuxer=rawvideo,mov --enable-muxer=mp4 --enable-decoder=rawvideo,h264 --enable-encoder=libx264 --enable-libx264 --enable-gpl --enable-filter=trim,setpts,setsar,settb,interleave,pad,concat,scale,fps,tpad,format,null,select --enable-parser=h264 --enable-bsf=h264_mp4toannexb
+          ./configure --disable-autodetect --disable-network --disable-doc --disable-debug --disable-everything --enable-ffmpeg --enable-ffprobe --enable-protocol=file,pipe --enable-demuxer=rawvideo,mov,concat --enable-muxer=mp4 --enable-decoder=rawvideo,h264 --enable-encoder=libx264 --enable-libx264 --enable-gpl --enable-filter=trim,setpts,setsar,settb,interleave,pad,concat,scale,fps,tpad,format,null,select --enable-parser=h264 --enable-bsf=h264_mp4toannexb
           make -j2 ffmpeg ffprobe
           echo "$RUNNER_TEMP/ffmpeg-7.0" >> "$GITHUB_PATH"
           ./ffmpeg -version
@@ -122,9 +122,10 @@ jobs:
   test:
     # Keep the OS/distro FFmpeg policy explicit as ubuntu-latest migrates.
     runs-on: ubuntu-26.04
-    # Main plus spatial now exceeds the former 25-minute budget. Individual
-    # edit, playback and memory acceptance gates retain their own bounds.
-    timeout-minutes: 40
+    # The full suite reached 92% when run 47441378832 hit the 40-minute
+    # whole-job limit. Allow setup plus the complete suite to finish;
+    # individual edit, playback, request and memory bounds stay unchanged.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -431,6 +432,8 @@ jobs:
         with:
           name: native-pip-playback-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/native-pip/test_actual_pip_*/browser/*.json
+            ${{ runner.temp }}/native-pip/test_pip_trim_holds_*/browser/boundary*
             ${{ runner.temp }}/native-pip/test_independent_audio_*/browser/*.json
             ${{ runner.temp }}/native-pip/test_independent_audio_*/browser/*.wav
             ${{ runner.temp }}/native-pip/test_two_tracks_*/browser/*.json

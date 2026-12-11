@@ -152,14 +152,19 @@ audio cannot be judged from still frames.
   and ducking only when the request calls for them.
 - For complex mixes, use `audio dump`, edit the JSON, then run `audio set
   audio.json --dry-run` before applying.
-- For a one-source mix with at most one fixed-time track, use local `audio inspect
-  --from 12 --to 14 --out section.wav` to audition/measure without rendering
-  pictures; save stdout to retain the report. Full audio is processed before
-  cropping, so its observed cost covers more than the selected window. This
-  profile rejects compositions, looping/ducking and unqualified pacing. Every
-  local invocation executes anew against current spec/input fingerprints.
-  Its PCM measurements do not certify final AAC loudness or peak compliance;
-  no new hosted inspection availability is implied.
+- For single-source mixes (including single-source scene compositions with
+  overlapping or repeated tracks, fades, looping, ducking, and scene-attached
+  tracks), use local `audio inspect --from 12 --to 14 --out section.wav` to
+  audition and measure without rendering pictures; save stdout to retain the
+  report. Pass `--solo LAYER_ID` (`source` or a track ID) to audition one
+  layer's isolated post-effects signal (including ducking driven by other
+  layers) while the report still covers all layers and `final_mix`. Full audio
+  is processed before cropping so compressor/ducking history, loop phase, and
+  limiter lookahead match the complete mix, so observed cost covers more than
+  the selected window. Multi-source routing and paced/held audio are rejected
+  explicitly. Every local invocation executes anew against current spec/input
+  fingerprints, and PCM measurements do not certify final AAC loudness or peak
+  compliance.
 - Use `watch --loudness-report` on a representative result-time window or
   `export --loudness-report` for the complete deliverable. Loudness metrics do
   not replace listening when subjective balance matters.

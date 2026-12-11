@@ -14,9 +14,10 @@ def test_probe_counts_decoded_frames_through_encode_and_assembly(tmp_path):
     from moviestar.spatial_ffmpeg_health import probe_spatial_encoding
     report = probe_spatial_encoding('x264', directory=tmp_path)
     assert report['status'] == 'passed', report
-    assert [s['actual_frames'] for s in report['stages']] == [90, 180]
+    assert [s['name'] for s in report['stages']] == ['scene_encode', 'assembly', 'stream_copy_assembly']
+    assert [s['actual_frames'] for s in report['stages']] == [90, 180, 91]
     # Independent decoder oracle, rather than trusting the probe's counters.
-    for name, count in [('scene.mp4', 90), ('assembled.mp4', 180)]:
+    for name, count in [('scene.mp4', 90), ('assembled.mp4', 180), ('stream_copied.mp4', 91)]:
         with av.open(str(tmp_path / name)) as source:
             frames = list(source.decode(video=0))
         assert len(frames) == count
@@ -244,3 +245,22 @@ def test_temporary_cleanup_error_does_not_hide_encode_failure(monkeypatch, tmp_p
     assert result['status'] == 'failed'
     assert result['error'] == 'primary encoder failure'
     assert result['temporary_storage_error'] == 'cleanup failed'
+
+
+def test_probe_detects_bframe_editlist_drift_in_stream_copy_assembly(tmp_path, monkeypatch):
+    import moviestar.spatial_ffmpeg_health as health
+
+    run = health._run
+
+    def drop_bf0(command, **kwargs):
+        command = list(command)
+        if command[0] == 'ffmpeg' and '-bf' in command:
+            idx = command.index('-bf')
+            del command[idx:idx + 2]
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(health, '_run', drop_bf0)
+    report = health.probe_spatial_encoding('x264', directory=tmp_path)
+    assert report['status'] == 'failed'
+    assert report['stages'][-1]['name'] == 'stream_copy_assembly'
+    assert report['stages'][-1]['timestamps_match'] is False

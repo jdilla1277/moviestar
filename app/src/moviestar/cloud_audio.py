@@ -1,0 +1,358 @@
+"""Exact-version Cloud audio-only inspection; ordinary local audio inspect stays local."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+from http.client import HTTPException
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener
+
+import click
+
+from moviestar import cloud as service
+from moviestar.account import _NoRedirectHandler
+from moviestar.cloud_creation_state import CreationBusy, CreationStateError, creation_request
+from moviestar.timecodes import parse_timecode
+
+PROFILE = 'audio-inspection-pcm-v1'
+_HASH = re.compile(r'^[a-f0-9]{64}$')
+_MAX_MS = 9007199254740991
+
+
+def fail(code, message, **fields):
+    click.echo(json.dumps({
+        'error': {
+            'code': code,
+            'message': message,
+            'details': {},
+            'retryable': code in ('submission_unconfirmed', 'audio_inspection_unavailable', 'queue_busy'),
+        },
+        **fields,
+    }, indent=2))
+    raise click.exceptions.Exit(1)
+
+
+def checked(status, body, **fields):
+    if status in (200, 202):
+        return
+    error = body.get('error')
+    if (isinstance(error, dict) and set(error) == {'code', 'message', 'details', 'retryable'}
+            and isinstance(error['code'], str) and isinstance(error['message'], str)
+            and isinstance(error['details'], dict) and type(error['retryable']) is bool):
+        click.echo(json.dumps({
+            'error': error,
+            **({'request_id': body['request_id']} if isinstance(body.get('request_id'), str) else {}),
+            **fields,
+        }, indent=2))
+        raise click.exceptions.Exit(1)
+    fail('audio_inspection_unavailable', 'Reopen the same IDs; no new audio inspection was requested.', **fields)
+
+
+def ids(*values):
+    if any(not isinstance(v, str) or not service._UUID.fullmatch(v) for v in values):
+        fail('invalid_request', 'Use the exact project, saved revision or audio inspection job UUIDs.')
+    return [v.lower() for v in values]
+
+
+def parse_result_ms(value, label):
+    try:
+        seconds = parse_timecode(str(value))
+    except Exception:
+        fail('invalid_request', f'Use non-negative seconds or timecode with millisecond precision for {label}.')
+    if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        fail('invalid_request', f'Use non-negative seconds or timecode for {label}.')
+    exact = seconds * 1000.0
+    ms = int(round(exact))
+    if abs(exact - ms) > 1e-6 or not 0 <= ms <= _MAX_MS:
+        fail('invalid_request', f'{label} must resolve to an exact integer millisecond value.')
+    return ms
+
+
+def valid_artifact_summary(value):
+    if not isinstance(value, dict):
+        return False
+    return (value.get('content_type') == 'audio/wav'
+            and value.get('codec') == 'pcm_f32le'
+            and value.get('sample_rate') == 48000
+            and value.get('channels') == 2
+            and type(value.get('sample_count')) is int and value['sample_count'] >= 1
+            and type(value.get('size_bytes')) is int and 44 <= value['size_bytes'] <= _MAX_MS
+            and isinstance(value.get('sha256'), str) and _HASH.fullmatch(value['sha256']) is not None)
+
+
+def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms=None):
+    if not isinstance(value, dict):
+        return False
+    if (not isinstance(value.get('id'), str) or not service._UUID.fullmatch(value['id'])
+            or value.get('project_id') != project or (job is not None and value['id'] != job)):
+        return False
+    if (not isinstance(value.get('revision_id'), str) or not service._UUID.fullmatch(value['revision_id'])
+            or (revision is not None and value['revision_id'] != revision)):
+        return False
+    if value.get('profile') != PROFILE:
+        return False
+    req = value.get('request')
+    if (not isinstance(req, dict) or req.get('revision_id') != value['revision_id']
+            or req.get('profile') != PROFILE
+            or type(req.get('from_ms')) is not int or type(req.get('to_ms')) is not int
+            or not 0 <= req['from_ms'] < req['to_ms'] <= _MAX_MS):
+        return False
+    if from_ms is not None and req['from_ms'] != from_ms:
+        return False
+    if to_ms is not None and req['to_ms'] != to_ms:
+        return False
+    state = value.get('state')
+    if state not in ('queued', 'running', 'succeeded', 'failed', 'cancelled'):
+        return False
+    if state == 'succeeded':
+        return valid_artifact_summary(value.get('artifact'))
+    return value.get('artifact') is None
+
+
+def _same_origin(left, right):
+    return (left.scheme, left.netloc) == (right.scheme, right.netloc)
+
+
+def _storage_target(url, connected):
+    local = (connected.scheme == 'http' and connected.hostname in ('localhost', '127.0.0.1', '::1')
+             and _same_origin(url, connected))
+    return ((local or (url.scheme == 'https' and url.hostname
+                       and url.hostname.endswith('.r2.cloudflarestorage.com') and url.port in (None, 443)))
+            and not (url.username or url.password or url.fragment))
+
+
+def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
+    job = body['job']
+    report = body.get('report')
+    artifact = job['artifact']
+    if (not isinstance(report, dict)
+            or not isinstance(report.get('artifact'), dict)
+            or report['artifact'].get('sha256') != artifact['sha256']
+            or report['artifact'].get('size_bytes') != artifact['size_bytes']):
+        fail('invalid_response', 'The audio inspection report did not match the verified WAV artifact identity.')
+
+    target_dir = out_dir.expanduser().absolute()
+    if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
+        fail('destination_exists', 'Choose a directory path for --out-dir; existing files are never overwritten.')
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        fail('destination_unavailable', 'Could not prepare --out-dir. Choose a writable directory.')
+    wav_path = target_dir / 'section.wav'
+    report_path = target_dir / 'report.json'
+    if os.path.lexists(wav_path) or os.path.lexists(report_path):
+        fail('destination_exists', 'section.wav or report.json already exists in --out-dir; existing files are never overwritten.')
+
+    status, dl = service._request(
+        endpoint + f'/projects/{project_id}/audio-inspections/{job_id}/download',
+        credential,
+        payload={},
+    )
+    checked(status, dl)
+    grant = dl.get('download')
+    if (dl.get('project_id') != project_id or dl.get('revision_id') != job['revision_id']
+            or dl.get('content_type') != 'audio/wav'
+            or dl.get('size_bytes') != artifact['size_bytes']
+            or dl.get('sha256') != artifact['sha256']
+            or not isinstance(grant, dict) or grant.get('method') != 'GET'
+            or grant.get('required_headers') != {}
+            or not isinstance(grant.get('url'), str) or not isinstance(grant.get('expires_at'), str)):
+        fail('invalid_response', 'The audio inspection download grant did not match the verified WAV artifact.')
+
+    connected = urlsplit(endpoint)
+    wav_temp = None
+    report_temp = None
+    wav_linked = False
+    try:
+        parsed_url = urlsplit(grant['url'])
+        expires = datetime.fromisoformat(grant['expires_at'].replace('Z', '+00:00'))
+        if expires.utcoffset() is None or not 0 < (expires - datetime.now(timezone.utc)).total_seconds() <= 604800 + 60:
+            raise ValueError('Expired or invalid grant')
+        if not _storage_target(parsed_url, connected):
+            raise ValueError('Invalid private storage URL')
+
+        fd, wav_name = tempfile.mkstemp(prefix='.audio-inspection-', suffix='.wav.part', dir=target_dir)
+        wav_temp = Path(wav_name)
+        sha = hashlib.sha256()
+        size = 0
+        header = bytearray()
+        req = Request(grant['url'])
+        with os.fdopen(fd, 'wb') as out_stream, build_opener(_NoRedirectHandler()).open(req, timeout=120) as response:
+            if response.status != 200 or response.headers.get_content_type() != 'audio/wav':
+                raise ValueError('Unexpected audio transfer')
+            length = response.headers.get('Content-Length')
+            if length is not None and length != str(artifact['size_bytes']):
+                raise ValueError('Unexpected audio length')
+            while chunk := response.read(65536):
+                size += len(chunk)
+                if size > artifact['size_bytes']:
+                    raise ValueError('Audio transfer exceeded verified size')
+                if len(header) < 12:
+                    header.extend(chunk[:12 - len(header)])
+                sha.update(chunk)
+                out_stream.write(chunk)
+            out_stream.flush()
+            os.fsync(out_stream.fileno())
+        if (size != artifact['size_bytes'] or sha.hexdigest() != artifact['sha256']
+                or len(header) < 12 or bytes(header[:4]) not in (b'RIFF', b'RF64')
+                or bytes(header[8:12]) != b'WAVE'):
+            raise ValueError('Audio verification failed')
+
+        rfd, report_name = tempfile.mkstemp(prefix='.audio-inspection-', suffix='.json.part', dir=target_dir)
+        report_temp = Path(report_name)
+        report_bytes = (json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n').encode('utf-8')
+        with os.fdopen(rfd, 'wb') as rep_stream:
+            rep_stream.write(report_bytes)
+            rep_stream.flush()
+            os.fsync(rep_stream.fileno())
+
+        os.link(wav_temp, wav_path)
+        wav_linked = True
+        os.link(report_temp, report_path)
+        return {'wav': str(wav_path), 'report': str(report_path)}
+    except FileExistsError:
+        if wav_linked:
+            wav_path.unlink(missing_ok=True)
+        fail('destination_exists', 'section.wav or report.json appeared before publication; existing files are never overwritten.')
+    except (HTTPError, URLError, HTTPException, OSError, ValueError):
+        if wav_linked:
+            wav_path.unlink(missing_ok=True)
+        fail('download_failed', 'The verified WAV or report could not be saved. Reopen the same job ID to retry without creating new work.')
+    finally:
+        for temp_path in (wav_temp, report_temp):
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def register_audio(cloud):
+    @cloud.group()
+    def audio():
+        """Inspect and audition saved Cloud audio mixes without rendering video."""
+
+    @audio.command('inspect')
+    @click.argument('project_id')
+    @click.option('--revision', required=True, help='Exact immutable saved revision; never inferred from latest.')
+    @click.option('--from', 'from_tc', required=True, help='Start on the finished-video result clock (seconds or timecode).')
+    @click.option('--to', 'to_tc', required=True, help='Exclusive end on the finished-video result clock (seconds or timecode).')
+    @click.option('--dry-run', is_flag=True, help='Plan execution from saved metadata only; no processing, measurements, job or reservation.')
+    @click.option('--idempotency-key', help='Retain on retries. Generated and saved before sending if omitted. Not valid with --dry-run.')
+    def inspect_cmd(project_id, revision, from_tc, to_tc, dry_run, idempotency_key):
+        """Measure and audition a section of an exact saved Cloud revision.
+
+        Processes full authored audio before cropping to --from/--to so limiter
+        and fade state match the whole mix; no video frames render. Layer metrics
+        are post-effects/pre-sum and combined PCM is stereo 48 kHz float WAV
+        before final mastering/AAC encoding.
+
+        Use --dry-run to validate the exact revision and window with zero bytes,
+        jobs or usage reservations. Real submissions return a durable job; poll
+        and download with 'moviestar cloud audio inspect-show PROJECT JOB'.
+        After an uncertain reply, repeat the identical command/key.
+        """
+        project_id, revision = ids(project_id, revision)
+        from_ms = parse_result_ms(from_tc, '--from')
+        to_ms = parse_result_ms(to_tc, '--to')
+        if not 0 <= from_ms < to_ms:
+            fail('invalid_request', 'Use a result-time window with 0 <= --from < --to.')
+        if dry_run and idempotency_key is not None:
+            fail('invalid_request', 'Dry-run planning creates no durable job and does not accept --idempotency-key.')
+        if idempotency_key is not None and not service._KEY.fullmatch(idempotency_key):
+            fail('invalid_request', 'Use a retry key containing 1–128 letters, digits, underscores or hyphens.')
+
+        endpoint, credential = service._connection('cloud audio inspect')
+        intent = {'revision_id': revision, 'from_ms': from_ms, 'to_ms': to_ms, 'profile': PROFILE}
+
+        if dry_run:
+            url = endpoint + f'/projects/{project_id}/audio-inspections/validate'
+            status, body = service._request(url, credential, payload=intent, timeout=30)
+            checked(status, body)
+            if (body.get('status') != 'would_process' or body.get('project_id') != project_id
+                    or body.get('revision_id') != revision or body.get('measurements') is not None):
+                fail('invalid_response', 'The service returned an incompatible audio inspection validation response.')
+            click.echo(json.dumps(body, indent=2))
+            return
+
+        url = endpoint + f'/projects/{project_id}/audio-inspections'
+        try:
+            with creation_request(url, credential, json.dumps(intent, sort_keys=True), idempotency_key) as pending:
+                pending.save()
+                status, body = service._request(url, credential, payload=intent, key=pending.key, timeout=270)
+                recovery = (f'moviestar cloud audio inspect {project_id} --revision {revision} '
+                            f'--from {from_tc} --to {to_tc} --idempotency-key {pending.key}')
+                if status not in (200, 202):
+                    if status == 0 or status >= 500:
+                        fail('submission_unconfirmed',
+                             'The outcome is unknown. Retry this exact command/key to recover the original audio inspection job.',
+                             idempotency_key=pending.key, recovery_command=recovery)
+                    if isinstance(body.get('error'), dict) and body['error'].get('code') == 'idempotency_conflict':
+                        checked(status, body, idempotency_key=pending.key,
+                                hint='Recover the original project/revision/window/key. Use a new key only to deliberately request different work.')
+                    checked(status, body, idempotency_key=pending.key, recovery_command=recovery)
+                if (body.get('status') != 'accepted' or body.get('idempotency_key') != pending.key
+                        or type(body.get('replayed')) is not bool
+                        or not valid_audio_job(body.get('job'), project_id, revision=revision, from_ms=from_ms, to_ms=to_ms)):
+                    fail('submission_unconfirmed',
+                         'No matching durable receipt was confirmed. Retain this revision/window/key and retry.',
+                         idempotency_key=pending.key, recovery_command=recovery)
+                click.echo(json.dumps(body, indent=2))
+        except (CreationBusy, CreationStateError):
+            fail('request_state_unavailable', 'Preserve the existing retry key and repair local request state before retrying.')
+
+    @audio.command('inspect-show')
+    @click.argument('project_id')
+    @click.argument('job_id')
+    @click.option('--out-dir', type=click.Path(path_type=Path), help='Download verified section.wav and report.json into this directory; never overwrites.')
+    def inspect_show(project_id, job_id, out_dir):
+        """Reopen or poll a durable audio inspection job without creating work.
+
+        When succeeded, exposes the exact revision, structured report and verified
+        WAV metadata. Pass --out-dir to download section.wav and report.json after
+        verifying exact byte length, WAV header and SHA-256.
+        """
+        project_id, job_id = ids(project_id, job_id)
+        endpoint, credential = service._connection('cloud audio inspect-show')
+        status, body = service._request(endpoint + f'/projects/{project_id}/audio-inspections/{job_id}', credential)
+        checked(status, body)
+        if (not valid_audio_job(body.get('job'), project_id, job=job_id)
+                or body.get('revision_id') != body['job']['revision_id']):
+            fail('invalid_response', 'Reopen the original project/job IDs; response identities were inconsistent.')
+        if out_dir is None:
+            click.echo(json.dumps(body, indent=2))
+            return
+        job = body['job']
+        if job['state'] in ('failed', 'cancelled'):
+            fallback = 'audio_inspection_cancelled' if job['state'] == 'cancelled' else 'audio_inspection_failed'
+            fail(job.get('failure_code') or fallback,
+                 'This audio inspection job ended without an artifact. Review the failure before deliberately requesting new work.',
+                 job=job)
+        if job['state'] != 'succeeded':
+            fail('inspection_not_ready', 'Poll these same IDs until the audio inspection job succeeds.', job=job)
+        saved = _save_outputs(project_id, job_id, body, out_dir, endpoint, credential)
+        click.echo(json.dumps({**body, 'files_saved': True, 'saved_files': saved}, indent=2))
+
+    @audio.command('inspect-cancel')
+    @click.argument('project_id')
+    @click.argument('job_id')
+    def inspect_cancel(project_id, job_id):
+        """Fence an unfinished audio inspection job without changing saved edits."""
+        project_id, job_id = ids(project_id, job_id)
+        endpoint, credential = service._connection('cloud audio inspect-cancel')
+        status, body = service._request(
+            endpoint + f'/projects/{project_id}/audio-inspections/{job_id}/cancel',
+            credential,
+            payload={},
+        )
+        checked(status, body)
+        if not valid_audio_job(body.get('job'), project_id, job=job_id):
+            fail('invalid_response', 'Reopen the same audio inspection job to confirm cancellation.')
+        click.echo(json.dumps(body, indent=2))

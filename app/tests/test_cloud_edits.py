@@ -509,6 +509,68 @@ def test_help_documents_audio_track_add():
     for action in ('validate','apply'):
         text=' '.join(CliRunner().invoke(cli,['cloud','edits',action,'--help']).output.split())
         assert 'audio_track_add' in text
+        assert 'audio_track_update' in text
+        assert 'audio_track_remove' in text
+
+
+def test_layered_audio_source_fades_track_add_update_remove_client_verification(remote, tmp_path):
+    from moviestar.spec import empty_spec
+    from moviestar.saved_edit_validation import prepare_saved_edit
+    from moviestar.cloud_edits import _confirmed_mutation
+    video='00000000-0000-4000-8000-000000000021';audio='00000000-0000-4000-8000-000000000022'
+    vref='00000000-0000-4000-8000-000000000031';aref='00000000-0000-4000-8000-000000000032'
+    sources=[{'source_id':'speaker','asset_id':video,'media':{'duration_ms':20000,'width':640,'height':360,'audio_codec':'aac'}}]
+    audio_assets=[{'asset_id':audio,'media':{'duration_ms':10000,'audio_codec':'pcm_s16le','sample_rate':48000,'channels':1}}]
+    deps=[{'role':'source','source_id':'speaker','asset_id':video,'reference_id':vref,'reference_kind':'account_asset','transcript_version_id':None},
+          {'role':'audio_track','asset_id':audio,'reference_id':aref,'reference_kind':'account_asset','transcript_version_id':None}]
+    base_rev='00000000-0000-4000-8000-000000000101'
+    next_rev='00000000-0000-4000-8000-000000000102'
+
+    # Start from a 1-track saved spec, then add a 2nd looping/ducked track, update it, fade source, and remove it.
+    s0 = empty_spec([{'id':'speaker','path':'asset:'+video}])
+    s1 = prepare_saved_edit(sources, s0, _track_add_request(None, audio, aref)['operation'], audio_assets=audio_assets)['candidate_spec']
+    add2_req = {'contract_version':'cloud-editing-v1','expected_base_revision':base_rev,
+                'operation':{'type':'audio_track_add','track':{'id':'bed','kind':'music','asset_id':audio,'reference_id':aref,
+                             'at_ms':0,'source_from_ms':0,'source_to_ms':4000,'gain_db':-12,'muted':False,
+                             'fade_in_ms':500,'fade_out_ms':1000,'loop':True,'ducking':{'under':['source','narration'],'preset':'speech'}}}}
+    p2 = prepare_saved_edit(sources, s1, add2_req['operation'], audio_assets=audio_assets)
+    upd_req = {'contract_version':'cloud-editing-v1','expected_base_revision':next_rev,
+               'operation':{'type':'audio_track_update','track_id':'bed','patch':{'gain_db':-15,'fade_in_ms':750,'ducking':{'under':['source'],'preset':'speech'}}}}
+    p3 = prepare_saved_edit(sources, p2['candidate_spec'], upd_req['operation'], audio_assets=audio_assets)
+    src_req = {'contract_version':'cloud-editing-v1','expected_base_revision':next_rev,
+               'operation':{'type':'audio_source','gain_db':-2,'fade_in_ms':300,'fade_out_ms':400}}
+    p4 = prepare_saved_edit(sources, p3['candidate_spec'], src_req['operation'], audio_assets=audio_assets)
+    rem_req = {'contract_version':'cloud-editing-v1','expected_base_revision':next_rev,
+               'operation':{'type':'audio_track_remove','track_id':'bed'}}
+    p5 = prepare_saved_edit(sources, p4['candidate_spec'], rem_req['operation'], audio_assets=audio_assets)
+
+    _, response, _ = remote
+    for idx, (req, prep, rev_base) in enumerate([(add2_req, p2, base_rev), (upd_req, p3, next_rev), (src_req, p4, next_rev), (rem_req, p5, next_rev)]):
+        response.clear()
+        response.update(contract_version='cloud-editing-v1', project_id=P, status='would_apply',
+            current_revision=rev_base, changes=prep['changes'], current_undo_remaining=prep['current_undo_remaining'],
+            changed_fields=prep['changed_fields'], normalized_request=req,
+            candidate={'origin':'saved_candidate','spec':prep['candidate_spec'],'dependency_manifest':deps},
+            projected_resolved=prep['projected_resolved'],
+            effects={'saved_revisions':0,'activity_events':0,'processing_jobs':0,'customer_usage':0})
+        f = tmp_path / f'req-{idx}.json'; f.write_text(json.dumps(req))
+        res = CliRunner().invoke(cli, ['cloud', 'edits', 'validate', P, '--request', str(f)])
+        assert res.exit_code == 0, f'{idx}: {res.output}'
+        body = {'contract_version':'cloud-editing-v1','project_id':P,'current_revision':next_rev,
+                'revision':{'id':next_rev,'spec':prep['candidate_spec'],'resolved':prep['projected_resolved'],'dependency_manifest':deps},
+                'status':'committed','changes':True,'replayed':False,'idempotency_key':f'k{idx}','request_sha256':'a'*64,
+                'canonical_format':'postgres-jsonb-text-v1','normalized_request':req,
+                'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
+                'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
+        assert _confirmed_mutation(body, P, f'k{idx}', req), f'confirm failed for {idx}'
+    # Tampered update/remove confirmations fail closed.
+    bad_rem = {'contract_version':'cloud-editing-v1','project_id':P,'current_revision':next_rev,
+               'revision':{'id':next_rev,'spec':p4['candidate_spec'],'resolved':p4['projected_resolved'],'dependency_manifest':deps},
+               'status':'committed','changes':True,'replayed':False,'idempotency_key':'krem','request_sha256':'a'*64,
+               'canonical_format':'postgres-jsonb-text-v1','normalized_request':rem_req,
+               'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
+               'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
+    assert not _confirmed_mutation(bad_rem, P, 'krem', rem_req)
 
 
 def test_audio_track_add_accepts_unsaved_null_base_validate_and_confirm(remote,tmp_path):

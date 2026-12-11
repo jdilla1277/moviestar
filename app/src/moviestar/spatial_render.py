@@ -157,7 +157,8 @@ def _decode(path: Path, output: Path, *, source_time: float | None = None) -> No
 
 
 def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, temporary: Path,
-                    *, reference: bool, media_session=None, pixels=False) -> dict[str, dict]:
+                    *, reference: bool, media_session=None, pixels=False,
+                    _scratch_files: list[Path] | None = None) -> dict[str, dict]:
     sources = {source['id']: _asset_path(source['path'], root) for source in spec['sources']}
     images = {name: _asset_path(asset['path'], root)
               for name, asset in spec.get('spatial', {}).get('assets', {}).items()}
@@ -205,6 +206,15 @@ def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, tempora
             # one cache entry, regardless of traversal order.
             key = (source, source_time, raster if pixels else False)
         else:
+            if media_session is not None:
+                key = (source, None)
+                if key not in decoded:
+                    try:
+                        decoded[key] = media_session.image_data(source)
+                    except ValueError as exc:
+                        raise SpatialRenderError(f"{path}: {exc}") from exc
+                node['image'] = decoded[key]
+                continue
             source_time = None
             key = (source, None)
         if key not in decoded:
@@ -220,6 +230,8 @@ def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, tempora
                 raise SpatialRenderError(f"{path}: {exc}") from exc
             if key not in decoded:
                 decoded[key] = png
+                if _scratch_files is not None:
+                    _scratch_files.append(png)
         png = decoded[key]
         if kind == 'image':
             node['image'] = _image_data(png)
@@ -227,8 +239,8 @@ def _prepare_assets(spec: dict, frame: dict, prepared: dict, root: Path, tempora
             identity = f'video{len(videos)}'
             width, height = ((png.width, png.height) if not isinstance(png, Path) else _png_size(png))
             node['video'] = {'id': identity, 'width': width, 'height': height,
-                             'black_image': _solid_image(0, width, height),
-                             'white_image': _solid_image(255, width, height)}
+                             'black_image': _solid_image(0, 1, 1),
+                             'white_image': _solid_image(255, 1, 1)}
             # Browser transforms resample media together with its graphics.
             # Paint a decoded still there so fractional translation/scale cannot
             # diverge from the browser's clip and interpolation at sharp edges.
@@ -247,7 +259,21 @@ def _compose(temporary: Path, canvas: dict, planes: list[dict], videos: dict, ou
     if not planes:
         if output is None:
             from moviestar.spatial_composite import _read_png
-            return _read_png(temporary / 'base.png').reformat(format='rgb24')
+            if paint_cache is None:
+                return _read_png(temporary / 'base.png').reformat(format='rgb24')
+            import av
+            base_path = temporary / 'base.png'
+            width, height = canvas['width'], canvas['height']
+            def load():
+                frame = _read_png(base_path).reformat(format='rgb24')
+                if (frame.width, frame.height) != (width, height):
+                    raise ValueError('browser capture dimensions do not match the canvas')
+                return (frame.to_ndarray(format='rgb24'),)
+            try:
+                rgb = paint_cache.pixels(base_path, ((width, height), 'rgb24'), load)[0]
+                return av.VideoFrame.from_ndarray(rgb, format='rgb24')
+            except (av.error.FFmpegError, OSError, ValueError, TypeError, StopIteration, MemoryError) as exc:
+                raise SpatialRenderError(f'in-process video composition failed: {exc}') from exc
         shutil.copyfile(temporary / 'base.png', output)
         return
     for plane in planes:
@@ -295,7 +321,10 @@ def _raster_planes(planes, logical, raster):
         # Chrome scales the mask at these exact coordinates. Rounding each
         # field can exclude partially covered edge pixels and shift sampling.
         rect = {key: value*scale[key] for key, value in plane['rect'].items()}
-        result.append({**plane, 'rect': rect})
+        updated = {**plane, 'rect': rect}
+        if 'clip' in plane:
+            updated['clip'] = {key: value*scale[key] for key, value in plane['clip'].items()}
+        result.append(updated)
     return result
 
 
@@ -333,46 +362,64 @@ def render_spatial_frame(spec: dict, frame: dict, canvas: dict, *,
     for diagnostic in prepared['diagnostics']:
         if diagnostic.get('severity') == 'error':
             raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}")
-    with TemporaryDirectory(prefix='moviestar-frame-') as directory:
+    from contextlib import nullcontext
+    paint_cache = getattr(browser_session, '_paint_cache', None)
+    use_session_scratch = (_pixel_sink is not None and browser_session is not None
+                           and paint_cache is not None and media_session is not None
+                           and output_path is None and layout_output_path is None
+                           and reference_path is None)
+    scratch_context = (nullcontext(paint_cache.paint_scratch()) if use_session_scratch
+                       else TemporaryDirectory(prefix='moviestar-frame-'))
+    scratch_files: list[Path] = []
+    with scratch_context as directory:
         temporary = Path(directory)
-        videos = _prepare_assets(spec, frame, prepared, root, temporary,
-                                 reference=reference_path is not None, media_session=media_session,
-                                 pixels=_pixel_sink is not None)
-        request = {**prepared, 'paint_dir': str(temporary),
-                   'reference_path': str(temporary / 'reference.png') if reference_path else None,
-                   'layout_output_path': str(temporary / 'layout.png') if layout_output_path else None}
-        if _render_size is not None:
-            request['raster_canvas'] = raster_canvas
-        measured = browser_session.run(request) if browser_session is not None else _run_browser(request)
-        regions = inspect_reserved_regions(frame, prepared['canvas'], measured['boxes'])
-        measured['diagnostics'].extend(regions['diagnostics'])
-        for diagnostic in measured['diagnostics']:
-            if diagnostic.get('severity') == 'error':
-                region = f"; reserved region {diagnostic['region_id']!r}" if 'region_id' in diagnostic else ''
-                detail = diagnostic.get('message', diagnostic.get('reason', ''))
-                suffix = f": {detail}" if detail else ''
-                raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}{region}{suffix}",
-                    diagnostics=[diagnostic])
-        staged = temporary / 'rendered.png'
-        paint_cache = getattr(browser_session, '_paint_cache', None)
+        asset_directory = media_session.frame_scratch() if use_session_scratch else temporary
+        if paint_cache is not None:
+            paint_cache._streaming_dir = str(temporary) if use_session_scratch else None
         try:
-            planes = measured['video_planes']
+            videos = _prepare_assets(spec, frame, prepared, root, asset_directory,
+                                     reference=reference_path is not None, media_session=media_session,
+                                     pixels=_pixel_sink is not None,
+                                     _scratch_files=scratch_files if use_session_scratch else None)
+            request = {**prepared, 'paint_dir': str(temporary),
+                       'reference_path': str(temporary / 'reference.png') if reference_path else None,
+                       'layout_output_path': str(temporary / 'layout.png') if layout_output_path else None}
             if _render_size is not None:
-                planes = _raster_planes(planes, canvas, raster_canvas)
-            picture = _compose(temporary, raster_canvas, planes, videos,
-                               None if _pixel_sink is not None else staged, paint_cache=paint_cache)
-        except BaseException:
+                request['raster_canvas'] = raster_canvas
+            measured = browser_session.run(request) if browser_session is not None else _run_browser(request)
+            regions = inspect_reserved_regions(frame, prepared['canvas'], measured['boxes'])
+            measured['diagnostics'].extend(regions['diagnostics'])
+            for diagnostic in measured['diagnostics']:
+                if diagnostic.get('severity') == 'error':
+                    region = f"; reserved region {diagnostic['region_id']!r}" if 'region_id' in diagnostic else ''
+                    detail = diagnostic.get('message', diagnostic.get('reason', ''))
+                    suffix = f": {detail}" if detail else ''
+                    raise SpatialRenderError(f"{diagnostic['code']} at {'/'.join(diagnostic['path'])}{region}{suffix}",
+                        diagnostics=[diagnostic])
+            staged = temporary / 'rendered.png'
+            try:
+                planes = measured['video_planes']
+                if _render_size is not None:
+                    planes = _raster_planes(planes, canvas, raster_canvas)
+                picture = _compose(temporary, raster_canvas, planes, videos,
+                                   None if _pixel_sink is not None else staged, paint_cache=paint_cache)
+            except BaseException:
+                if paint_cache is not None:
+                    paint_cache.clear()
+                raise
+            if _pixel_sink is not None:
+                _pixel_sink(picture)
+            else:
+                _publish(staged, output_path.resolve())
+            if layout_output_path:
+                _publish(temporary / 'layout.png', layout_output_path.resolve())
+            if reference_path:
+                _publish(temporary / 'reference.png', reference_path.resolve())
+        finally:
             if paint_cache is not None:
-                paint_cache.clear()
-            raise
-        if _pixel_sink is not None:
-            _pixel_sink(picture)
-        else:
-            _publish(staged, output_path.resolve())
-        if layout_output_path:
-            _publish(temporary / 'layout.png', layout_output_path.resolve())
-        if reference_path:
-            _publish(temporary / 'reference.png', reference_path.resolve())
+                paint_cache._streaming_dir = None
+            for asset_file in scratch_files:
+                asset_file.unlink(missing_ok=True)
     return {'view': 'rendered', 'canvas': prepared['canvas'], 'boxes': measured['boxes'],
             'reserved_regions': regions['reserved_regions'],
             'scene_layout': measured['scene_layout'],

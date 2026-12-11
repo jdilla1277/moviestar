@@ -385,16 +385,19 @@ def test_fractional_cuts_preserve_audio_duration_and_tone_alignment(video_projec
     save_project(metadata, cwd=tmp_path)
     from moviestar import cli as command_module
     encode = command_module.render_layout_video
-    audio_durations = []
+    clip_streams = []
     def inspect_clip(*args, **kwargs):
         result = encode(*args, **kwargs)
-        probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'a:0',
-            '-show_entries', 'stream=duration', '-of', 'json', args[1]]))
-        audio_durations.append(float(probe['streams'][0]['duration']))
+        probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error',
+            '-show_entries', 'stream=codec_type,nb_frames', '-of', 'json', args[1]]))
+        clip_streams.append(probe['streams'])
         return result
     monkeypatch.setattr(command_module, 'render_layout_video', inspect_clip)
     _invoke(['export', '--out', 'tones.mp4', '--quiet', '--video-encoder', 'x264'])
-    assert audio_durations == pytest.approx([.15] * 4, abs=.001)
+    # Eligible hard-cut spatial intermediates are video-only with exact global
+    # sample counts ([2, 1, 2, 1]); routed audio is assembled directly from source.
+    assert [[s['codec_type'] for s in streams] for streams in clip_streams] == [['video']] * 4
+    assert [int(streams[0]['nb_frames']) for streams in clip_streams] == [2, 1, 2, 1]
     _invoke(['watch', '--from', '.17', '--to', '.52', '--out', 'part.mp4', '--video-encoder', 'x264'])
     for path, duration, tones in [
         ('tones.mp4', .6, [(.12, 300), (.27, 600), (.32, 1200), (.47, 2400)]),

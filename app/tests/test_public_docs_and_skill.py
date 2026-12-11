@@ -36,6 +36,7 @@ PUBLIC_DOCS = (
     ROOT / "docs" / "releases" / "v0.8.2.md",
     ROOT / "docs" / "releases" / "v0.8.5.md",
     ROOT / "docs" / "releases" / "v0.8.6.md",
+    ROOT / "docs" / "releases" / "v0.9.0.md",
 )
 
 

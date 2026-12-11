@@ -25,7 +25,8 @@ def probe_module():
 
 
 @pytest.mark.parametrize('fail', [False, True])
-def test_instrumented_real_driver_preserves_operations_and_failure(tmp_path, fail):
+def test_instrumented_real_driver_preserves_operations_and_failure(tmp_path, monkeypatch, fail):
+    monkeypatch.delenv('MOVIESTAR_SPATIAL_FULL_CANVAS_MASKS', raising=False)
     probe = probe_module()
     source = (ROOT/'app/src/moviestar/spatial_browser.mjs').read_text()
     report_path = str(tmp_path/'browser.json')
@@ -45,7 +46,7 @@ const socket = {send(raw) {
   if (FAIL && message.method === 'Page.captureScreenshot') return waiter.reject(new Error('capture failed'));
   waiter.resolve(message.method === 'Page.captureScreenshot'
     ? {result: {data: Buffer.from('exact PNG bytes').toString('base64')}}
-    : {result: {result: {value: {video_planes: [{id: 'video0'}]}}}});
+    : {result: {result: {value: {video_planes: [{id: 'video0', rect: {x: 12, y: 8, width: 640, height: 360}}]}}}});
 }};
 '''.replace('FAIL', str(fail).lower())
         script = harness + functions + '''
@@ -67,6 +68,10 @@ console.log(JSON.stringify({result, error, calls, writes}));
     assert report['canvas'] == {'width': 1920, 'height': 1080}
     if fail:
         assert after['error'] == 'capture failed'
+    else:
+        assert after.get('error') is None
+        captures = [params for method, params in after['calls'] if method == 'Page.captureScreenshot']
+        assert captures[1]['clip'] == {'x': 12, 'y': 8, 'width': 640, 'height': 360, 'scale': 1}
 
 
 def test_unknown_driver_fails_before_running():

@@ -94,7 +94,7 @@ Its `--dry-run` reads the owning account, affected URLs and projected storage.
 
 Hosted sharing requires Moviestar v0.8.0 or newer and an account. Unlisted links
 can be forwarded. Start with the [sharing guide](docs/sharing-guide.md) and
-[v0.8.0 release notes](docs/releases/v0.8.0.md). For the latest editing fixes,
+[v0.8.0 release notes](docs/releases/v0.8.0.md). For the previous editing fixes,
 see the [v0.8.6 release notes](docs/releases/v0.8.6.md). The
 [v0.8.1 release notes](docs/releases/v0.8.1.md) cover review tools and the
 transcription installation migration.
@@ -105,6 +105,12 @@ saves the finished MP4 using the approved installation. These commands require
 recipient access to be enabled on the connected service. See
 [accepted shared videos](docs/sharing.md#find-videos-shared-with-your-account)
 for browser acceptance, pagination, offline previews and revocation.
+
+## New in 0.9.0
+
+Build editable spatial scenes with layered video, styled captions, and reusable
+layouts. See the [0.9.0 release notes](docs/releases/v0.9.0.md) and the
+[editable interview walkthrough](docs/spatial-interview.md).
 
 ## Documentation
 

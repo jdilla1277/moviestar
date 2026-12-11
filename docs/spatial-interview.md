@@ -156,6 +156,72 @@ moviestar composition model preview --at 0:00:00.500 --out changed.png
 moviestar undo
 ```
 
+### Keep 30 fps scene cuts on the frame grid
+
+Native preview requires every scene boundary to land on the output frame grid.
+Rounding a cut to milliseconds can move it off-grid and trigger a
+`native_scene_boundary_off_grid` warning from `scenes set` (including
+`--dry-run`). For example, frame 1019 at 30 fps starts at
+`1019 / 30 = 33.966666…` seconds: `0:00:33.967` is off-grid, whereas
+`0:00:33.966666666667` stays frame-aligned because scene ranges retain up to
+12 fractional digits.
+
+Author precise boundaries from the start, or run `--dry-run` and use
+`suggested` from the `native_scene_boundary_off_grid` warning (timing is never
+snapped automatically). Because `suggested` is on the finished composition's
+`result` clock rather than a source timestamp, copy `suggested.text` directly
+into `slots[*].to` only for the first scene when `from` is `0:00:00`. Whenever
+`from` is non-zero or a scene follows earlier scenes, set `slots[*].to` to
+`slot_from + (suggested.seconds - scene_result_start)` so the scene end lands
+on `suggested`.
+
+In `/tmp/spatial-interview`, shortening `intro` by one 30 fps frame from
+`scenes-640x360.json` with a rounded `"to": "0:00:03.967"` warns on both
+scenes (`intro` suggests `"0:00:02.966666666667"` on the `result` clock for 89
+frames, and `reply` shifts off-grid too). Adding `intro`'s `0:00:01.000`
+source offset gives `"to": "0:00:03.966666666667"`, which aligns both scenes
+and stays within `interview.json`'s spatial video bindings:
+
+```json
+{
+  "canvas": "640x360",
+  "scenes": [
+    {
+      "id": "intro",
+      "name": "Alice leads",
+      "layout": "single",
+      "audio_from": "alice",
+      "slots": [
+        {
+          "slot": "main",
+          "source": "alice",
+          "from": "0:00:01.000",
+          "to": "0:00:03.966666666667"
+        }
+      ]
+    },
+    {
+      "id": "reply",
+      "name": "Bob leads",
+      "layout": "single",
+      "audio_from": "bob",
+      "slots": [
+        {
+          "slot": "main",
+          "source": "bob",
+          "from": "0:00:02.000",
+          "to": "0:00:05.000"
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+moviestar scenes set frame-aligned-scenes.json --dry-run
+```
+
 By default, imported SRT cues
 keep their explicit finished-video timestamps. External microphone recordings,
 voiceovers and music added with `audio add` do too. For example, shortening the
@@ -166,6 +232,11 @@ the pictures. Source audio routed by a scene's `audio_from` is a separate case. 
 attachment that follows scenes, see the next section.
 
 `scenes set` warns about stored captions remaining at their old positions.
+When moving a spatial scene's start leaves a previously aligned video element
+from the same footage on its old source range, `scenes set` (including
+`--dry-run`) emits a `spatial_video_source_out_of_sync` warning naming the
+scene, element, source times, and realignment command; independently timed
+cutaways and end-only trims produce no mismatch warning.
 Do not interpret the absence of an audio warning as confirmation of sync.
 If shortening or removing a scene would leave an external track starting at
 or after the new ending, the command rejects the whole edit, including in
