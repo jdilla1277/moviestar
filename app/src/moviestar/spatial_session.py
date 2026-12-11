@@ -13,10 +13,11 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 
 from moviestar.spatial_layout import SpatialLayoutError, _chrome_path
-from moviestar.spatial_startup import StartupDiagnostics
+from moviestar.spatial_startup import StartupDiagnostics, format_stderr_excerpt
 from moviestar.spatial_paint import PaintCache
 
 _REQUEST_TIMEOUT = 60
+_SHUTDOWN_TIMEOUT = 4
 _MAX_RESPONSE = 16 * 1024 * 1024
 
 
@@ -38,6 +39,7 @@ class BrowserSession:
         self._stopping = Event()
         self._lock = Lock()
         self._counter = 0
+        self._acknowledged_counter = 0
         self._readers = []
         self._writer = None
         self._paint_cache = PaintCache()
@@ -128,7 +130,7 @@ class BrowserSession:
                     except (OSError, ValueError):
                         pass
                 try:
-                    process.wait(timeout=4)
+                    process.wait(timeout=_SHUTDOWN_TIMEOUT)
                 except subprocess.TimeoutExpired:
                     if not abort:
                         shutdown_error = 'browser session shutdown timed out'
@@ -141,10 +143,15 @@ class BrowserSession:
                     self._writer.join(timeout=1)
                 for reader in self._readers:
                     reader.join(timeout=1)
-                if process.returncode and not abort:
+                if not abort:
                     detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
-                    shutdown_error = shutdown_error or ('browser session shutdown failed: '
-                        + (detail[-1] if detail else str(process.returncode)))
+                    excerpt = format_stderr_excerpt(detail[-1]) if detail else ''
+                    if shutdown_error:
+                        if excerpt:
+                            shutdown_error += f': {excerpt}'
+                    elif process.returncode:
+                        shutdown_error = ('browser session shutdown failed: '
+                            + (excerpt or str(process.returncode)))
         finally:
             if process is not None:
                 for pipe in (process.stdin, process.stdout, process.stderr):
@@ -155,7 +162,10 @@ class BrowserSession:
             if self._profile is not None:
                 self._profile.cleanup()
         if shutdown_error:
-            detail = self._startup.failure_detail() if self._startup else ''
+            detail = self._startup.failure_detail(
+                closing=True,
+                acknowledged_request_id=self._acknowledged_counter or None,
+            ) if self._startup else ''
             raise SpatialLayoutError(shutdown_error + detail)
         if self._startup and not keep_startup:
             self._startup.discard()
@@ -207,16 +217,25 @@ class BrowserSession:
             if not isinstance(response.get('result'), dict):
                 raise SpatialLayoutError('browser session returned an invalid response result')
             self._writer.join(timeout=1)
+            self._acknowledged_counter = self._counter
             self._paint_cache.store(request, response['result'])
             return response['result']
         except BaseException as exc:
             is_browser_error = isinstance(exc, (SpatialLayoutError, OSError))
             self.close(abort=True, keep_startup=is_browser_error)
             if is_browser_error:
+                reason = str(exc)
                 detail = self._stderr.decode('utf-8', errors='replace').strip().splitlines()
-                suffix = f': {detail[-1]}' if detail and 'closed its output' in str(exc) else ''
+                suffix = ''
+                if detail:
+                    if 'closed its output' in reason:
+                        suffix = f': {detail[-1]}'
+                    elif 'timed out' in reason:
+                        excerpt = format_stderr_excerpt(detail[-1])
+                        if excerpt:
+                            suffix = f': {excerpt}'
                 if self._startup:
-                    suffix += self._startup.failure_detail()
+                    suffix += self._startup.failure_detail(expected_request_id=self._counter or None)
                 raise SpatialLayoutError(f'{exc}{suffix}') from exc
             raise
         finally:
