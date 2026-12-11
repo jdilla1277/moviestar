@@ -118,11 +118,19 @@ def spatial_frame_plan(project, spec, timeline, at_s):
                 'slots': []}}
 
 
-def _validate_image_destination(spec, output, root):
+def _validate_image_destination(spec, output, root, *, allow_missing_parent=False):
     output = Path(output).resolve()
     if output.suffix.lower() not in {'.png', '.jpg', '.jpeg'}:
         raise ValueError('spatial screenshot output must be PNG or JPEG')
-    if not output.parent.is_dir():
+    if output.parent.exists() and not output.parent.is_dir():
+        raise ValueError(f'output parent path is not a directory: {output.parent}')
+    if allow_missing_parent:
+        ancestor = output.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if ancestor.exists() and not ancestor.is_dir():
+            raise ValueError(f'output ancestor path is not a directory: {ancestor}')
+    elif not output.parent.is_dir():
         raise ValueError(f'output parent directory does not exist: {output.parent}')
     assets = [s['path'] for s in spec['sources']]
     assets += [a['path'] for a in (spec.get('spatial') or {}).get('assets', {}).values()]
@@ -159,8 +167,10 @@ def _platform_preview(plan, output, platform, report=None):
         planned_overlays={'plans': text}, slots=media, scene_name=plan['scene_window']['scene'])
 
 
-def _render_image(plan, output, *, root, browser=None, width=None, platform=None):
+def _render_image(plan, output, *, root, browser=None, width=None, platform=None,
+                  ocr_enabled=False, ocr_boxed=False, ocr_capability=None, ocr_out=None):
     from moviestar import cli as c
+    from moviestar.ocr import render_ocr_boxed_image, run_ocr_on_image
 
     with TemporaryDirectory(prefix='.moviestar-still-', dir=output.parent) as directory:
         temporary = Path(directory)
@@ -168,25 +178,44 @@ def _render_image(plan, output, *, root, browser=None, width=None, platform=None
             output_path=temporary / 'frame.png', project_root=root, browser_session=browser)
         staged = temporary / ('result' + output.suffix.lower())
         _convert_image(temporary / 'frame.png', staged, width=width)
+        image_width, image_height = c._probe_output_dimensions(str(staged))
+        if ocr_enabled:
+            ocr_result = run_ocr_on_image(
+                staged,
+                image_dimensions=(image_width, image_height),
+                capability_report=ocr_capability,
+            )
+            if ocr_boxed:
+                render_ocr_boxed_image(
+                    staged, staged, ocr_result, target_dimensions=(image_width, image_height)
+                )
+            if ocr_out is not None:
+                ocr_out['result'] = ocr_result
         annotation = _platform_preview(plan, staged, platform, report) if platform else None
         if annotation:
             c._render_platform_preview_in_place('screenshot', annotation)
-        image_width, image_height = c._probe_output_dimensions(str(staged))
         _publish(staged, output)
     return {**report, 'artifact': str(output),
             'image_dimensions': {'width': image_width, 'height': image_height}}
 
 
-def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dry_run):
+def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dry_run,
+               ocr=False, ocr_boxed=False, ocr_capability=None, emit=True,
+               allow_missing_parent=False):
     from moviestar import cli as c
+    from moviestar.ocr import OCR_DEFAULT_LANGUAGE, OCRNotAvailableError
 
+    ocr_enabled = bool(ocr or ocr_boxed)
     try:
         if output is None:
             output = c._resolve_unique_output_path(f'screenshot_{at_s:.3f}s.jpg')
         root = c.get_project_dir().parent
-        output = _validate_image_destination(plan['spatial_spec'], output, root)
+        output = _validate_image_destination(
+            plan['spatial_spec'], output, root, allow_missing_parent=allow_missing_parent
+        )
         frame = plan['spatial_frame']
         result = {'mode': 'spatial_composition', 'composition_type': 'scenes',
+            'time_basis': 'result_time',
             'composition_canvas': plan['canvas'],
             'composition_duration': format_timecode(composition_plan['composition_duration']),
             'result_timecode': format_timecode(at_s), 'sample_timecode': format_timecode(frame['sample_time_s']),
@@ -197,26 +226,66 @@ def screenshot(plan, composition_plan, *, output, at_s, paths_only, platform, dr
                 'spatial_render_plan': {'scene_id': frame['scene_id'], 'result_time_s': at_s,
                                         'canvas': plan['canvas'], 'out': str(output)},
                 'hint': 'Re-run screenshot without --dry-run to render the shared spatial frame.'})
+            if ocr_enabled:
+                result['ocr'] = {
+                    'enabled': True, 'boxed': bool(ocr_boxed), 'language': OCR_DEFAULT_LANGUAGE,
+                    'available': bool((ocr_capability or {}).get('available', False)),
+                }
             c._attach_platform_preview(result, _platform_preview(plan, output, platform), annotated=False)
             if platform:
                 result['platform_preview']['geometry_measurement'] = 'pending_render'
         else:
-            report = _render_image(plan, output, root=root, platform=platform)
+            if allow_missing_parent:
+                output.parent.mkdir(parents=True, exist_ok=True)
+            ocr_out = {}
+            report = _render_image(
+                plan, output, root=root, platform=platform,
+                ocr_enabled=ocr_enabled, ocr_boxed=bool(ocr_boxed),
+                ocr_capability=ocr_capability, ocr_out=ocr_out,
+            )
             width, height = report['image_dimensions']['width'], report['image_dimensions']['height']
+            if ocr_enabled:
+                result['ocr'] = ocr_out['result']
+                result['ocr_boxed'] = bool(ocr_boxed)
             result.update({'status': 'extracted', 'out': str(output), 'width': width, 'height': height,
                 'file_size_bytes': output.stat().st_size, 'spatial_preview': report})
             if not paths_only:
                 result['image'] = c._read_image_inline(str(output))
             c._attach_platform_preview(result, _platform_preview(plan, output, platform, report), annotated=True)
-        c.click.echo(json.dumps(result, indent=2))
+        if emit:
+            c.click.echo(json.dumps(result, indent=2))
+        return result
+    except OCRNotAvailableError as exc:
+        c._error_exit_with_hint('screenshot', str(exc), exc.hint, code=exc.code)
     except (ValueError, OSError, RuntimeError) as exc:
         c._error_exit('screenshot', str(exc), diagnostics=getattr(exc, 'diagnostics', None))
 
 
-def inspect_frames(project, spec, composition_plan, window_plans, samples, frame_plans, *,
-                   from_s, to_s, interval, width, paths_only, dry_run):
-    from moviestar import cli as c
+def _canvas_width(canvas) -> int | None:
+    if isinstance(canvas, dict):
+        w = canvas.get('width')
+        return int(w) if w else None
+    if isinstance(canvas, str) and 'x' in canvas:
+        try:
+            return int(canvas.split('x', 1)[0])
+        except ValueError:
+            return None
+    return None
 
+
+def inspect_frames(project, spec, composition_plan, window_plans, samples, frame_plans, *,
+                   from_s, to_s, interval, width, paths_only, dry_run,
+                   ocr=False, ocr_boxed=False, ocr_capability=None):
+    from moviestar import cli as c
+    from moviestar.ocr import (
+        OCR_DEFAULT_LANGUAGE,
+        OCR_MAX_READ_WIDTH,
+        OCRNotAvailableError,
+        render_ocr_boxed_image,
+        run_ocr_on_image,
+    )
+
+    ocr_enabled = bool(ocr or ocr_boxed)
     root = c.get_project_dir().parent
     frames_out = c.get_project_dir() / c.INSPECT_FRAMES_DIR / f'spatial_{uuid4().hex}'
     paths = [frames_out / f'scene_inspect_{i+1:04d}.jpg' for i in range(len(samples))]
@@ -229,6 +298,7 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
             summary['transition'] = {'transitions': frame['transitions'], 'color_weights': frame['color_weights'],
                 'layers': [{key: layer[key] for key in ('scene_id', 'role', 'weight')} for layer in frame['layers']]}
     result = {'mode': 'spatial_composition', 'composition_type': 'scenes',
+        'time_basis': 'result_time',
         'composition_canvas': composition_plan['canvas'],
         'composition_duration': format_timecode(composition_plan['composition_duration']),
         'range': c._scene_result_range(from_s, to_s-from_s),
@@ -241,6 +311,20 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
             'scale_width': width, 'cached': False},
         'transcript': None, 'transcription_skipped_reason': 'scene_composition',
         'spatial_render_plan': plans}
+    if ocr_enabled:
+        comp_w = _canvas_width(composition_plan.get('canvas'))
+        effective_read_width = (
+            max(width, min(comp_w, OCR_MAX_READ_WIDTH))
+            if comp_w is not None
+            else max(width, OCR_MAX_READ_WIDTH)
+        )
+        ocr_meta = {
+            'enabled': True, 'boxed': bool(ocr_boxed), 'language': OCR_DEFAULT_LANGUAGE,
+            'read_width': effective_read_width,
+        }
+        if dry_run:
+            ocr_meta['available'] = bool((ocr_capability or {}).get('available', False))
+        result['ocr'] = ocr_meta
     if dry_run:
         result.update({'dry_run': True, 'status': 'would_extract', 'would_write_to': str(frames_out.resolve()),
             'would_reuse_cache': False, 'would_extract_frames_count': len(samples), 'render_available': True,
@@ -256,8 +340,26 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
                 for sample, plan, path in zip(samples, frame_plans, paths):
                     rendered = stage / path.name
                     report = None
+                    ocr_result = None
                     if 'spatial_frame' in plan:
-                        report = _render_image(plan, rendered, root=root, browser=browser, width=width)
+                        if ocr_enabled:
+                            ocr_stage = stage / f'ocr_{path.name}'
+                            read_w = max(width, min(int(plan['canvas_tuple'][0]), OCR_MAX_READ_WIDTH))
+                            report = _render_image(plan, ocr_stage, root=root, browser=browser, width=read_w)
+                            ocr_result = run_ocr_on_image(ocr_stage, capability_report=ocr_capability)
+                            _convert_image(ocr_stage, rendered, width=width)
+                            ocr_stage.unlink()
+                            thumb_w, thumb_h = c._probe_output_dimensions(str(rendered))
+                            report = {
+                                **report,
+                                'image_dimensions': {'width': thumb_w, 'height': thumb_h},
+                            }
+                            if ocr_boxed:
+                                render_ocr_boxed_image(
+                                    rendered, rendered, ocr_result, target_dimensions=(thumb_w, thumb_h)
+                                )
+                        else:
+                            report = _render_image(plan, rendered, root=root, browser=browser, width=width)
                     else:
                         full = stage / 'preset.png'
                         context = c._overlay_render_context(project, spec, plan['canvas_tuple'],
@@ -268,14 +370,28 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
                             'preset_plan': plan, 'preset_overlays': context}
                         render_preset_frame(spec, preset, plan['canvas'], output_path=full, project_root=root,
                             browser_session=browser)
+                        if ocr_enabled:
+                            read_w = max(width, min(int(plan['canvas_tuple'][0]), OCR_MAX_READ_WIDTH))
+                            if int(plan['canvas_tuple'][0]) > read_w:
+                                ocr_stage = stage / f'ocr_{path.name}'
+                                _convert_image(full, ocr_stage, width=read_w)
+                                ocr_result = run_ocr_on_image(ocr_stage, capability_report=ocr_capability)
+                                ocr_stage.unlink()
+                            else:
+                                ocr_result = run_ocr_on_image(full, capability_report=ocr_capability)
                         _convert_image(full, rendered, width=width)
                         full.unlink()
+                        if ocr_enabled and ocr_boxed:
+                            render_ocr_boxed_image(rendered, rendered, ocr_result)
                     thumbnail = {'path': str(path.resolve()), 'timecode': format_timecode(sample['result_time']),
                         'scene': plan['scene_window']['scene'], 'scene_id': plan['scene'].get('id'),
                         'scene_local_timecode': format_timecode(sample['scene_local_time']),
                         'sample_kind': sample['sample_kind'], 'slots': c._instant_render_slots(plan, sample['result_time'])}
                     if report is not None:
                         thumbnail['spatial_preview'] = {**report, 'artifact': str(path.resolve())}
+                    if ocr_enabled:
+                        thumbnail['ocr'] = ocr_result
+                        thumbnail['ocr_boxed'] = bool(ocr_boxed)
                     if not paths_only:
                         thumbnail['image'] = c._read_image_inline(str(rendered))
                     thumbnails.append(thumbnail)
@@ -287,5 +403,7 @@ def inspect_frames(project, spec, composition_plan, window_plans, samples, frame
         c.click.echo(json.dumps(result, indent=2))
     except c.FFmpegCapabilityError as exc:
         c._ffmpeg_capability_error_exit('inspect', exc, 'Frame extraction failed')
+    except OCRNotAvailableError as exc:
+        c._error_exit_with_hint('inspect', str(exc), exc.hint, code=exc.code)
     except (ValueError, OSError, RuntimeError) as exc:
         c._error_exit('inspect', f'Frame extraction failed: {exc}', diagnostics=getattr(exc, 'diagnostics', None))

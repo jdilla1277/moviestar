@@ -11,6 +11,7 @@ intend to run; installing the package does not connect an account or run a model
 | Local speech recognition | `python -m pip install 'moviestar[transcribe]'` | FFmpeg/ffprobe; model download on first use or a pre-warmed cache |
 | Speaker diarization | `python -m pip install 'moviestar[diarize]'` | Includes transcription dependencies; additional model/provider access may be needed |
 | Fetch captions from a video page | `python -m pip install 'moviestar[url-captions]'` | FFmpeg/ffprobe for local media work; no Whisper needed for a captions-only import |
+| Local on-screen text OCR (`screenshot --ocr`, `inspect --ocr`) | `python -m pip install moviestar` | FFmpeg/ffprobe plus Tesseract OCR with English data (`brew install tesseract` on macOS, `apt-get install tesseract-ocr tesseract-ocr-eng` on Ubuntu/Debian); check with `moviestar doctor` |
 
 Extras combine. For spatial editing with local speech recognition, use
 `python -m pip install 'moviestar[spatial,transcribe]'`. Add `url-captions`
