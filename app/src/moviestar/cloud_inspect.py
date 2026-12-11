@@ -1,9 +1,11 @@
 """Durable dense Cloud video inspection, without a local media dependency."""
 from .cloud_inspection_errors import account_error
+from .ocr import OCR_DEFAULT_LANGUAGE
 from .source_clock import MAX_SOURCE_MS, MAX_SOURCE_SECONDS
 
 import json
 import math
+import re
 from pathlib import Path
 from urllib.request import Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -16,6 +18,7 @@ from moviestar.cloud_creation_state import creation_request, CreationBusy, Creat
 from moviestar.timecodes import parse_timecode, format_timecode
 
 COMMAND = 'cloud inspect'
+_OCR_LANG = re.compile(r'^[a-z]{2,8}(?:_[a-zA-Z0-9]{1,8})*$')
 
 def _fail(code, hint, **fields):
     service._fail(COMMAND, code, hint, **fields)
@@ -34,7 +37,7 @@ def _check(status, body, **fields):
         account_error('cloud inspect',body,**fields)
         error = body.get('error', {})
         code = error.get('code') if isinstance(error, dict) else None
-        allowed = {'credential_invalid', 'account_setup_required', 'account_consent_required', 'not_found', 'invalid_request', 'idempotency_conflict', 'queue_busy', 'asset_not_ready', 'range_out_of_bounds', 'unsupported_asset', 'inspect_limit', 'inspect_unavailable'}
+        allowed = {'credential_invalid', 'account_setup_required', 'account_consent_required', 'not_found', 'invalid_request', 'idempotency_conflict', 'queue_busy', 'asset_not_ready', 'range_out_of_bounds', 'unsupported_asset', 'inspect_limit', 'ocr_unavailable', 'inspect_unavailable'}
         _fail(code if code in allowed else 'inspect_unavailable',
               'Retain the asset, range, options, and request key. Retry after service recovery; reconnect if authorization expired.', **fields)
 
@@ -101,8 +104,11 @@ def register_inspect_commands(cloud):
     @click.option('--to', 'to_tc', required=True, help='Exclusive original-source end.')
     @click.option('--interval', default='0.5', show_default=True, help='Seconds between frames; large collections are returned in pages.')
     @click.option('--width', default=640, type=click.IntRange(16, 640), show_default=True, help='Thumbnail width in pixels.')
+    @click.option('--ocr', is_flag=True, help='Run opt-in Tesseract OCR at readable resolution (up to 1920px) before downscaling thumbnails.')
+    @click.option('--ocr-boxed', 'ocr_boxed', is_flag=True, help='Implies --ocr and replaces each clean thumbnail with a boxed/annotated thumbnail (1 image per frame).')
+    @click.option('--ocr-language', 'ocr_language', default=None, help='Optional Tesseract language code (requires --ocr or --ocr-boxed; default eng).')
     @click.option('--idempotency-key', help='Retain this key for retries; generated and saved when omitted.')
-    def inspect(asset_id, from_tc, to_tc, interval, width, idempotency_key):
+    def inspect(asset_id, from_tc, to_tc, interval, width, ocr, ocr_boxed, ocr_language, idempotency_key):
         """Request sampled frames for a section of a ready Cloud video.
 
         Returns a durable job immediately. Poll/reopen with inspect-show; add
@@ -115,12 +121,20 @@ def register_inspect_commands(cloud):
                 raise ValueError('Use an increasing source range and a positive sample interval.')
         except ValueError as error:
             _fail('invalid_request', str(error))
+        ocr_enabled = bool(ocr or ocr_boxed)
+        if ocr_language is not None:
+            if not ocr_enabled or not _OCR_LANG.fullmatch(ocr_language):
+                _fail('invalid_request', 'Provide a valid --ocr-language code together with --ocr or --ocr-boxed.')
         if not service._UUID.fullmatch(asset_id) or (idempotency_key is not None and not service._KEY.fullmatch(idempotency_key)):
             _fail('invalid_request', 'Use an asset UUID and valid retry key.')
         asset_id = asset_id.lower()
         endpoint, credential = service._connection(COMMAND)
         url = endpoint.removesuffix('/account/cloud') + f'/assets/{asset_id}/inspect'
         options = {'from_ms': start, 'to_ms': end, 'interval_ms': step, 'width': width}
+        if ocr_enabled:
+            options['ocr'] = True
+            options['ocr_boxed'] = bool(ocr_boxed)
+            options['ocr_language'] = ocr_language or OCR_DEFAULT_LANGUAGE
         try:
             with creation_request(url, credential, json.dumps(options, sort_keys=True), idempotency_key) as pending:
                 pending.save()
@@ -179,6 +193,7 @@ def register_inspect_commands(cloud):
                                 output.write(image)
                         saved.append({'index': frame['index'], 'at_ms': frame['at_ms'],
                                       **({'requested_at_ms': frame['requested_at_ms']} if 'requested_at_ms' in frame else {}),
+                                      **({'image_mode': frame['image_mode']} if 'image_mode' in frame else {}),
                                       'time_basis': job['result']['sampling'].get('time_basis', 'nominal_source_time'),
                                       'path': str(path.resolve())})
                     next_index=job['result'].get('frame_page',{}).get('next_index')
