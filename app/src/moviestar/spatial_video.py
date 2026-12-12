@@ -148,7 +148,7 @@ def _finish_command(spec, timeline, source, output, *, render_start, start, end,
 
 def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=None,
                           dry_run=False, preview=False, fast=False, quiet=False,
-                          loudness_target=None, audio_join_fade=None,
+                          loudness_target=None, loudness_true_peak=None, audio_join_fade=None,
                           loudness_report=False, video_encoder='auto', review=False, render_size=None):
     # Import command adapters lazily: this module also serves the clip worker.
     from moviestar import cli as c
@@ -286,9 +286,16 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
             c._attach_audio_schema_envelope(result, spec=spec, result_duration=timeline.duration_s,
                 command=command, source_audio_available=has_audio, window_start=from_s, window_duration=end-from_s,
                 resolved_audio_mix=resolved_mix, loudness_report=loudness_report)
-            c._add_loudness_result(result, loudness_target, dry_run=dry_run)
+            tp_limit = (
+                c.LOUDNESS_TRUE_PEAK_LIMIT
+                if loudness_true_peak is None
+                else loudness_true_peak
+            )
+            c._add_loudness_result(result, loudness_target, dry_run=dry_run, true_peak_limit=tp_limit)
             if not dry_run:
-                c._finalize_loudness_normalization(command, result, loudness_target, str(staged))
+                c._finalize_loudness_normalization(
+                    command, result, loudness_target, str(staged), true_peak_limit=tp_limit
+                )
                 result['actual_duration'] = format_timecode(float(c.run_ffprobe(str(staged))['format']['duration']))
                 os.replace(staged, destination)
                 result['out'] = str(destination)

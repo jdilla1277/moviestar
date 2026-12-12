@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -666,6 +667,10 @@ LOUDNESS_TOLERANCE_LU = 1.0
 LOUDNESS_TRUE_PEAK_TOLERANCE_DB = 0.1
 
 
+LOUDNESS_TRUE_PEAK_MIN_DBTP = -9.0
+LOUDNESS_TRUE_PEAK_MAX_DBTP = 0.0
+
+
 def _parse_loudness_target(value: float | None, command: str) -> float | None:
     if value is None:
         return None
@@ -680,18 +685,41 @@ def _parse_loudness_target(value: float | None, command: str) -> float | None:
     return float(value)
 
 
+def _parse_loudness_true_peak(
+    value: float | None, target: float | None, command: str
+) -> float:
+    if value is None:
+        return LOUDNESS_TRUE_PEAK_LIMIT
+    if target is None:
+        _error_exit(command, "--loudness-true-peak requires --loudness-target.")
+    if not math.isfinite(value):
+        _error_exit(command, "--loudness-true-peak must be a finite dBTP value.")
+    if value < LOUDNESS_TRUE_PEAK_MIN_DBTP or value > LOUDNESS_TRUE_PEAK_MAX_DBTP:
+        _error_exit(
+            command,
+            "--loudness-true-peak must be between "
+            f"{LOUDNESS_TRUE_PEAK_MIN_DBTP} and {LOUDNESS_TRUE_PEAK_MAX_DBTP} dBTP.",
+        )
+    return float(value)
+
+
 def _add_loudness_result(
-    result: dict, target: float | None, *, dry_run: bool = False
+    result: dict,
+    target: float | None,
+    *,
+    dry_run: bool = False,
+    true_peak_limit: float = LOUDNESS_TRUE_PEAK_LIMIT,
 ) -> None:
     if target is None:
         return
     envelope: dict = {
         "target_lufs": target,
-        "true_peak_limit_dbtp": LOUDNESS_TRUE_PEAK_LIMIT,
+        "true_peak_limit_dbtp": true_peak_limit,
         "true_peak_tolerance_db": LOUDNESS_TRUE_PEAK_TOLERANCE_DB,
         "true_peak_status": "not_measured",
         "true_peak_limit_met": None,
         "true_peak_overshoot_db": None,
+        "acceptance_met": None,
         "tolerance_lu": LOUDNESS_TOLERANCE_LU,
         "method": "measured_linear_gain",
         "stage": "post_render_audio_remux",
@@ -702,8 +730,8 @@ def _add_loudness_result(
             "Achieved loudness is measured from the rendered artifact — "
             "a dry run cannot predict it. The real call reports "
             "pre_normalization, applied_gain_db, measured, delta_lu, "
-            "target_met (integrated LUFS only), and an independent true-peak "
-            "check here."
+            "target_met (integrated LUFS only), an independent true-peak "
+            "check, and combined acceptance_met here."
         )
     result["loudness_normalization"] = envelope
 
@@ -714,8 +742,15 @@ def _add_true_peak_check(result: dict) -> None:
     peak = envelope["measured"]["true_peak_dbtp"]
     limit = envelope["true_peak_limit_dbtp"]
     tolerance = envelope["true_peak_tolerance_db"]
-    met = None if peak is None else peak <= limit + tolerance
-    overshoot = None if peak is None else round(max(0.0, peak - limit), 6)
+    if peak is None or not math.isfinite(peak):
+        met = None
+        overshoot = None
+    else:
+        peak_dec = Decimal(str(peak))
+        limit_dec = Decimal(str(limit))
+        tolerance_dec = Decimal(str(tolerance))
+        met = peak_dec <= limit_dec + tolerance_dec
+        overshoot = round(float(max(Decimal("0"), peak_dec - limit_dec)), 6)
     envelope.update({
         "true_peak_status": ("unmeasurable" if met is None
                              else "compliant" if met else "exceeded"),
@@ -754,6 +789,8 @@ def _finalize_loudness_normalization(
     result: dict,
     target: float | None,
     render_path: str,
+    *,
+    true_peak_limit: float | None = None,
 ) -> None:
     """Run the two-pass loudness post-pass and report what was delivered.
 
@@ -762,14 +799,22 @@ def _finalize_loudness_normalization(
     requested targets by multiple LU and overshot the true-peak ceiling
     while the envelope claimed success; the envelope now carries the
     measured result. Integrated LUFS and final encoded true peak are checked
-    independently, with separate warnings for a miss or unknown peak.
+    independently, with separate warnings for a miss or unknown peak, plus
+    combined acceptance_met requiring both to pass.
     """
     if target is None:
         return
+    envelope = result["loudness_normalization"]
+    limit = (
+        envelope["true_peak_limit_dbtp"]
+        if true_peak_limit is None
+        else true_peak_limit
+    )
+    envelope["true_peak_limit_dbtp"] = limit
     click.echo("Normalizing loudness (two-pass)...", err=True)
     try:
         info = normalize_loudness(
-            render_path, target, true_peak_limit=LOUDNESS_TRUE_PEAK_LIMIT
+            render_path, target, true_peak_limit=limit
         )
     except (FFmpegNotFoundError, FileNotFoundError, RuntimeError) as exc:
         if os.path.exists(render_path):
@@ -777,7 +822,6 @@ def _finalize_loudness_normalization(
         _error_exit(command, f"Loudness normalization failed: {exc}")
     plan = info["plan"]
     measured = info["measured"]
-    envelope = result["loudness_normalization"]
     envelope["pre_normalization"] = {
         key: _finite_or_none(info["pre"][key])
         for key in ("integrated_lufs", "true_peak_dbtp", "lra_lu")
@@ -806,6 +850,9 @@ def _finalize_loudness_normalization(
     envelope["delta_lu"] = delta
     met = delta is not None and abs(delta) <= LOUDNESS_TOLERANCE_LU
     envelope["target_met"] = met
+    envelope["acceptance_met"] = bool(
+        met and envelope["true_peak_limit_met"] is True
+    )
     result["file_size_bytes"] = os.path.getsize(render_path)
     if met:
         return
@@ -821,7 +868,7 @@ def _finalize_loudness_normalization(
         pre = envelope["pre_normalization"]
         max_achievable = round(
             pre["integrated_lufs"]
-            + (LOUDNESS_TRUE_PEAK_LIMIT - pre["true_peak_dbtp"]),
+            + (limit - pre["true_peak_dbtp"]),
             2,
         )
         envelope["max_achievable_lufs"] = max_achievable
@@ -28489,6 +28536,7 @@ def _export_scene_layout_composition(
     preview: bool,
     dry_run: bool,
     loudness_target: float | None,
+    loudness_true_peak: float = LOUDNESS_TRUE_PEAK_LIMIT,
     audio_join_fade: float | None,
     loudness_report: bool = False,
     quiet: bool = False,
@@ -28752,7 +28800,9 @@ def _export_scene_layout_composition(
             resolved_audio_mix=resolved_audio_mix,
             loudness_report=loudness_report,
         )
-        _add_loudness_result(result, loudness_target, dry_run=True)
+        _add_loudness_result(
+            result, loudness_target, dry_run=True, true_peak_limit=loudness_true_peak
+        )
         _echo_render_result(result)
         return
 
@@ -28821,9 +28871,9 @@ def _export_scene_layout_composition(
         resolved_audio_mix=resolved_audio_mix,
         loudness_report=loudness_report,
     )
-    _add_loudness_result(result, loudness_target)
+    _add_loudness_result(result, loudness_target, true_peak_limit=loudness_true_peak)
     _finalize_loudness_normalization(
-        "export", result, loudness_target, abs_output
+        "export", result, loudness_target, abs_output, true_peak_limit=loudness_true_peak
     )
     _echo_render_result(result)
 
@@ -28838,6 +28888,7 @@ def _export_composition(
     preview: bool,
     dry_run: bool,
     loudness_target: float | None,
+    loudness_true_peak: float = LOUDNESS_TRUE_PEAK_LIMIT,
     audio_join_fade: float | None,
     loudness_report: bool = False,
     quiet: bool = False,
@@ -28872,6 +28923,7 @@ def _export_composition(
                 review=review,
                 dry_run=dry_run,
                 loudness_target=loudness_target,
+                loudness_true_peak=loudness_true_peak,
                 audio_join_fade=audio_join_fade,
                 loudness_report=loudness_report,
                 quiet=quiet,
@@ -28939,9 +28991,17 @@ def _export_composition(
     help="Normalize exported audio to integrated LUFS, e.g. -14 for "
     "shorts. Measured two-pass linear gain: the envelope reports the "
     "achieved loudness (met within ±1 LU), and a structured warning "
-    "flags targets the -1.5 dBTP gain cap makes unreachable. Final "
+    "flags targets the true-peak gain cap makes unreachable. Final "
     "encoded true peak is checked separately (0.1 dB tolerance); "
-    "target_met refers only to integrated LUFS.",
+    "target_met refers only to integrated LUFS, and acceptance_met "
+    "requires both integrated LUFS and true-peak compliance.",
+)
+@click.option(
+    "--loudness-true-peak",
+    type=float,
+    default=None,
+    help="True-peak ceiling in dBTP for --loudness-target (default -1.5, "
+    "range -9.0 to 0.0). Requires --loudness-target.",
 )
 @click.option(
     "--audio-join-fade",
@@ -28974,6 +29034,7 @@ def export_cmd(
     dry_run: bool,
     source_arg: str | None,
     loudness_target: float | None,
+    loudness_true_peak: float | None,
     audio_join_fade: float | None,
     loudness_report: bool,
     quiet: bool,
@@ -29052,6 +29113,9 @@ def export_cmd(
             "or neither for the default frame-exact re-encode.",
         )
     loudness_target = _parse_loudness_target(loudness_target, "export")
+    loudness_true_peak_limit = _parse_loudness_true_peak(
+        loudness_true_peak, loudness_target, "export"
+    )
     audio_join_fade = _parse_audio_join_fade(audio_join_fade, "export")
 
     try:
@@ -29072,7 +29136,9 @@ def export_cmd(
         from moviestar.spatial_video import spatial_video_command
         spatial_video_command(project=project, spec=spec, command='export', output=output,
                               dry_run=dry_run, preview=preview, fast=fast, quiet=quiet,
-                              loudness_target=loudness_target, audio_join_fade=audio_join_fade,
+                              loudness_target=loudness_target,
+                              loudness_true_peak=loudness_true_peak_limit,
+                              audio_join_fade=audio_join_fade,
                               loudness_report=loudness_report, video_encoder=video_encoder, review=review)
         return
 
@@ -29093,6 +29159,7 @@ def export_cmd(
             review=review,
             dry_run=dry_run,
             loudness_target=loudness_target,
+            loudness_true_peak=loudness_true_peak_limit,
             audio_join_fade=audio_join_fade,
             loudness_report=loudness_report,
             quiet=quiet,
@@ -29298,7 +29365,9 @@ def export_cmd(
             )
         if fast and loudness_target is not None:
             result["note"] = _loudness_fast_note()
-        _add_loudness_result(result, loudness_target, dry_run=True)
+        _add_loudness_result(
+            result, loudness_target, dry_run=True, true_peak_limit=loudness_true_peak_limit
+        )
         _add_audio_join_fade_result(result, audio_join_fade)
         if timeline.operations_applied == 0:
             result["passthrough_note"] = (
@@ -29432,7 +29501,9 @@ def export_cmd(
         )
     if fast and loudness_target is not None:
         result["note"] = _loudness_fast_note()
-    _add_loudness_result(result, loudness_target)
+    _add_loudness_result(
+        result, loudness_target, true_peak_limit=loudness_true_peak_limit
+    )
     _add_audio_join_fade_result(result, audio_join_fade)
     if timeline.operations_applied == 0:
         result["passthrough_note"] = (
@@ -29453,7 +29524,11 @@ def export_cmd(
         loudness_report=loudness_report,
     )
     _finalize_loudness_normalization(
-        "export", result, loudness_target, abs_output
+        "export",
+        result,
+        loudness_target,
+        abs_output,
+        true_peak_limit=loudness_true_peak_limit,
     )
 
     _echo_render_result(result)
