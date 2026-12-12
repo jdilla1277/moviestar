@@ -258,9 +258,11 @@ def register_account_reads(account):
     def activity(limit, cursor, cloud_only):
         """Read task history, allowance and nested attempts without executing work.
 
-        Tasks with rendered_output inspect an exact rendered video, using the
-        existing asset_screenshot or asset_storyboard kinds. Their output_bytes
-        counts the encoded JPEG plus job metadata; image.size_bytes is the downloadable JPEG alone.
+        rendered_output identifies the exact revision, job, artifact and SHA-256
+        for successful render_preview or render_final tasks and inspections.
+        Inspections use the existing asset_screenshot or asset_storyboard kinds.
+        Their output_bytes counts the encoded JPEG plus job metadata;
+        image.size_bytes is the downloadable JPEG alone.
 
         Screenshot estimated_compute is a compute-only estimate, separate from
         actual provider receipts. Read its status/reason and never add the job
