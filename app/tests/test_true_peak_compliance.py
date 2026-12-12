@@ -1,5 +1,6 @@
 """Final encoded true peak is independent of integrated-LUFS success (#99)."""
 
+from decimal import Decimal
 import json
 import subprocess
 
@@ -8,9 +9,11 @@ from click.testing import CliRunner
 
 from moviestar.cli import cli, _add_loudness_result, _finalize_loudness_normalization
 from moviestar.ffmpeg import normalize_loudness, run_loudness_probe
+from tests.test_spatial_render import project  # noqa: F401
+from tests.test_spatial_video import video_project  # noqa: F401
 
 
-def finalize(tmp_path, monkeypatch, integrated, peak):
+def finalize(tmp_path, monkeypatch, integrated, peak, true_peak_limit=-1.5):
     artifact = tmp_path / "encoded.mp4"
     artifact.write_bytes(b"already rendered artifact")
     metrics = {"integrated_lufs": integrated, "true_peak_dbtp": peak, "lra_lu": 0.0}
@@ -22,8 +25,10 @@ def finalize(tmp_path, monkeypatch, integrated, peak):
     })
     result = {"warnings": [{"code": "existing_warning"}], "warning_count": 1,
               "audio_loudness": {"final_mix": {"loudness": {}}}}
-    _add_loudness_result(result, -14.0)
-    _finalize_loudness_normalization("export", result, -14.0, str(artifact))
+    _add_loudness_result(result, -14.0, true_peak_limit=true_peak_limit)
+    _finalize_loudness_normalization(
+        "export", result, -14.0, str(artifact), true_peak_limit=true_peak_limit
+    )
     assert artifact.read_bytes() == b"already rendered artifact"
     assert result["file_size_bytes"] == artifact.stat().st_size
     assert result["warning_count"] == len(result["warnings"])
@@ -63,12 +68,29 @@ def test_loudness_and_peak_compliance_are_independent(
         assert warning["overshoot_db"] == pytest.approx(peak + 1.5)
 
 
-@pytest.mark.parametrize("peak,met", [
-    (-1.5, True), (-1.4, True), (-1.399, False), (-2.0, True),
+@pytest.mark.parametrize("limit,peak,met", [
+    (-1.5, -1.5, True),
+    (-1.5, -1.4, True),
+    (-1.5, -1.399, False),
+    (-1.5, -1.399999999, False),
+    (-1.5, -2.0, True),
+    # Ceilings where float `limit + 0.1` rounds down by 1 ULP in IEEE-754
+    (-0.8, -0.7, True),
+    (-0.8, -0.699, False),
+    (-0.4, -0.3, True),
+    (-4.2, -4.1, True),
+    (-6.2, -6.1, True),
+    (-8.8, -8.7, True),
 ])
-def test_peak_tolerance_boundary_uses_unrounded_measurement(tmp_path, monkeypatch, peak, met):
-    env = finalize(tmp_path, monkeypatch, -14.0, peak)["loudness_normalization"]
+def test_peak_tolerance_boundary_uses_unrounded_measurement(
+    tmp_path, monkeypatch, limit, peak, met
+):
+    env = finalize(
+        tmp_path, monkeypatch, -14.0, peak, true_peak_limit=limit
+    )["loudness_normalization"]
+    assert env["true_peak_limit_dbtp"] == limit
     assert env["true_peak_limit_met"] is met
+    assert env["acceptance_met"] is met
 
 
 @pytest.mark.parametrize("peak", [None, float("nan"), float("inf"), -float("inf")])
@@ -275,8 +297,49 @@ def test_loudness_true_peak_option_validation_and_propagation(tmp_path, loaded_p
     assert env["true_peak_limit_dbtp"] == -2.5
     assert env["measured"]["true_peak_dbtp"] == measured["true_peak_dbtp"]
     assert env["target_met"] is True
-    assert env["true_peak_limit_met"] is (measured["true_peak_dbtp"] <= -2.4)
+    assert env["true_peak_limit_met"] is (
+        Decimal(str(measured["true_peak_dbtp"])) <= Decimal("-2.5") + Decimal("0.1")
+    )
     assert env["acceptance_met"] is (env["target_met"] and env["true_peak_limit_met"] is True)
+
+    # Scene composition export also forwards non-default --loudness-true-peak
+    invoke(
+        "scenes", "set", "--canvas", "160x90",
+        "--scene", "main=single", "--slot", "main:main=src_0",
+        "--from", "0", "--to", "3",
+    )
+    scene_dry = invoke(
+        "export", "--dry-run", "--loudness-target", "-18", "--loudness-true-peak", "-2.5",
+    )
+    assert scene_dry["loudness_normalization"]["true_peak_limit_dbtp"] == -2.5
+    assert scene_dry["loudness_normalization"]["acceptance_met"] is None
+
+    scene_out = tmp_path / "scene-custom-tp.mp4"
+    scene_real = invoke(
+        "export", "--out", str(scene_out),
+        "--loudness-target", "-18", "--loudness-true-peak", "-2.5",
+    )
+    scene_measured, _ = run_loudness_probe(str(scene_out), target_lufs=-18.0, true_peak=-2.5)
+    scene_env = scene_real["loudness_normalization"]
+    assert scene_env["true_peak_limit_dbtp"] == -2.5
+    assert scene_env["measured"]["true_peak_dbtp"] == scene_measured["true_peak_dbtp"]
+    assert scene_env["target_met"] is True
+    assert scene_env["true_peak_limit_met"] is (
+        Decimal(str(scene_measured["true_peak_dbtp"])) <= Decimal("-2.5") + Decimal("0.1")
+    )
+    assert scene_env["acceptance_met"] is (
+        scene_env["target_met"] and scene_env["true_peak_limit_met"] is True
+    )
+
+
+def test_spatial_export_forwards_custom_loudness_true_peak(video_project):
+    dry = invoke(
+        "export", "--dry-run", "--loudness-target", "-18", "--loudness-true-peak", "-2.5",
+    )
+    assert dry["mode"] == "spatial_composition"
+    env = dry["loudness_normalization"]
+    assert env["true_peak_limit_dbtp"] == -2.5
+    assert env["acceptance_met"] is None
 
 
 @pytest.mark.parametrize("composition", [False, True], ids=["source", "scene"])

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -741,8 +742,15 @@ def _add_true_peak_check(result: dict) -> None:
     peak = envelope["measured"]["true_peak_dbtp"]
     limit = envelope["true_peak_limit_dbtp"]
     tolerance = envelope["true_peak_tolerance_db"]
-    met = None if peak is None else peak <= limit + tolerance
-    overshoot = None if peak is None else round(max(0.0, peak - limit), 6)
+    if peak is None or not math.isfinite(peak):
+        met = None
+        overshoot = None
+    else:
+        peak_dec = Decimal(str(peak))
+        limit_dec = Decimal(str(limit))
+        tolerance_dec = Decimal(str(tolerance))
+        met = peak_dec <= limit_dec + tolerance_dec
+        overshoot = round(float(max(Decimal("0"), peak_dec - limit_dec)), 6)
     envelope.update({
         "true_peak_status": ("unmeasurable" if met is None
                              else "compliant" if met else "exceeded"),
