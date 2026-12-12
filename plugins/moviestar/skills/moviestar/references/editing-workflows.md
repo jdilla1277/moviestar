@@ -152,19 +152,23 @@ audio cannot be judged from still frames.
   and ducking only when the request calls for them.
 - For complex mixes, use `audio dump`, edit the JSON, then run `audio set
   audio.json --dry-run` before applying.
+- Save reusable mastering settings on the project with `audio mastering --target -14 --true-peak -1.5 --mode dynamic` (or keep default `linear` when preserving dynamics); revert with `undo --audio`, or clear with `audio mastering --clear`.
 - For single-source mixes (including single-source scene compositions with
   overlapping or repeated tracks, fades, looping, ducking, and scene-attached
   tracks), use local `audio inspect --from 12 --to 14 --out section.wav` to
   audition and measure without rendering pictures; save stdout to retain the
   report. Pass `--solo LAYER_ID` (`source` or a track ID) to audition one
   layer's isolated post-effects signal (including ducking driven by other
-  layers) while the report still covers all layers and `final_mix`. Full audio
-  is processed before cropping so compressor/ducking history, loop phase, and
-  limiter lookahead match the complete mix, so observed cost covers more than
-  the selected window. Multi-source routing and paced/held audio are rejected
-  explicitly. Every local invocation executes anew against current spec/input
-  fingerprints, and PCM measurements do not certify final AAC loudness or peak
-  compliance.
+  layers) while the report still covers all layers and `final_mix`. Saved
+  `audio_mix.mastering` applies automatically during `audio inspect` (pass
+  `--no-mastering` to compare raw vs. mastered, or `--loudness-mode linear|dynamic`
+  to compare modes without mutating `spec.json`). Full audio is processed before
+  cropping so compressor/ducking history, loop phase, limiter lookahead, and
+  whole-program mastering match the complete mix, so observed cost covers more
+  than the selected window. Multi-source routing and paced/held audio are
+  rejected explicitly. Every local invocation executes anew against current
+  spec/input fingerprints, and PCM measurements do not certify final AAC
+  loudness or peak compliance.
 - Use `watch --loudness-report` on a representative result-time window or
   `export --loudness-report` for the complete deliverable. Loudness metrics do
   not replace listening when subjective balance matters.

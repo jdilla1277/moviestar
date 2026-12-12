@@ -253,7 +253,11 @@ from moviestar.audio_surface import (
     AUDIO_DOCUMENT_VERSION,
     AUDIO_DUCKING_PRESETS,
     AUDIO_KINDS,
+    AUDIO_MASTERING_DEFAULT_MODE,
+    AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP,
+    AUDIO_MASTERING_MODES,
     AudioSurfaceValidationError,
+    audio_mix_has_layer_edits,
     audio_mix_summary,
     default_audio_mix,
     editable_audio_document,
@@ -703,12 +707,95 @@ def _parse_loudness_true_peak(
     return float(value)
 
 
+def _loudness_method_for_mode(mode: str) -> str:
+    return (
+        "oversampled_true_peak_limiter"
+        if mode == "dynamic"
+        else "measured_linear_gain"
+    )
+
+
+def _resolve_loudness_options(
+    command: str,
+    *,
+    spec: dict | None,
+    loudness_target: float | None,
+    loudness_true_peak: float | None,
+    loudness_mode: str | None,
+    no_mastering: bool,
+) -> tuple[float | None, float, str, str | None]:
+    """Resolve effective mastering settings from CLI flags and saved spec."""
+    if no_mastering:
+        if any(
+            value is not None
+            for value in (loudness_target, loudness_true_peak, loudness_mode)
+        ):
+            _error_exit(
+                command,
+                "--no-mastering cannot be combined with --loudness-target, "
+                "--loudness-true-peak, or --loudness-mode.",
+            )
+        return None, LOUDNESS_TRUE_PEAK_LIMIT, AUDIO_MASTERING_DEFAULT_MODE, None
+
+    cli_target = _parse_loudness_target(loudness_target, command)
+    saved = (
+        spec.get("audio_mix", {}).get("mastering")
+        if isinstance(spec, dict) and isinstance(spec.get("audio_mix"), dict)
+        else None
+    )
+    effective_target = (
+        cli_target
+        if cli_target is not None
+        else (saved["target_lufs"] if isinstance(saved, dict) else None)
+    )
+    if loudness_true_peak is not None:
+        effective_tp = _parse_loudness_true_peak(
+            loudness_true_peak, effective_target, command
+        )
+    elif isinstance(saved, dict) and effective_target is not None:
+        effective_tp = float(saved["true_peak_dbtp"])
+    else:
+        effective_tp = LOUDNESS_TRUE_PEAK_LIMIT
+
+    if loudness_mode is not None:
+        if effective_target is None:
+            _error_exit(command, "--loudness-mode requires --loudness-target.")
+        if loudness_mode not in AUDIO_MASTERING_MODES:
+            _error_exit(
+                command,
+                "--loudness-mode must be one of: "
+                f"{', '.join(AUDIO_MASTERING_MODES)}.",
+            )
+        effective_mode = str(loudness_mode)
+    elif isinstance(saved, dict) and effective_target is not None:
+        effective_mode = str(saved["mode"])
+    else:
+        effective_mode = AUDIO_MASTERING_DEFAULT_MODE
+
+    if effective_target is None:
+        settings_source = None
+    elif not isinstance(saved, dict):
+        settings_source = "cli"
+    elif (
+        cli_target is None
+        and loudness_true_peak is None
+        and loudness_mode is None
+    ):
+        settings_source = "project_audio_mix"
+    else:
+        settings_source = "project_audio_mix_with_cli_overrides"
+
+    return effective_target, effective_tp, effective_mode, settings_source
+
+
 def _add_loudness_result(
     result: dict,
     target: float | None,
     *,
     dry_run: bool = False,
     true_peak_limit: float = LOUDNESS_TRUE_PEAK_LIMIT,
+    mode: str = AUDIO_MASTERING_DEFAULT_MODE,
+    settings_source: str | None = None,
 ) -> None:
     if target is None:
         return
@@ -721,9 +808,15 @@ def _add_loudness_result(
         "true_peak_overshoot_db": None,
         "acceptance_met": None,
         "tolerance_lu": LOUDNESS_TOLERANCE_LU,
-        "method": "measured_linear_gain",
+        "mode": mode,
+        "method": _loudness_method_for_mode(mode),
         "stage": "post_render_audio_remux",
     }
+    if settings_source in (
+        "project_audio_mix",
+        "project_audio_mix_with_cli_overrides",
+    ):
+        envelope["settings_source"] = settings_source
     if dry_run:
         envelope["measured"] = None
         envelope["note"] = (
@@ -791,8 +884,9 @@ def _finalize_loudness_normalization(
     render_path: str,
     *,
     true_peak_limit: float | None = None,
+    mode: str | None = None,
 ) -> None:
-    """Run the two-pass loudness post-pass and report what was delivered.
+    """Run the loudness post-pass and report what was delivered.
 
     Must run after any audio-mix remux so the measurement sees the
     finished mix. Issue #352: the previous single-pass loudnorm missed
@@ -810,11 +904,23 @@ def _finalize_loudness_normalization(
         if true_peak_limit is None
         else true_peak_limit
     )
+    effective_mode = (
+        envelope.get("mode", AUDIO_MASTERING_DEFAULT_MODE)
+        if mode is None
+        else mode
+    )
     envelope["true_peak_limit_dbtp"] = limit
-    click.echo("Normalizing loudness (two-pass)...", err=True)
+    envelope["mode"] = effective_mode
+    envelope["method"] = _loudness_method_for_mode(effective_mode)
+    label = (
+        "Mastering loudness (dynamic limiter)..."
+        if effective_mode == "dynamic"
+        else "Normalizing loudness (two-pass)..."
+    )
+    click.echo(label, err=True)
     try:
         info = normalize_loudness(
-            render_path, target, true_peak_limit=limit
+            render_path, target, true_peak_limit=limit, mode=effective_mode
         )
     except (FFmpegNotFoundError, FileNotFoundError, RuntimeError) as exc:
         if os.path.exists(render_path):
@@ -828,6 +934,11 @@ def _finalize_loudness_normalization(
     }
     envelope["applied_gain_db"] = plan["gain_db"]
     envelope["gain_limited_by_true_peak"] = plan["limited_by_true_peak"]
+    if effective_mode == "dynamic":
+        envelope["limiter_ceiling_dbtp"] = plan.get("limiter_ceiling_dbtp")
+        envelope["oversample_rate"] = plan.get("oversample_rate")
+        envelope["post_trim_db"] = plan.get("post_trim_db", 0.0)
+        envelope["passes"] = plan.get("passes")
     envelope["measured"] = {
         key: _finite_or_none(measured[key])
         for key in ("integrated_lufs", "true_peak_dbtp", "lra_lu")
@@ -860,6 +971,8 @@ def _finalize_loudness_normalization(
         constraint = "input_unmeasurable"
     elif plan["limited_by_true_peak"]:
         constraint = "true_peak_limit"
+    elif effective_mode == "dynamic":
+        constraint = "limiter_ceiling"
     else:
         constraint = "unknown"
     envelope["limiting_constraint"] = constraint
@@ -19791,7 +19904,7 @@ def _audio_mutation_envelope(
 
 
 def _audio_mix_is_edited(spec: dict) -> bool:
-    return spec.get("audio_mix", default_audio_mix()) != default_audio_mix()
+    return audio_mix_has_layer_edits(spec.get("audio_mix", default_audio_mix()))
 
 
 def _audio_mix_temp_path(output_path: str) -> str:
@@ -20253,8 +20366,22 @@ def audio(ctx: click.Context) -> None:
 @click.option("--to", "to_tc", required=True, help="Exclusive end on the finished-video result clock.")
 @click.option("--out", "output", required=True, type=click.Path(path_type=Path), help="New .wav path; existing files are never overwritten.")
 @click.option("--solo", "solo_layer", default=None, help="Audition one layer in isolation ('source' or a track ID) with full post-effects processing, including ducking from other layers.")
+@click.option("--loudness-target", type=float, default=None, help="Audition whole-program mastering to integrated LUFS (e.g. -14) without mutating spec.json.")
+@click.option("--loudness-true-peak", type=float, default=None, help="True-peak ceiling in dBTP for mastering audition (default -1.5, range -9.0 to 0.0).")
+@click.option("--loudness-mode", type=click.Choice(list(AUDIO_MASTERING_MODES)), default=None, help="Mastering mode for audition: 'linear' (dynamics-preserving constant gain) or 'dynamic' (4x-oversampled true-peak limiter).")
+@click.option("--no-mastering", is_flag=True, help="Bypass saved audio_mix.mastering to audition the pre-mastering mix.")
 @click.option("--dry-run", is_flag=True, help="Plan from metadata only; no audio processing, output or saved edit.")
-def audio_inspect(from_tc, to_tc, output, solo_layer, dry_run):
+def audio_inspect(
+    from_tc,
+    to_tc,
+    output,
+    solo_layer,
+    loudness_target,
+    loudness_true_peak,
+    loudness_mode,
+    no_mastering,
+    dry_run,
+):
     """Measure and audition a section without rendering video frames.
 
     Uses the current spec and input fingerprints, synchronously. Each real call
@@ -20269,18 +20396,47 @@ def audio_inspect(from_tc, to_tc, output, solo_layer, dry_run):
     all layers and the combined mix.
 
     Complete authored audio is processed before cropping to --from/--to, so
-    compressor/ducking history, loop phase, and limiter lookahead match the
-    whole mix. Cost therefore scales with the full result, not only the
-    selected section. Layer measurements are post-effects/pre-sum; combined PCM
-    is before final mastering/AAC encoding. This does not verify delivered
-    encoded loudness/peak compliance.
+    compressor/ducking history, loop phase, limiter lookahead, and whole-program
+    mastering match the full mix. Cost therefore scales with the full result, not
+    only the selected section. Saved audio_mix.mastering applies automatically
+    unless --no-mastering is passed, and --loudness-target/--loudness-true-peak/
+    --loudness-mode let you compare linear vs. dynamic mastering without mutating
+    spec.json. PCM audition runs before AAC encoding; delivered encoded
+    loudness/peak compliance (acceptance_met) is verified on export.
     """
     from moviestar.audio_inspection import inspect_audio
     command = "audio inspect"
     project, spec, _duration, project_dir = _audio_surface_context(command)
+    eff_target, eff_tp, eff_mode, _src = _resolve_loudness_options(
+        command,
+        spec=spec,
+        loudness_target=loudness_target,
+        loudness_true_peak=loudness_true_peak,
+        loudness_mode=loudness_mode,
+        no_mastering=no_mastering,
+    )
+    inspect_mastering = (
+        {
+            "target_lufs": eff_target,
+            "true_peak_dbtp": eff_tp,
+            "mode": eff_mode,
+        }
+        if eff_target is not None
+        else None
+    )
     try:
-        result = inspect_audio(project, spec, project_dir.parent,
-            parse_timecode(from_tc), parse_timecode(to_tc), output, dry_run=dry_run, solo=solo_layer)
+        result = inspect_audio(
+            project,
+            spec,
+            project_dir.parent,
+            parse_timecode(from_tc),
+            parse_timecode(to_tc),
+            output,
+            dry_run=dry_run,
+            solo=solo_layer,
+            mastering=inspect_mastering,
+            bypass_mastering=no_mastering,
+        )
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
     except ValueError as exc:
@@ -20292,6 +20448,162 @@ def audio_inspect(from_tc, to_tc, output, solo_layer, dry_run):
     except (RuntimeError, OSError) as exc:
         _error_exit(command, str(exc))
     click.echo(json.dumps(result, indent=2, allow_nan=False))
+
+
+@audio.command("mastering")
+@project_workspace_option
+@click.option(
+    "--target",
+    "target_lufs",
+    type=float,
+    default=None,
+    help="Target integrated loudness in LUFS (e.g. -14 for shorts, range -70 to -5).",
+)
+@click.option(
+    "--true-peak",
+    "true_peak_dbtp",
+    type=float,
+    default=None,
+    help="True-peak ceiling in dBTP (default -1.5, range -9.0 to 0.0).",
+)
+@click.option(
+    "--mode",
+    type=click.Choice(list(AUDIO_MASTERING_MODES)),
+    default=None,
+    help="Mastering mode: 'linear' (dynamics-preserving constant gain) or 'dynamic' (4x-oversampled true-peak limiter).",
+)
+@click.option(
+    "--clear",
+    "clear_mastering",
+    is_flag=True,
+    help="Remove saved audio_mix.mastering settings from the project.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Validate and preview the updated audio_mix.mastering without writing spec.json.",
+)
+def audio_mastering(
+    target_lufs: float | None,
+    true_peak_dbtp: float | None,
+    mode: str | None,
+    clear_mastering: bool,
+    dry_run: bool,
+) -> None:
+    """Inspect, save, or clear reusable project audio mastering settings.
+
+    Saved mastering settings live under spec.json's ``audio_mix.mastering`` and
+    apply automatically to ``moviestar export`` and ``moviestar audio inspect``
+    (use ``--no-mastering`` or per-run ``--loudness-*`` flags to override
+    without changing the saved spec). Reverts with ``moviestar undo --audio``.
+    """
+    command = "audio mastering"
+    _project, spec, result_duration, project_dir = _audio_surface_context(command)
+    audio_mix = _resolve_project_audio_mix(
+        command, spec, result_duration, project_dir, project=_project,
+    )
+    has_updates = any(value is not None for value in (target_lufs, true_peak_dbtp, mode))
+    if clear_mastering and has_updates:
+        _error_exit(
+            command,
+            "--clear cannot be combined with --target, --true-peak, or --mode.",
+        )
+    if not clear_mastering and not has_updates:
+        click.echo(
+            json.dumps(
+                _audio_mutation_envelope(
+                    status="audio_mastering",
+                    audio_mix=audio_mix,
+                    writes_spec=False,
+                    mastering=copy.deepcopy(audio_mix.get("mastering")),
+                    hint=(
+                        "Pass --target LUFS [--true-peak DBTP] [--mode linear|dynamic] "
+                        "to save mastering settings, or --clear to remove them."
+                    ),
+                ),
+                indent=2,
+            )
+        )
+        return
+
+    document = editable_audio_document(spec["audio_mix"])
+    if clear_mastering:
+        document["audio_mix"].pop("mastering", None)
+    else:
+        existing = document["audio_mix"].get("mastering")
+        if isinstance(existing, dict):
+            candidate = copy.deepcopy(existing)
+        else:
+            if target_lufs is None:
+                _error_exit(
+                    command,
+                    "--target is required when setting audio_mix.mastering for the first time.",
+                )
+            candidate = {
+                "target_lufs": target_lufs,
+                "true_peak_dbtp": AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP,
+                "mode": AUDIO_MASTERING_DEFAULT_MODE,
+            }
+        if target_lufs is not None:
+            candidate["target_lufs"] = target_lufs
+        if true_peak_dbtp is not None:
+            candidate["true_peak_dbtp"] = true_peak_dbtp
+        if mode is not None:
+            candidate["mode"] = mode
+        document["audio_mix"]["mastering"] = candidate
+
+    try:
+        normalized = normalize_audio_document(
+            document,
+            result_duration=result_duration,
+            base_dir=project_dir.parent,
+            probe_audio=_audio_probe_file,
+            timeline=resolve_project(_project, spec),
+        )
+    except AudioSurfaceValidationError as exc:
+        _audio_surface_validation_exit(command, exc.errors)
+
+    if dry_run:
+        click.echo(
+            json.dumps(
+                _audio_mutation_envelope(
+                    status="would_update_mastering",
+                    audio_mix=normalized,
+                    writes_spec=False,
+                    dry_run=True,
+                    mastering=copy.deepcopy(normalized.get("mastering")),
+                    hint="Re-run without --dry-run to save audio_mix.mastering to spec.json.",
+                ),
+                indent=2,
+            )
+        )
+        return
+
+    new_spec = set_audio_mix(spec, persisted_audio_mix(normalized))
+    try:
+        save_spec(new_spec, command=command)
+    except SpecValidationError as exc:
+        _error_exit(command, str(exc))
+    click.echo(
+        json.dumps(
+            _audio_mutation_envelope(
+                status="mastering_cleared" if clear_mastering else "mastering_updated",
+                audio_mix=normalized,
+                writes_spec=True,
+                mastering=copy.deepcopy(normalized.get("mastering")),
+                hint=(
+                    "Mastering settings cleared from spec.json. Restore with 'moviestar undo --audio'."
+                    if clear_mastering
+                    else (
+                        "Mastering settings saved to spec.json. Audition with "
+                        "'moviestar audio inspect --from X --to Y --out check.wav' "
+                        "or export with 'moviestar export'. Restore with 'moviestar undo --audio'."
+                    )
+                ),
+            ),
+            indent=2,
+        )
+    )
 
 
 @audio.command("source")
@@ -28537,6 +28849,8 @@ def _export_scene_layout_composition(
     dry_run: bool,
     loudness_target: float | None,
     loudness_true_peak: float = LOUDNESS_TRUE_PEAK_LIMIT,
+    loudness_mode: str = AUDIO_MASTERING_DEFAULT_MODE,
+    loudness_settings_source: str | None = None,
     audio_join_fade: float | None,
     loudness_report: bool = False,
     quiet: bool = False,
@@ -28801,7 +29115,12 @@ def _export_scene_layout_composition(
             loudness_report=loudness_report,
         )
         _add_loudness_result(
-            result, loudness_target, dry_run=True, true_peak_limit=loudness_true_peak
+            result,
+            loudness_target,
+            dry_run=True,
+            true_peak_limit=loudness_true_peak,
+            mode=loudness_mode,
+            settings_source=loudness_settings_source,
         )
         _echo_render_result(result)
         return
@@ -28871,9 +29190,20 @@ def _export_scene_layout_composition(
         resolved_audio_mix=resolved_audio_mix,
         loudness_report=loudness_report,
     )
-    _add_loudness_result(result, loudness_target, true_peak_limit=loudness_true_peak)
+    _add_loudness_result(
+        result,
+        loudness_target,
+        true_peak_limit=loudness_true_peak,
+        mode=loudness_mode,
+        settings_source=loudness_settings_source,
+    )
     _finalize_loudness_normalization(
-        "export", result, loudness_target, abs_output, true_peak_limit=loudness_true_peak
+        "export",
+        result,
+        loudness_target,
+        abs_output,
+        true_peak_limit=loudness_true_peak,
+        mode=loudness_mode,
     )
     _echo_render_result(result)
 
@@ -28889,6 +29219,8 @@ def _export_composition(
     dry_run: bool,
     loudness_target: float | None,
     loudness_true_peak: float = LOUDNESS_TRUE_PEAK_LIMIT,
+    loudness_mode: str = AUDIO_MASTERING_DEFAULT_MODE,
+    loudness_settings_source: str | None = None,
     audio_join_fade: float | None,
     loudness_report: bool = False,
     quiet: bool = False,
@@ -28924,6 +29256,8 @@ def _export_composition(
                 dry_run=dry_run,
                 loudness_target=loudness_target,
                 loudness_true_peak=loudness_true_peak,
+                loudness_mode=loudness_mode,
+                loudness_settings_source=loudness_settings_source,
                 audio_join_fade=audio_join_fade,
                 loudness_report=loudness_report,
                 quiet=quiet,
@@ -28988,20 +29322,36 @@ def _export_composition(
     "--loudness-target",
     type=float,
     default=None,
-    help="Normalize exported audio to integrated LUFS, e.g. -14 for "
-    "shorts. Measured two-pass linear gain: the envelope reports the "
-    "achieved loudness (met within ±1 LU), and a structured warning "
-    "flags targets the true-peak gain cap makes unreachable. Final "
-    "encoded true peak is checked separately (0.1 dB tolerance); "
-    "target_met refers only to integrated LUFS, and acceptance_met "
-    "requires both integrated LUFS and true-peak compliance.",
+    help="Normalize or master exported audio to integrated LUFS, e.g. -14 "
+    "for shorts (overrides saved audio_mix.mastering.target_lufs). Default "
+    "linear mode uses measured two-pass constant gain; opt-in "
+    "--loudness-mode dynamic uses a 4x-oversampled true-peak limiter to "
+    "reach targets on dynamic speech. Final encoded true peak is checked "
+    "separately (0.1 dB tolerance); target_met refers only to integrated "
+    "LUFS, and acceptance_met requires both integrated LUFS and true-peak "
+    "compliance.",
 )
 @click.option(
     "--loudness-true-peak",
     type=float,
     default=None,
-    help="True-peak ceiling in dBTP for --loudness-target (default -1.5, "
-    "range -9.0 to 0.0). Requires --loudness-target.",
+    help="True-peak ceiling in dBTP for loudness normalization/mastering "
+    "(default -1.5, range -9.0 to 0.0). Requires --loudness-target or saved "
+    "audio_mix.mastering.",
+)
+@click.option(
+    "--loudness-mode",
+    type=click.Choice(list(AUDIO_MASTERING_MODES)),
+    default=None,
+    help="Loudness mastering mode: 'linear' (default, dynamics-preserving "
+    "constant gain) or 'dynamic' (opt-in 4x-oversampled true-peak limiter "
+    "for dynamic speech). Requires --loudness-target or saved "
+    "audio_mix.mastering.",
+)
+@click.option(
+    "--no-mastering",
+    is_flag=True,
+    help="Skip saved audio_mix.mastering for this export.",
 )
 @click.option(
     "--audio-join-fade",
@@ -29035,6 +29385,8 @@ def export_cmd(
     source_arg: str | None,
     loudness_target: float | None,
     loudness_true_peak: float | None,
+    loudness_mode: str | None,
+    no_mastering: bool,
     audio_join_fade: float | None,
     loudness_report: bool,
     quiet: bool,
@@ -29112,10 +29464,6 @@ def export_cmd(
             "--preview for fast 480p ultrafast verification renders, "
             "or neither for the default frame-exact re-encode.",
         )
-    loudness_target = _parse_loudness_target(loudness_target, "export")
-    loudness_true_peak_limit = _parse_loudness_true_peak(
-        loudness_true_peak, loudness_target, "export"
-    )
     audio_join_fade = _parse_audio_join_fade(audio_join_fade, "export")
 
     try:
@@ -29128,6 +29476,20 @@ def export_cmd(
     except SpecValidationError as exc:
         _error_exit("export", str(exc))
 
+    (
+        loudness_target,
+        loudness_true_peak_limit,
+        loudness_mode_effective,
+        loudness_settings_source,
+    ) = _resolve_loudness_options(
+        "export",
+        spec=spec,
+        loudness_target=loudness_target,
+        loudness_true_peak=loudness_true_peak,
+        loudness_mode=loudness_mode,
+        no_mastering=no_mastering,
+    )
+
     spec = _render_canvas_spec(spec, canvas, source_arg, "export")
 
     composition = spec.get("composition")
@@ -29138,6 +29500,8 @@ def export_cmd(
                               dry_run=dry_run, preview=preview, fast=fast, quiet=quiet,
                               loudness_target=loudness_target,
                               loudness_true_peak=loudness_true_peak_limit,
+                              loudness_mode=loudness_mode_effective,
+                              loudness_settings_source=loudness_settings_source,
                               audio_join_fade=audio_join_fade,
                               loudness_report=loudness_report, video_encoder=video_encoder, review=review)
         return
@@ -29160,6 +29524,8 @@ def export_cmd(
             dry_run=dry_run,
             loudness_target=loudness_target,
             loudness_true_peak=loudness_true_peak_limit,
+            loudness_mode=loudness_mode_effective,
+            loudness_settings_source=loudness_settings_source,
             audio_join_fade=audio_join_fade,
             loudness_report=loudness_report,
             quiet=quiet,
@@ -29366,7 +29732,12 @@ def export_cmd(
         if fast and loudness_target is not None:
             result["note"] = _loudness_fast_note()
         _add_loudness_result(
-            result, loudness_target, dry_run=True, true_peak_limit=loudness_true_peak_limit
+            result,
+            loudness_target,
+            dry_run=True,
+            true_peak_limit=loudness_true_peak_limit,
+            mode=loudness_mode_effective,
+            settings_source=loudness_settings_source,
         )
         _add_audio_join_fade_result(result, audio_join_fade)
         if timeline.operations_applied == 0:
@@ -29502,7 +29873,11 @@ def export_cmd(
     if fast and loudness_target is not None:
         result["note"] = _loudness_fast_note()
     _add_loudness_result(
-        result, loudness_target, true_peak_limit=loudness_true_peak_limit
+        result,
+        loudness_target,
+        true_peak_limit=loudness_true_peak_limit,
+        mode=loudness_mode_effective,
+        settings_source=loudness_settings_source,
     )
     _add_audio_join_fade_result(result, audio_join_fade)
     if timeline.operations_applied == 0:
@@ -29529,6 +29904,7 @@ def export_cmd(
         loudness_target,
         abs_output,
         true_peak_limit=loudness_true_peak_limit,
+        mode=loudness_mode_effective,
     )
 
     _echo_render_result(result)

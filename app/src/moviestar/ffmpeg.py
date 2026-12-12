@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -1576,6 +1577,73 @@ LOUDNESS_PROBE_FLOOR_LUFS = -69.9
 # round-trip under 0.1 LU.
 LOUDNESS_POSTPASS_AUDIO_BITRATE = "192k"
 
+LOUDNESS_MODES = ("linear", "dynamic")
+LOUDNESS_DYNAMIC_OVERSAMPLE_FACTOR = 4
+# Keep the pre-AAC oversampled limiter slightly under the requested true-peak
+# ceiling so AAC MDCT reconstruction rarely overshoots.
+LOUDNESS_DYNAMIC_LIMITER_MARGIN_DB = 0.2
+LOUDNESS_DYNAMIC_LIMITER_ATTACK_MS = 5.0
+LOUDNESS_DYNAMIC_LIMITER_RELEASE_MS = 50.0
+LOUDNESS_DYNAMIC_MIN_GAIN_DB = -36.0
+LOUDNESS_DYNAMIC_MAX_GAIN_DB = 36.0
+LOUDNESS_DYNAMIC_REFINE_THRESHOLD_LU = 0.35
+LOUDNESS_DYNAMIC_MAX_REFINE_PASSES = 2
+LOUDNESS_DYNAMIC_POST_TRIM_MARGIN_DB = 0.2
+LOUDNESS_DYNAMIC_MAX_POST_TRIM_DB = 3.0
+LOUDNESS_DYNAMIC_MAX_POST_TRIM_PASSES = 2
+
+
+def _dynamic_limiter_ceiling_db(true_peak_limit: float) -> float:
+    return round(max(-20.0, min(0.0, true_peak_limit - LOUDNESS_DYNAMIC_LIMITER_MARGIN_DB)), 3)
+
+
+def _db_to_linear(db: float) -> float:
+    return min(1.0, max(0.0625, 10.0 ** (db / 20.0)))
+
+
+def build_dynamic_mastering_filter(
+    gain_db: float,
+    true_peak_limit: float = -1.5,
+    *,
+    post_trim_db: float = 0.0,
+    sample_rate: int | None = None,
+    oversample_factor: int = LOUDNESS_DYNAMIC_OVERSAMPLE_FACTOR,
+    sync_pts: bool = True,
+) -> str:
+    """Return the FFmpeg audio filter graph for opt-in dynamic mastering.
+
+    Applies constant drive gain into a 4x-oversampled lookahead true-peak
+    limiter with latency compensation (`latency=true`) and automatic smooth
+    release (`asc=true`). Constant pre-limiter gain preserves speech-to-music
+    chapter balance without the quiet-section pumping of 2-pass `loudnorm`.
+    An optional post-limiter linear trim handles residual AAC MDCT overshoot
+    without adding limiter harmonics.
+    """
+    if sample_rate is None:
+        sample_rate = EXPORT_AUDIO_SAMPLE_RATE
+    oversample_rate = sample_rate * oversample_factor
+    ceiling_db = _dynamic_limiter_ceiling_db(true_peak_limit)
+    limit_linear = round(_db_to_linear(ceiling_db), 6)
+    parts = [
+        f"volume={_audio_number(gain_db)}dB",
+        f"aresample={oversample_rate}",
+        (
+            "alimiter="
+            f"limit={_audio_number(limit_linear)}:"
+            f"attack={_audio_number(LOUDNESS_DYNAMIC_LIMITER_ATTACK_MS)}:"
+            f"release={_audio_number(LOUDNESS_DYNAMIC_LIMITER_RELEASE_MS)}:"
+            "level=false:asc=true:latency=true"
+        ),
+    ]
+    if post_trim_db < 0.0:
+        parts.append(f"volume={_audio_number(post_trim_db)}dB")
+    if sync_pts:
+        parts.append(f"aresample={sample_rate}:async=1:first_pts=0")
+    else:
+        parts.append(f"aresample={sample_rate}")
+        parts.append("aformat=sample_fmts=fltp:channel_layouts=stereo")
+    return ",".join(parts)
+
 
 def plan_loudness_normalization(
     target_lufs: float,
@@ -1600,7 +1668,12 @@ def plan_loudness_normalization(
         or measured_i <= LOUDNESS_PROBE_FLOOR_LUFS
     ):
         return {
+            "mode": "linear",
             "gain_db": None,
+            "post_trim_db": 0.0,
+            "limiter_ceiling_dbtp": None,
+            "oversample_rate": None,
+            "passes": 0,
             "limited_by_true_peak": False,
             "predicted_lufs": None,
             "reason": "input_unmeasurable",
@@ -1614,7 +1687,12 @@ def plan_loudness_normalization(
             limited = True
     gain = round(gain, 2)
     return {
+        "mode": "linear",
         "gain_db": gain,
+        "post_trim_db": 0.0,
+        "limiter_ceiling_dbtp": None,
+        "oversample_rate": None,
+        "passes": 1,
         "limited_by_true_peak": limited,
         "predicted_lufs": round(measured_i + gain, 2),
         "reason": None,
@@ -1625,79 +1703,268 @@ def build_loudness_normalize_command(
     input_path: str,
     output_path: str,
     gain_db: float,
+    *,
+    mode: str = "linear",
+    true_peak_limit: float = -1.5,
+    post_trim_db: float = 0.0,
+    output_format: str = "mp4",
 ) -> list[str]:
-    """Return the argv for the loudness post-pass (video stream copied)."""
+    """Return the argv for the loudness post-pass (video stream copied for mp4)."""
+    if mode not in LOUDNESS_MODES:
+        raise ValueError(f"Unsupported loudness mode: {mode!r}")
+    if output_format not in ("mp4", "wav"):
+        raise ValueError(f"Unsupported loudness output format: {output_format!r}")
+
+    sync_pts = output_format == "mp4"
+    if mode == "dynamic":
+        af = build_dynamic_mastering_filter(
+            gain_db,
+            true_peak_limit=true_peak_limit,
+            post_trim_db=post_trim_db,
+            sample_rate=EXPORT_AUDIO_SAMPLE_RATE,
+            sync_pts=sync_pts,
+        )
+    elif sync_pts:
+        af = (
+            f"volume={_audio_number(gain_db)}dB,"
+            # Keep decoded audio on the movie clock through the AAC post-pass;
+            # otherwise a positive origin can lose priming/ending coverage.
+            f"aresample={EXPORT_AUDIO_SAMPLE_RATE}:async=1:first_pts=0"
+        )
+    else:
+        af = (
+            f"volume={_audio_number(gain_db)}dB,"
+            f"aresample={EXPORT_AUDIO_SAMPLE_RATE},"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo"
+        )
+
+    if output_format == "wav":
+        return [
+            "ffmpeg", "-y", "-loglevel", "error", "-nostdin",
+            "-i", input_path,
+            "-vn",
+            "-af", af,
+            "-c:a", "pcm_f32le",
+            "-ar", str(EXPORT_AUDIO_SAMPLE_RATE),
+            "-ac", "2",
+            "-rf64", "auto",
+            output_path,
+        ]
     return [
         "ffmpeg", "-y", "-loglevel", "error",
         "-i", input_path,
         "-map", "0:v:0?",
         "-map", "0:a:0",
         "-c:v", "copy",
-        "-af",
-        (
-            f"volume={_audio_number(gain_db)}dB,"
-            # Keep decoded audio on the movie clock through the AAC post-pass;
-            # otherwise a positive origin can lose priming/ending coverage.
-            f"aresample={EXPORT_AUDIO_SAMPLE_RATE}:async=1:first_pts=0"
-        ),
+        "-af", af,
         "-c:a", "aac",
         "-b:a", LOUDNESS_POSTPASS_AUDIO_BITRATE,
         output_path,
     ]
 
 
+def _clamp_dynamic_gain(gain_db: float) -> float:
+    return round(
+        max(LOUDNESS_DYNAMIC_MIN_GAIN_DB, min(LOUDNESS_DYNAMIC_MAX_GAIN_DB, gain_db)),
+        2,
+    )
+
+
 def normalize_loudness(
     media_path: str,
     target_lufs: float,
     true_peak_limit: float = -1.5,
+    *,
+    mode: str = "linear",
+    output_format: str = "mp4",
 ) -> dict:
-    """Two-pass loudness normalization of a rendered artifact, in place.
+    """Measure and normalize/master a rendered artifact, in place.
 
-    Pass 1 measures the artifact with the same loudnorm probe that backs
-    ``probe --loudness``; the plan applies the exact linear gain that
-    reaches ``target_lufs``, capped by true-peak headroom; a verify probe
-    then measures what was actually delivered so callers can report the
-    achieved loudness rather than assume it.
+    In ``linear`` mode (default), Pass 1 measures with ``loudnorm`` and applies
+    exact constant gain capped by true-peak headroom, followed by a verify probe.
+
+    In ``dynamic`` mode (opt-in), applies constant drive gain into a
+    4x-oversampled lookahead true-peak ``alimiter`` (`latency=true`, `asc=true`)
+    from the untouched original artifact, with up to two bounded LUFS refine
+    passes and one bounded post-limiter linear trim if the finished encoded peak
+    exceeds ``true_peak_limit``. Video packets are stream-copied verbatim once
+    from the untouched source artifact.
 
     Returns ``{"pre", "plan", "apply_command", "measured"}`` where
     ``pre``/``measured`` are probe metric dicts and ``apply_command`` is
-    the post-pass argv (``None`` when the input was unmeasurable and no
-    gain was applied).
+    the final applied post-pass argv (``None`` when unmeasurable).
     """
+    if mode not in LOUDNESS_MODES:
+        raise ValueError(f"Unsupported loudness mode: {mode!r}")
+    if output_format not in ("mp4", "wav"):
+        raise ValueError(f"Unsupported loudness output format: {output_format!r}")
+
     pre, _ = run_loudness_probe(
         media_path, target_lufs=target_lufs, true_peak=true_peak_limit
     )
-    plan = plan_loudness_normalization(
-        target_lufs,
-        pre["integrated_lufs"],
-        pre["true_peak_dbtp"],
-        true_peak_limit=true_peak_limit,
+    pre_i = pre["integrated_lufs"]
+    output = Path(media_path)
+    default_ext = ".wav" if output_format == "wav" else ".mp4"
+    temp_path = str(
+        output.with_name(
+            f".{output.stem}.moviestar-loudness{output.suffix or default_ext}"
+        )
     )
-    apply_cmd = None
-    if plan["gain_db"] is not None:
-        output = Path(media_path)
-        temp_path = str(
-            output.with_name(
-                f".{output.stem}.moviestar-loudness{output.suffix or '.mp4'}"
+
+    if mode == "linear":
+        plan = plan_loudness_normalization(
+            target_lufs,
+            pre_i,
+            pre["true_peak_dbtp"],
+            true_peak_limit=true_peak_limit,
+        )
+        apply_cmd = None
+        if plan["gain_db"] is not None:
+            apply_cmd = build_loudness_normalize_command(
+                media_path,
+                temp_path,
+                plan["gain_db"],
+                mode="linear",
+                true_peak_limit=true_peak_limit,
+                output_format=output_format,
             )
+            try:
+                result = subprocess.run(apply_cmd, capture_output=True, text=True)
+                if result.returncode != 0:
+                    raise RuntimeError(_failure_message("ffmpeg", result))
+                os.replace(temp_path, media_path)
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+        measured, _ = run_loudness_probe(
+            media_path, target_lufs=target_lufs, true_peak=true_peak_limit
         )
-        apply_cmd = build_loudness_normalize_command(
-            media_path, temp_path, plan["gain_db"]
+        return {
+            "pre": pre,
+            "plan": plan,
+            "apply_command": apply_cmd,
+            "measured": measured,
+        }
+
+    # Dynamic mastering mode
+    ceiling_db = _dynamic_limiter_ceiling_db(true_peak_limit)
+    oversample_rate = EXPORT_AUDIO_SAMPLE_RATE * LOUDNESS_DYNAMIC_OVERSAMPLE_FACTOR
+    if (
+        pre_i is None
+        or not math.isfinite(pre_i)
+        or pre_i <= LOUDNESS_PROBE_FLOOR_LUFS
+    ):
+        return {
+            "pre": pre,
+            "plan": {
+                "mode": "dynamic",
+                "gain_db": None,
+                "post_trim_db": 0.0,
+                "limiter_ceiling_dbtp": ceiling_db,
+                "oversample_rate": oversample_rate,
+                "passes": 0,
+                "limited_by_true_peak": False,
+                "predicted_lufs": None,
+                "reason": "input_unmeasurable",
+            },
+            "apply_command": None,
+            "measured": pre,
+        }
+
+    gain_db = _clamp_dynamic_gain(target_lufs - pre_i)
+    post_trim_db = 0.0
+    passes = 0
+    apply_cmd: list[str] | None = None
+    measured = pre
+
+    def _run_candidate(drive_gain: float, trim_db: float) -> tuple[list[str], dict]:
+        cmd = build_loudness_normalize_command(
+            media_path,
+            temp_path,
+            drive_gain,
+            mode="dynamic",
+            true_peak_limit=true_peak_limit,
+            post_trim_db=trim_db,
+            output_format=output_format,
         )
-        try:
-            result = subprocess.run(apply_cmd, capture_output=True, text=True)
-            if result.returncode != 0:
-                raise RuntimeError(_failure_message("ffmpeg", result))
-            os.replace(temp_path, media_path)
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-    measured, _ = run_loudness_probe(
-        media_path, target_lufs=target_lufs, true_peak=true_peak_limit
-    )
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(_failure_message("ffmpeg", proc))
+        probe_metrics, _ = run_loudness_probe(
+            temp_path, target_lufs=target_lufs, true_peak=true_peak_limit
+        )
+        return cmd, probe_metrics
+
+    try:
+        apply_cmd, measured = _run_candidate(gain_db, post_trim_db)
+        passes += 1
+
+        # Bounded LUFS refine from untouched source to recover limiter peak attenuation.
+        for _ in range(LOUDNESS_DYNAMIC_MAX_REFINE_PASSES):
+            measured_i = measured.get("integrated_lufs")
+            if measured_i is None or not math.isfinite(measured_i):
+                break
+            err = target_lufs - measured_i
+            if abs(err) <= LOUDNESS_DYNAMIC_REFINE_THRESHOLD_LU:
+                break
+            next_gain = _clamp_dynamic_gain(gain_db + err)
+            if abs(next_gain - gain_db) < 0.05:
+                break
+            prev_i = measured_i
+            cand_cmd, cand_measured = _run_candidate(next_gain, post_trim_db)
+            passes += 1
+            cand_i = cand_measured.get("integrated_lufs")
+            gain_db = next_gain
+            apply_cmd = cand_cmd
+            measured = cand_measured
+            if (
+                cand_i is not None
+                and math.isfinite(cand_i)
+                and abs(cand_i - prev_i) < 0.1
+            ):
+                break
+
+        # Bounded post-limiter linear trim if finished peak overshoots ceiling.
+        for _ in range(LOUDNESS_DYNAMIC_MAX_POST_TRIM_PASSES):
+            measured_tp = measured.get("true_peak_dbtp")
+            if (
+                measured_tp is None
+                or not math.isfinite(measured_tp)
+                or Decimal(str(measured_tp)) <= Decimal(str(true_peak_limit))
+            ):
+                break
+            excess = float(Decimal(str(measured_tp)) - Decimal(str(true_peak_limit)))
+            next_trim = -round(
+                min(
+                    LOUDNESS_DYNAMIC_MAX_POST_TRIM_DB,
+                    abs(post_trim_db) + excess + LOUDNESS_DYNAMIC_POST_TRIM_MARGIN_DB,
+                ),
+                2,
+            )
+            if abs(next_trim - post_trim_db) < 0.05:
+                break
+            post_trim_db = next_trim
+            apply_cmd, measured = _run_candidate(gain_db, post_trim_db)
+            passes += 1
+
+        os.replace(temp_path, media_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
     return {
         "pre": pre,
-        "plan": plan,
+        "plan": {
+            "mode": "dynamic",
+            "gain_db": gain_db,
+            "post_trim_db": post_trim_db,
+            "limiter_ceiling_dbtp": ceiling_db,
+            "oversample_rate": oversample_rate,
+            "passes": passes,
+            "limited_by_true_peak": False,
+            "predicted_lufs": None,
+            "reason": None,
+        },
         "apply_command": apply_cmd,
         "measured": measured,
     }
