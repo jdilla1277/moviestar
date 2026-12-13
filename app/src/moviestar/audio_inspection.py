@@ -9,6 +9,8 @@ network lives here.
 """
 from __future__ import annotations
 
+import copy
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -22,10 +24,20 @@ import tempfile
 import time
 
 from moviestar import __version__
-from moviestar.audio_surface import default_audio_mix, resolve_audio_mix
+from moviestar.audio_surface import (
+    AUDIO_MASTERING_DEFAULT_MODE,
+    AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP,
+    AUDIO_MASTERING_MODES,
+    AUDIO_MASTERING_TARGET_MAX_LUFS,
+    AUDIO_MASTERING_TARGET_MIN_LUFS,
+    AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+    AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+    audio_mix_has_layer_edits,
+    resolve_audio_mix,
+)
 from moviestar.ffmpeg import (
     AUDIO_MIX_SAMPLE_RATE, AUDIO_MIX_LIMITER_CEILING_DBFS, _append_audio_from_inputs, _audio_from_filter_parts,
-    _build_mix_layer_graph, _finish_mix_graph, run_ffprobe,
+    _build_mix_layer_graph, _finish_mix_graph, normalize_loudness, run_ffprobe,
     run_loudness_probe,
 )
 from moviestar.resolved import resolve_project
@@ -146,13 +158,75 @@ def _track_source_ranges_ms(track, left, right):
     return ranges
 
 
-def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, solo=None):
+def _mastering_method(mode: str) -> str:
+    return (
+        "oversampled_true_peak_limiter"
+        if mode == "dynamic"
+        else "measured_linear_gain"
+    )
+
+
+def _normalize_inspect_mastering(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("mastering must be an object")
+    target = raw.get("target_lufs")
+    if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target):
+        raise ValueError("mastering.target_lufs must be a finite number")
+    target = float(target)
+    if target < AUDIO_MASTERING_TARGET_MIN_LUFS or target > AUDIO_MASTERING_TARGET_MAX_LUFS:
+        raise ValueError(
+            f"mastering.target_lufs must be between {AUDIO_MASTERING_TARGET_MIN_LUFS} "
+            f"and {AUDIO_MASTERING_TARGET_MAX_LUFS} LUFS"
+        )
+    true_peak = raw.get("true_peak_dbtp", AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP)
+    if true_peak is None:
+        true_peak = AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP
+    if isinstance(true_peak, bool) or not isinstance(true_peak, (int, float)) or not math.isfinite(true_peak):
+        raise ValueError("mastering.true_peak_dbtp must be a finite number")
+    true_peak = float(true_peak)
+    if true_peak < AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP or true_peak > AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP:
+        raise ValueError(
+            f"mastering.true_peak_dbtp must be between {AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP} "
+            f"and {AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP} dBTP"
+        )
+    mode = raw.get("mode", AUDIO_MASTERING_DEFAULT_MODE)
+    if mode not in AUDIO_MASTERING_MODES:
+        raise ValueError(
+            f"mastering.mode must be one of: {', '.join(AUDIO_MASTERING_MODES)}"
+        )
+    return {
+        "target_lufs": target,
+        "true_peak_dbtp": true_peak,
+        "mode": str(mode),
+    }
+
+
+def inspect_audio(
+    project,
+    spec,
+    root,
+    start,
+    end,
+    output,
+    *,
+    dry_run=False,
+    solo=None,
+    mastering=None,
+    bypass_mastering=False,
+):
     """Return a real report/WAV, or a no-write metadata-only execution plan.
 
     When ``solo`` is given (``"source"`` or an existing track ID), the published
     WAV contains that layer's isolated post-effects signal (post gain, fades,
     looping, and ducking from other layers, pre final sum/limiter), while the
     JSON report still reports all layers and the combined mix.
+
+    When mastering is active (either saved in ``spec["audio_mix"]["mastering"]``
+    or passed explicitly via ``mastering`` and not bypassed via
+    ``bypass_mastering=True``), the shared mastering engine runs on the complete
+    authored PCM mix before cropping to ``[start, end]``. The report preserves
+    pre-mastering ``final_mix`` metrics and adds a ``mastering`` section with
+    whole-program and section PCM measurements.
 
     Output publication is exclusive and occurs only after measurement and input
     revalidation. Parent workers own process deadlines/scratch/authority; this
@@ -187,6 +261,12 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
     if solo is not None:
         if not isinstance(solo, str) or solo not in valid_layers:
             raise ValueError(f"Unknown solo layer {solo!r}; choose one of: {', '.join(valid_layers)}")
+    effective_mastering = None
+    if not bypass_mastering:
+        if mastering is not None:
+            effective_mastering = _normalize_inspect_mastering(mastering)
+        elif mix.get("mastering") is not None:
+            effective_mastering = copy.deepcopy(mix["mastering"])
     source_path = (root / source["path"]).resolve()
     # Reprobe actual bytes; codec metadata alone never means audible speech.
     source_probe = run_ffprobe(str(source_path))
@@ -203,9 +283,16 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
     context = dict(strategy="full_audio_then_crop", processing_bounds_ms=[0, duration * 1000],
                    note="Full authored audio preserves effect state; processing cost scales with the complete result, not just this excerpt.")
     if dry_run:
-        return dict(status="would_process", state=state, profile=PROFILE, window=window,
+        plan_result = dict(status="would_process", state=state, profile=PROFILE, window=window,
             solo_layer=solo, processing_context=context, measurements=None, estimated_cost=None,
             effects=dict(saved_revisions=0, video_renders=0, local_executions=0))
+        if effective_mastering is not None:
+            plan_result["mastering"] = {
+                **effective_mastering,
+                "method": _mastering_method(effective_mastering["mode"]),
+                "status": "would_apply",
+            }
+        return plan_result
     before = _manifest(inputs)
     measured_runtime = inspection_runtime()
     state["input_manifest_sha256"] = digest_json(before)
@@ -250,9 +337,10 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
         command += ["-vn", "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2", "-rf64", "auto", str(base)]
         _run(command)
 
-        edited = spec["audio_mix"] != default_audio_mix()
+        edited = audio_mix_has_layer_edits(spec["audio_mix"])
         limiter = False
         layer_wavs: dict[str, Path] = {}
+        full_mix = base
         if edited:
             graph = _build_mix_layer_graph(mix, duration, source_audio_available=available)
             limiter = bool(graph["mix_labels"])
@@ -273,15 +361,25 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
                     tapped_outputs.append((layer_id, win_label, layer_wav))
             graph["filter_parts"] = list(graph["filter_parts"]) + extra_split_parts
             parts, mix_label = _finish_mix_graph(graph)
-            parts = list(parts) + [
-                f"[{mix_label}]atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS[mix_win]"
-            ]
+            if effective_mastering is not None:
+                full_mix = temp / "full_mix.wav"
+                parts = list(parts) + [
+                    f"[{mix_label}]asplit=2[mix_full][mix_for_win]",
+                    f"[mix_for_win]atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS[mix_win]",
+                ]
+            else:
+                parts = list(parts) + [
+                    f"[{mix_label}]atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS[mix_win]"
+                ]
             command = ["ffmpeg", "-v", "error", "-y", "-nostdin", "-filter_complex_threads", "1", "-i", str(base)]
             for path in graph["track_inputs"]:
                 command += ["-i", path]
             command += ["-filter_complex", ";".join(parts)]
             command += ["-map", "[mix_win]", "-vn", "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2",
                         "-rf64", "auto", str(selected_mix)]
+            if effective_mastering is not None:
+                command += ["-map", "[mix_full]", "-vn", "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2",
+                            "-rf64", "auto", str(full_mix)]
             for layer_id, win_label, layer_wav in tapped_outputs:
                 command += ["-map", f"[{win_label}]", "-vn", "-c:a", "pcm_f32le", "-ar", str(RATE), "-ac", "2",
                             "-rf64", "auto", str(layer_wav)]
@@ -292,15 +390,78 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
             if available and layer_reasons.get("source") is None:
                 layer_wavs["source"] = selected_mix
 
+        mastering_report = None
+        selected_mastered = None
+        if effective_mastering is not None:
+            full_mastered = temp / "full_mastered.wav"
+            shutil.copy2(full_mix, full_mastered)
+            m_info = normalize_loudness(
+                str(full_mastered),
+                target_lufs=effective_mastering["target_lufs"],
+                true_peak_limit=effective_mastering["true_peak_dbtp"],
+                mode=effective_mastering["mode"],
+                output_format="wav",
+            )
+            selected_mastered = temp / "section_mastered.wav"
+            _crop_pcm(full_mastered, selected_mastered, first, last)
+            section_mastered_values, _ = run_loudness_probe(
+                str(selected_mastered),
+                target_lufs=effective_mastering["target_lufs"],
+                true_peak=effective_mastering["true_peak_dbtp"],
+            )
+            m_plan = m_info["plan"]
+            whole_measured = _metrics(m_info["measured"])
+            whole_i = whole_measured["integrated_lufs"]
+            whole_tp = whole_measured["true_peak_dbtp"]
+            target_lufs = effective_mastering["target_lufs"]
+            tp_limit = effective_mastering["true_peak_dbtp"]
+            pcm_delta = None if whole_i is None else round(whole_i - target_lufs, 2)
+            pcm_target_met = pcm_delta is not None and abs(pcm_delta) <= 1.0
+            pcm_tp_met = (
+                None
+                if whole_tp is None
+                else Decimal(str(whole_tp)) <= Decimal(str(tp_limit)) + Decimal("0.1")
+            )
+            mastering_report = dict(
+                target_lufs=target_lufs,
+                true_peak_limit_dbtp=tp_limit,
+                true_peak_tolerance_db=0.1,
+                tolerance_lu=1.0,
+                mode=effective_mastering["mode"],
+                method=_mastering_method(effective_mastering["mode"]),
+                stage="full_mix_pcm_post_mastering_pre_aac",
+                applied_gain_db=m_plan["gain_db"],
+                post_trim_db=m_plan.get("post_trim_db", 0.0),
+                limiter_ceiling_dbtp=m_plan.get("limiter_ceiling_dbtp"),
+                oversample_rate=m_plan.get("oversample_rate"),
+                passes=m_plan.get("passes"),
+                gain_limited_by_true_peak=bool(m_plan.get("limited_by_true_peak", False)),
+                whole_program_pre_mastering=_metrics(m_info["pre"]),
+                whole_program_measured_pcm=whole_measured,
+                section_measured_pcm=_metrics(section_mastered_values),
+                pcm_delta_lu=pcm_delta,
+                pcm_target_met=pcm_target_met,
+                pcm_true_peak_limit_met=pcm_tp_met,
+                final_encoded_acceptance=None,
+                note=(
+                    "Whole-program and section PCM after mastering and before AAC encoding. "
+                    "Delivered AAC loudness and true-peak acceptance (acceptance_met) are "
+                    "verified on 'moviestar export'."
+                ),
+            )
+
         solo_excluded_reason = None
         if solo is None:
-            published = selected_mix
+            published = selected_mastered if selected_mastered is not None else selected_mix
+            selection = "mastered_mix" if selected_mastered is not None else "combined_mix"
         elif solo in layer_wavs:
             published = layer_wavs[solo]
+            selection = "solo_layer"
         else:
             published = temp / "solo_silent.wav"
             _silent_pcm(published, last - first)
             solo_excluded_reason = layer_reasons.get(solo) or "outside_window"
+            selection = "solo_layer"
 
         audio = next(s for s in run_ffprobe(str(published))["streams"] if s["codec_type"] == "audio")
         if (audio["codec_name"] != "pcm_f32le" or int(audio["sample_rate"]) != RATE
@@ -333,7 +494,7 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
         artifact = dict(format="wav", codec="pcm_f32le", sample_rate=RATE, channels=2,
                         sample_count=last - first, duration_ms=(last - first) * 1000 / RATE,
                         size_bytes=published.stat().st_size, sha256=digest_file(published),
-                        selection="solo_layer" if solo is not None else "combined_mix")
+                        selection=selection)
         report = dict(measurement_status="measured", **state, window=window, profile=PROFILE,
             solo_layer=solo,
             inputs=before, processing_context=context, layers=layers,
@@ -345,6 +506,8 @@ def inspect_audio(project, spec, root, start, end, output, *, dry_run=False, sol
             artifact=artifact, execution=measured_runtime,
             cost=dict(actual_cost=None, processing_ms=None,
                       note="Observed local processing time, not a Cloud charge. Each local invocation executes anew."))
+        if mastering_report is not None:
+            report["mastering"] = mastering_report
         if solo is not None:
             report["solo_stage"] = "post_layer_processing_pre_sum"
             if solo_excluded_reason is not None:

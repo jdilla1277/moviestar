@@ -686,7 +686,23 @@
         "tracks": {
           "type": "array",
           "items": { "$ref": "#/$defs/audio_track" }
+        },
+        "mastering": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/audio_mastering" }
+          ]
         }
+      }
+    },
+    "audio_mastering": {
+      "type": "object",
+      "required": ["target_lufs", "true_peak_dbtp", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "target_lufs": { "type": "number", "minimum": -70, "maximum": -5 },
+        "true_peak_dbtp": { "type": "number", "minimum": -9, "maximum": 0 },
+        "mode": { "enum": ["linear", "dynamic"] }
       }
     },
     "source_audio_layer": {

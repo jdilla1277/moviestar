@@ -16,6 +16,9 @@ moviestar audio add narration.wav --as narration --kind voiceover \
 moviestar audio inspect --from 12 --to 14 --out section.wav --dry-run
 moviestar audio inspect --from 12 --to 14 --out section.wav > section.json
 moviestar audio inspect --from 12 --to 14 --solo narration --out solo.wav > solo.json
+moviestar audio mastering --target -14 --true-peak -1.5 --mode dynamic
+moviestar audio inspect --from 12 --to 14 --out mastered.wav > mastered.json
+moviestar audio inspect --from 12 --to 14 --no-mastering --out raw.wav > raw.json
 ```
 
 Here the audio file's source 2–8 seconds plays at finished-video 10–16 seconds.
@@ -75,16 +78,27 @@ that is not a Cloud processing charge or dollar estimate.
   `solo_stage = "post_layer_processing_pre_sum"`). If the soloed layer is
   excluded in the window, the WAV is exact-sample silent stereo PCM and
   `solo_excluded_reason` records why.
-- `final_mix` always measures the combined stereo 48 kHz float-PCM window (even
-  when `--solo` is passed). When the authored mix uses the existing limiter, its
-  stage is `post_limiter_pcm_pre_mastering`. Default unchanged source audio does
-  not acquire an extra limiter.
+- `final_mix` always measures the combined stereo 48 kHz float-PCM window before
+  final mastering (even when `--solo` or mastering is active). When the authored
+  mix uses the existing limiter, its stage is `post_limiter_pcm_pre_mastering`.
+  Default unchanged source audio does not acquire an extra limiter.
+- When saved `audio_mix.mastering` is present (or `--loudness-target` /
+  `--loudness-true-peak` / `--loudness-mode` are passed on `audio inspect`
+  without `--no-mastering`), the shared mastering engine runs on the complete
+  authored PCM mix before cropping to `--from`/`--to`. Without `--solo`, the
+  published WAV is the mastered excerpt (`artifact.selection = "mastered_mix"`),
+  and `report.mastering` records whole-program pre-mastering, whole-program PCM
+  post-mastering, and section PCM post-mastering metrics. Pass `--no-mastering`
+  or `--loudness-mode linear|dynamic` to compare before/after or linear vs.
+  dynamic mastering without mutating `spec.json`.
 - LUFS, true peak and loudness range can be null for short, silent or otherwise
   unmeasurable sections. `unavailable_metrics` explains that state; null integrated
   loudness does not prove there is no audible signal.
-- This is **before final mastering and AAC encoding**. Consequently
-  `final_encoded_acceptance` stays null. Verify the actual delivered MP4 separately;
-  this WAV cannot certify its encoded peaks or whole-program loudness target.
+- Audio inspection runs **before AAC encoding**. Consequently
+  `final_encoded_acceptance` stays null on both `final_mix` and `mastering`.
+  Verify the actual delivered MP4 separately via `moviestar export` and
+  `moviestar probe FINAL.mp4 --loudness`; a PCM WAV cannot certify delivered AAC
+  encoded peaks or final `acceptance_met`.
 
 The report records the engine source hash, Python and FFmpeg/ffprobe binary/version
 identity, requested and sample-resolved window, actual processing range, and

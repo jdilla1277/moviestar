@@ -242,13 +242,16 @@ dimensions, the intended audio/video streams, and representative frames that
 match the request. Loudness reports help measure a mix but do not replace
 listening when subjective balance matters.
 
-When exporting with `--loudness-target` (and optional `--loudness-true-peak`,
-default −1.5 dBTP, range −9.0 to 0.0 dBTP), check integrated loudness, final
-encoded true peak, and their combined acceptance status in
-`loudness_normalization`:
+When exporting with `--loudness-target` (with optional `--loudness-true-peak`,
+default −1.5 dBTP, range −9.0 to 0.0 dBTP, and `--loudness-mode linear|dynamic`,
+default `linear`) — or when reusable settings are saved via
+`moviestar audio mastering` — check integrated loudness, final encoded true
+peak, and their combined acceptance status in `loudness_normalization`:
 
 | Field | Meaning |
 | --- | --- |
+| `mode` | Mastering mode: `linear` (default, dynamics-preserving constant gain) or `dynamic` (opt-in 4×-oversampled true-peak limiter for dynamic speech). |
+| `method` | `measured_linear_gain` for `linear`, or `oversampled_true_peak_limiter` for `dynamic`. |
 | `target_met` | Integrated LUFS is within `tolerance_lu` (±1 LU); this says nothing about peak compliance. |
 | `true_peak_limit_dbtp` | Requested peak ceiling (`--loudness-true-peak`, default −1.5 dBTP, range −9.0 to 0.0 dBTP). |
 | `true_peak_tolerance_db` | Reporting tolerance above that ceiling, currently 0.1 dB. |
@@ -264,13 +267,18 @@ tolerance. An exceeded peak emits `true_peak_limit_exceeded` even when
 `true_peak_unmeasurable`; it does not count as a compliance pass. Dry runs
 perform no measurement and emit neither warning.
 
-The gain plan caps the pre-encode waveform's predicted peak. AAC encoding can
-overshoot it, so `gain_limited_by_true_peak` and `max_achievable_lufs` describe
-the gain plan rather than prove the delivered ceiling. An exceeded peak keeps
-the export and its measured warning; no corrective re-encode or limiter is
-applied automatically. Leave additional headroom when needed and remeasure the
-finished artifact with `moviestar probe FINAL.mp4 --loudness`. Metrics do not
-replace listening.
+In `linear` mode (default), the gain plan caps the pre-encode waveform's
+predicted peak without dynamic limiting; AAC encoding can overshoot it, so
+`gain_limited_by_true_peak` and `max_achievable_lufs` describe the gain plan
+rather than prove the delivered ceiling. Opt into `--loudness-mode dynamic` (or
+save `moviestar audio mastering --target -14 --true-peak -1.5 --mode dynamic`)
+when peaky speech cannot reach a target like −14 LUFS linearly: Moviestar
+applies constant drive gain into a 4×-oversampled lookahead `alimiter` (with
+bounded LUFS refinement and bounded post-limiter linear trim if encoded AAC
+peaks overshoot) while copying video packets verbatim (`-c:v copy`). Pass
+`--no-mastering` to skip saved `audio_mix.mastering` for a single export or
+`audio inspect` audition. Remeasure finished MP4s with
+`moviestar probe FINAL.mp4 --loudness`. Metrics do not replace listening.
 
 For vertical social delivery, run `moviestar screenshot --at TIMECODE
 --platform tiktok|instagram-reels|youtube-shorts` at representative and

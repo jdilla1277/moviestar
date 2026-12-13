@@ -100,7 +100,7 @@ def compile_snapshot(snapshot):
             if recipe['track'] in tracks and not recipe.get('frozen') and _caption_staleness(project, spec, recipe):
                 fail(f"stale_caption_track {recipe['track']}: live cues could not be refreshed")
         snapshot = {**snapshot, 'spec': spec}
-    from moviestar.audio_surface import default_audio_mix
+    from moviestar.audio_surface import audio_mix_has_layer_edits
     # Cut audio must not depend on a just-started incoming media pipeline.
     # Keep one bounded canonical PCM window audible across all picture spans,
     # including default source-only edits; the existing prepared-audio output
@@ -113,7 +113,7 @@ def compile_snapshot(snapshot):
             fail('speed review currently requires one reference footage slot')
         if any(slot.held or not 1 <= (slot.speed or 0) <= 1.5 for slot in spans[0].slots):
             fail('speed review requires non-held source clocks from 1 to 1.5 times speed (slow motion remains unsupported)')
-    prepared_audio = bool(paced_spans) or len(spans) > 1 or spec['audio_mix'] != default_audio_mix()
+    prepared_audio = bool(paced_spans) or len(spans) > 1 or audio_mix_has_layer_edits(spec['audio_mix'])
     # A still scene can keep a routed soundtrack without a visible carrier.
     # Prepare the canonical window mix when that source is audible.
     metadata = {source['id']: source for source in project['sources']}
@@ -133,7 +133,7 @@ def compile_snapshot(snapshot):
         routed = {span.audio.source_id for span in spans}
         if any(source.get('operations') for source in spec['sources'] if source['id'] in routed):
             fail('routed source operations are not implemented in native review')
-    validate_source_route = (len(spans)>1 or has_three_pictures) and not has_scene_clock and spec['audio_mix']==default_audio_mix()
+    validate_source_route = (len(spans)>1 or has_three_pictures) and not has_scene_clock and not audio_mix_has_layer_edits(spec['audio_mix'])
     packets, assets = [], {}
     for span in spans:
         left, right = max(start, span.start_s), min(end, span.end_s)
