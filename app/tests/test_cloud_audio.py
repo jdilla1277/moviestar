@@ -39,7 +39,8 @@ def _fake_wav(samples=96):
     return header + pcm
 
 
-def _job(state='queued', wav_bytes=None, failure_code=None, solo_layer=None):
+def _job(state='queued', wav_bytes=None, failure_code=None, solo_layer=None,
+         mastering=None, bypass_mastering=False):
     artifact = None
     if state == 'succeeded':
         assert wav_bytes is not None
@@ -61,6 +62,10 @@ def _job(state='queued', wav_bytes=None, failure_code=None, solo_layer=None):
     }
     if solo_layer is not None:
         req['solo_layer'] = solo_layer
+    if mastering is not None:
+        req['mastering'] = mastering
+    if bypass_mastering:
+        req['bypass_mastering'] = True
     return {
         'id': JOB,
         'project_id': PROJECT,
@@ -634,5 +639,213 @@ def test_cloud_audio_inspect_show_supports_solo_jobs(tmp_path):
         assert json.loads(bad.output)['error']['code'] == 'invalid_response'
         assert not (bad_dir / 'section.wav').exists()
         assert not (bad_dir / 'report.json').exists()
+    finally:
+        server.shutdown()
+
+
+def test_cloud_audio_inspect_mastering_validation_submit_recovery_and_show(tmp_path):
+    wav = _fake_wav()
+    sha = hashlib.sha256(wav).hexdigest()
+    runner = CliRunner()
+    bad_env = _env(tmp_path, 'http://127.0.0.1:9')
+
+    # Client-side conflict and bounds validation before touching network
+    for args in (
+        ['--no-mastering', '--loudness-target', '-14'],
+        ['--no-mastering', '--loudness-mode', 'dynamic'],
+        ['--solo', 'source', '--loudness-target', '-14'],
+        ['--solo', 'source', '--loudness-mode', 'dynamic'],
+        ['--loudness-target', '-80'],
+        ['--loudness-target', '-2'],
+        ['--loudness-true-peak', '-10'],
+        ['--loudness-true-peak', '0.5'],
+    ):
+        bad = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14', *args],
+            env=bad_env,
+        )
+        assert bad.exit_code == 1, (args, bad.output)
+        assert json.loads(bad.output)['error']['code'] == 'invalid_request'
+
+    calls = []
+    state = {'fail_first_submit': True, 'mismatch_mode': False, 'bad_report_mastering': False}
+    req_mastering = {'target_lufs': -14.0, 'true_peak_dbtp': -1.5, 'mode': 'dynamic'}
+
+    def handle(method, path, headers, raw):
+        payload = json.loads(raw.decode()) if raw else {}
+        calls.append((method, path, headers, payload))
+        if method == 'POST' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/validate':
+            bypass = payload.get('bypass_mastering', False)
+            body = {
+                'status': 'would_process',
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'solo_layer': None,
+                'selection': 'combined_mix' if bypass else 'mastered_mix',
+                'request': payload,
+                'measurements': None,
+                'estimated_cost': None,
+                'effects': {'saved_revisions': 0, 'processing_jobs': 0, 'usage_reservations': 0, 'activity_events': 0},
+            }
+            if not bypass:
+                body['mastering'] = {**req_mastering, 'method': 'oversampled_true_peak_limiter', 'status': 'would_apply'}
+            return 200, {'Content-Type': 'application/json'}, json.dumps(body).encode()
+        if method == 'POST' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections':
+            if state['fail_first_submit']:
+                state['fail_first_submit'] = False
+                return 503, {'Content-Type': 'application/json'}, json.dumps({
+                    'error': {'code': 'audio_inspection_unavailable', 'message': 'temp', 'details': {}, 'retryable': True}
+                }).encode()
+            echo_mastering = {**req_mastering, 'mode': 'linear'} if state['mismatch_mode'] else req_mastering
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'status': 'accepted',
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'job': _job('queued', mastering=echo_mastering),
+                'idempotency_key': headers.get('Idempotency-Key'),
+                'replayed': True,
+            }).encode()
+        if method == 'GET' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}':
+            report_mastering = {
+                'target_lufs': -14.0,
+                'true_peak_limit_dbtp': -1.5,
+                'mode': 'linear' if state['bad_report_mastering'] else 'dynamic',
+                'method': 'oversampled_true_peak_limiter',
+                'stage': 'full_mix_pcm_post_mastering_pre_aac',
+                'final_encoded_acceptance': None,
+            }
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': _job('succeeded', wav, mastering=req_mastering),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'current_revision': REVISION,
+                'report': {
+                    'measurement_status': 'measured',
+                    'profile': 'audio-inspection-pcm-v1',
+                    'solo_layer': None,
+                    'artifact': {
+                        'format': 'wav', 'codec': 'pcm_f32le', 'sample_rate': 48000, 'channels': 2,
+                        'sample_count': 96, 'size_bytes': len(wav), 'sha256': sha, 'selection': 'mastered_mix',
+                    },
+                    'mastering': report_mastering,
+                    'layers': [],
+                },
+            }).encode()
+        if method == 'POST' and path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections/{JOB}/download':
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'job': _job('succeeded', wav, mastering=req_mastering),
+                'project_id': PROJECT,
+                'revision_id': REVISION,
+                'content_type': 'audio/wav',
+                'size_bytes': len(wav),
+                'sha256': sha,
+                'download': {'method': 'GET', 'url': f'{base}/storage/mastered.wav', 'required_headers': {}, 'expires_at': expires},
+            }).encode()
+        if method == 'GET' and path == '/storage/mastered.wav':
+            return 200, {'Content-Type': 'audio/wav'}, wav
+        return 404, {'Content-Type': 'application/json'}, b'{}'
+
+    server, base = _start_server(handle)
+    try:
+        env = _env(tmp_path, base)
+        # Dry-run with mastering
+        dry = runner.invoke(
+            cli,
+            [
+                'cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION,
+                '--from', '12', '--to', '14',
+                '--loudness-target', '-14', '--loudness-true-peak', '-1.5', '--loudness-mode', 'dynamic',
+                '--dry-run',
+            ],
+            env=env,
+        )
+        assert dry.exit_code == 0, dry.output
+        assert json.loads(dry.output)['mastering']['mode'] == 'dynamic'
+        assert calls[-1][3]['mastering'] == req_mastering
+
+        # Dry-run with --no-mastering
+        dry_bypass = runner.invoke(
+            cli,
+            [
+                'cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION,
+                '--from', '12', '--to', '14', '--no-mastering', '--dry-run',
+            ],
+            env=env,
+        )
+        assert dry_bypass.exit_code == 0, dry_bypass.output
+        assert calls[-1][3].get('bypass_mastering') is True
+
+        # Uncertain reply preserves mastering flags in recovery command and retains key
+        first = runner.invoke(
+            cli,
+            [
+                'cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION,
+                '--from', '12', '--to', '14',
+                '--loudness-target', '-14', '--loudness-true-peak', '-1.5', '--loudness-mode', 'dynamic',
+            ],
+            env=env,
+        )
+        assert first.exit_code == 1
+        err = json.loads(first.output)
+        assert err['error']['code'] == 'submission_unconfirmed'
+        assert '--loudness-target -14' in err['recovery_command']
+        assert '--loudness-true-peak -1.5' in err['recovery_command']
+        assert '--loudness-mode dynamic' in err['recovery_command']
+        retained = err['idempotency_key']
+
+        # Mismatched echoed mastering mode fails loudly
+        state['mismatch_mode'] = True
+        bad_echo = runner.invoke(
+            cli,
+            [
+                'cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION,
+                '--from', '12', '--to', '14',
+                '--loudness-target', '-14', '--loudness-true-peak', '-1.5', '--loudness-mode', 'dynamic',
+            ],
+            env=env,
+        )
+        assert bad_echo.exit_code == 1
+        assert json.loads(bad_echo.output)['error']['code'] == 'submission_unconfirmed'
+
+        # Matching echo succeeds with exact retained key
+        state['mismatch_mode'] = False
+        ok = runner.invoke(
+            cli,
+            [
+                'cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION,
+                '--from', '12', '--to', '14',
+                '--loudness-target', '-14', '--loudness-true-peak', '-1.5', '--loudness-mode', 'dynamic',
+            ],
+            env=env,
+        )
+        assert ok.exit_code == 0, ok.output
+        ok_data = json.loads(ok.output)
+        assert ok_data['idempotency_key'] == retained
+        assert ok_data['job']['request']['mastering'] == req_mastering
+
+        # inspect-show downloads mastered WAV and verifies mastering report
+        out_dir = tmp_path / 'mastered-out'
+        shown = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(out_dir)],
+            env=env,
+        )
+        assert shown.exit_code == 0, shown.output
+        assert json.loads(shown.output)['files_saved'] is True
+        assert json.loads((out_dir / 'report.json').read_text())['mastering']['mode'] == 'dynamic'
+
+        # Mismatched report mastering mode is rejected before writing files
+        state['bad_report_mastering'] = True
+        bad_dir = tmp_path / 'mastered-bad'
+        bad_show = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect-show', PROJECT, JOB, '--out-dir', str(bad_dir)],
+            env=env,
+        )
+        assert bad_show.exit_code == 1
+        assert json.loads(bad_show.output)['error']['code'] == 'invalid_response'
+        assert not (bad_dir / 'section.wav').exists()
     finally:
         server.shutdown()

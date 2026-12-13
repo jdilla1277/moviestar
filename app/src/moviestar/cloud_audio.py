@@ -18,6 +18,13 @@ import click
 
 from moviestar import cloud as service
 from moviestar.account import _NoRedirectHandler
+from moviestar.audio_surface import (
+    AUDIO_MASTERING_MODES,
+    AUDIO_MASTERING_TARGET_MAX_LUFS,
+    AUDIO_MASTERING_TARGET_MIN_LUFS,
+    AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+    AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+)
 from moviestar.cloud_creation_state import CreationBusy, CreationStateError, creation_request
 from moviestar.timecodes import parse_timecode
 
@@ -88,8 +95,49 @@ def valid_artifact_summary(value):
             and isinstance(value.get('sha256'), str) and _HASH.fullmatch(value['sha256']) is not None)
 
 
+def _valid_mastering_request(value):
+    if not isinstance(value, dict) or not value:
+        return False
+    allowed = {'target_lufs', 'true_peak_dbtp', 'mode'}
+    if not set(value) <= allowed:
+        return False
+    if 'target_lufs' in value:
+        t = value['target_lufs']
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
+            return False
+        if not AUDIO_MASTERING_TARGET_MIN_LUFS <= float(t) <= AUDIO_MASTERING_TARGET_MAX_LUFS:
+            return False
+    if 'true_peak_dbtp' in value:
+        tp = value['true_peak_dbtp']
+        if isinstance(tp, bool) or not isinstance(tp, (int, float)) or not math.isfinite(tp):
+            return False
+        if not AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP <= float(tp) <= AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP:
+            return False
+    if 'mode' in value and value['mode'] not in AUDIO_MASTERING_MODES:
+        return False
+    return True
+
+
+def _mastering_matches(actual, expected):
+    if actual is None and expected is None:
+        return True
+    if not isinstance(actual, dict) or not isinstance(expected, dict):
+        return False
+    if set(actual) != set(expected):
+        return False
+    for key, exp_val in expected.items():
+        act_val = actual[key]
+        if key == 'mode':
+            if act_val != exp_val:
+                return False
+        elif abs(float(act_val) - float(exp_val)) > 1e-6:
+            return False
+    return True
+
+
 def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms=None,
-                    solo_layer=None, check_solo=False):
+                    solo_layer=None, check_solo=False, mastering=None, bypass_mastering=False,
+                    check_mastering=False):
     if not isinstance(value, dict):
         return False
     if (not isinstance(value.get('id'), str) or not service._UUID.fullmatch(value['id'])
@@ -103,13 +151,22 @@ def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms
     req = value.get('request')
     req_keys = set(req) if isinstance(req, dict) else set()
     base_keys = {'revision_id', 'from_ms', 'to_ms', 'profile'}
-    if (not isinstance(req, dict) or not base_keys <= req_keys <= (base_keys | {'solo_layer'})
+    if (not isinstance(req, dict)
+            or not base_keys <= req_keys <= (base_keys | {'solo_layer', 'mastering', 'bypass_mastering'})
             or req.get('revision_id') != value['revision_id']
             or req.get('profile') != PROFILE
             or type(req.get('from_ms')) is not int or type(req.get('to_ms')) is not int
             or not 0 <= req['from_ms'] < req['to_ms'] <= _MAX_MS):
         return False
     if 'solo_layer' in req and (not isinstance(req['solo_layer'], str) or _LAYER_ID.fullmatch(req['solo_layer']) is None):
+        return False
+    if 'bypass_mastering' in req and req['bypass_mastering'] is not True:
+        return False
+    if 'mastering' in req and not _valid_mastering_request(req['mastering']):
+        return False
+    if 'bypass_mastering' in req and 'mastering' in req:
+        return False
+    if 'solo_layer' in req and 'mastering' in req:
         return False
     if from_ms is not None and req['from_ms'] != from_ms:
         return False
@@ -122,6 +179,11 @@ def valid_audio_job(value, project, job=None, revision=None, from_ms=None, to_ms
             return False
     elif solo_layer is not None and req.get('solo_layer') != solo_layer:
         return False
+    if check_mastering:
+        if not _mastering_matches(req.get('mastering'), mastering):
+            return False
+        if bool(req.get('bypass_mastering', False)) is not bool(bypass_mastering):
+            return False
     state = value.get('state')
     if state not in ('queued', 'running', 'succeeded', 'failed', 'cancelled'):
         return False
@@ -152,6 +214,29 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
             or report['artifact'].get('size_bytes') != artifact['size_bytes']
             or report.get('solo_layer') != job['request'].get('solo_layer')):
         fail('invalid_response', 'The audio inspection report did not match the verified WAV artifact identity.')
+    req_bypass = bool(job['request'].get('bypass_mastering', False))
+    req_mastering = job['request'].get('mastering')
+    rep_mastering = report.get('mastering')
+    if req_bypass and rep_mastering is not None:
+        fail('invalid_response', 'The audio inspection report included mastering despite --no-mastering.')
+    if req_mastering is not None:
+        if (not isinstance(rep_mastering, dict)
+                or rep_mastering.get('final_encoded_acceptance') is not None
+                or report['artifact'].get('selection') != 'mastered_mix'):
+            fail('invalid_response', 'The audio inspection report did not match the requested mastering audition.')
+        if ('target_lufs' in req_mastering
+                and (not isinstance(rep_mastering.get('target_lufs'), (int, float))
+                     or abs(float(rep_mastering['target_lufs']) - float(req_mastering['target_lufs'])) > 1e-3)):
+            fail('invalid_response', 'The audio inspection report mastering target_lufs did not match the request.')
+        if ('true_peak_dbtp' in req_mastering
+                and (not isinstance(rep_mastering.get('true_peak_limit_dbtp'), (int, float))
+                     or abs(float(rep_mastering['true_peak_limit_dbtp']) - float(req_mastering['true_peak_dbtp'])) > 1e-3)):
+            fail('invalid_response', 'The audio inspection report mastering true_peak_limit_dbtp did not match the request.')
+        if 'mode' in req_mastering and rep_mastering.get('mode') != req_mastering['mode']:
+            fail('invalid_response', 'The audio inspection report mastering mode did not match the request.')
+    elif rep_mastering is not None:
+        if not isinstance(rep_mastering, dict) or rep_mastering.get('final_encoded_acceptance') is not None:
+            fail('invalid_response', 'The audio inspection report mastering block was malformed.')
 
     target_dir = out_dir.expanduser().absolute()
     if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
@@ -260,23 +345,45 @@ def register_audio(cloud):
     @click.option('--from', 'from_tc', required=True, help='Start on the finished-video result clock (seconds or timecode).')
     @click.option('--to', 'to_tc', required=True, help='Exclusive end on the finished-video result clock (seconds or timecode).')
     @click.option('--solo', 'solo_layer', default=None, help="Audition one layer in isolation ('source' or a track ID) with full post-effects processing, including ducking from other layers.")
+    @click.option('--loudness-target', type=float, default=None, help='Audition whole-program mastering to integrated LUFS (e.g. -14, range -70 to -5) without mutating the saved revision.')
+    @click.option('--loudness-true-peak', type=float, default=None, help='True-peak ceiling in dBTP for mastering audition (default -1.5, range -9.0 to 0.0).')
+    @click.option('--loudness-mode', type=click.Choice(list(AUDIO_MASTERING_MODES)), default=None, help="Mastering mode for audition: 'linear' (dynamics-preserving constant gain) or 'dynamic' (4x-oversampled true-peak limiter).")
+    @click.option('--no-mastering', is_flag=True, help='Bypass saved audio_mix.mastering to audition the pre-mastering mix.')
     @click.option('--dry-run', is_flag=True, help='Plan execution from saved metadata only; no processing, measurements, job or reservation.')
     @click.option('--idempotency-key', help='Retain on retries. Generated and saved before sending if omitted. Not valid with --dry-run.')
-    def inspect_cmd(project_id, revision, from_tc, to_tc, solo_layer, dry_run, idempotency_key):
+    def inspect_cmd(
+        project_id,
+        revision,
+        from_tc,
+        to_tc,
+        solo_layer,
+        loudness_target,
+        loudness_true_peak,
+        loudness_mode,
+        no_mastering,
+        dry_run,
+        idempotency_key,
+    ):
         """Measure and audition a section of an exact saved Cloud revision.
 
         Supports layered mixes (up to 32 fixed-time tracks, repeated assets,
-        looping, speech ducking, and source fades). Processes full authored
-        audio before cropping to --from/--to so compressor/ducking, loop phase,
-        limiter and fade state match the whole mix; no video frames render.
+        looping, speech ducking, source fades, and optional mastering audition).
+        Processes full authored audio before cropping to --from/--to so
+        compressor/ducking, loop phase, limiter, fade, and whole-program
+        mastering state match the whole mix; no video frames render.
         Pass --solo LAYER_ID to audition one layer's post-effects signal
         ('source' or an active track ID) while still measuring every layer.
+        Pass --loudness-target/--loudness-true-peak/--loudness-mode to audition
+        linear or dynamic PCM mastering without mutating the revision, or
+        --no-mastering to bypass saved audio_mix.mastering for before/after
+        comparison. PCM audition runs before AAC encoding; delivered AAC
+        loudness and true-peak acceptance are verified on rendered MP4s.
 
-        Use --dry-run to validate the exact revision, window, and optional
-        --solo layer with zero bytes, jobs or usage reservations. Real
-        submissions return a durable job; poll and download with
-        'moviestar cloud audio inspect-show PROJECT JOB'. After an uncertain
-        reply, repeat the identical command/key.
+        Use --dry-run to validate the exact revision, window, optional --solo
+        layer, and mastering options with zero bytes, jobs or usage
+        reservations. Real submissions return a durable job; poll and download
+        with 'moviestar cloud audio inspect-show PROJECT JOB'. After an
+        uncertain reply, repeat the identical command/key.
         """
         project_id, revision = ids(project_id, revision)
         from_ms = parse_result_ms(from_tc, '--from')
@@ -285,6 +392,26 @@ def register_audio(cloud):
             fail('invalid_request', 'Use a result-time window with 0 <= --from < --to.')
         if solo_layer is not None and (not isinstance(solo_layer, str) or _LAYER_ID.fullmatch(solo_layer) is None):
             fail('invalid_request', "Use 'source' or a valid track ID for --solo.")
+        has_explicit_mastering = any(
+            v is not None for v in (loudness_target, loudness_true_peak, loudness_mode)
+        )
+        if no_mastering and has_explicit_mastering:
+            fail('invalid_request', '--no-mastering cannot be combined with --loudness-target, --loudness-true-peak, or --loudness-mode.')
+        if solo_layer is not None and has_explicit_mastering:
+            fail('invalid_request', '--solo cannot be combined with --loudness-target, --loudness-true-peak, or --loudness-mode; solo auditions an isolated pre-sum layer before mastering.')
+        mastering_intent = None
+        if has_explicit_mastering:
+            mastering_intent = {}
+            if loudness_target is not None:
+                if not math.isfinite(loudness_target) or not AUDIO_MASTERING_TARGET_MIN_LUFS <= loudness_target <= AUDIO_MASTERING_TARGET_MAX_LUFS:
+                    fail('invalid_request', f'--loudness-target must be a finite value between {AUDIO_MASTERING_TARGET_MIN_LUFS} and {AUDIO_MASTERING_TARGET_MAX_LUFS} LUFS.')
+                mastering_intent['target_lufs'] = float(loudness_target)
+            if loudness_true_peak is not None:
+                if not math.isfinite(loudness_true_peak) or not AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP <= loudness_true_peak <= AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP:
+                    fail('invalid_request', f'--loudness-true-peak must be a finite value between {AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP} and {AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP} dBTP.')
+                mastering_intent['true_peak_dbtp'] = float(loudness_true_peak)
+            if loudness_mode is not None:
+                mastering_intent['mode'] = str(loudness_mode)
         if dry_run and idempotency_key is not None:
             fail('invalid_request', 'Dry-run planning creates no durable job and does not accept --idempotency-key.')
         if idempotency_key is not None and not service._KEY.fullmatch(idempotency_key):
@@ -294,6 +421,10 @@ def register_audio(cloud):
         intent = {'revision_id': revision, 'from_ms': from_ms, 'to_ms': to_ms, 'profile': PROFILE}
         if solo_layer is not None:
             intent['solo_layer'] = solo_layer
+        if mastering_intent is not None:
+            intent['mastering'] = mastering_intent
+        if no_mastering:
+            intent['bypass_mastering'] = True
 
         if dry_run:
             url = endpoint + f'/projects/{project_id}/audio-inspections/validate'
@@ -303,6 +434,10 @@ def register_audio(cloud):
                     or body.get('revision_id') != revision or body.get('measurements') is not None
                     or body.get('solo_layer') != solo_layer):
                 fail('invalid_response', 'The service returned an incompatible audio inspection validation response.')
+            if no_mastering and body.get('mastering') is not None:
+                fail('invalid_response', 'The service returned mastering despite --no-mastering.')
+            if mastering_intent is not None and not isinstance(body.get('mastering'), dict):
+                fail('invalid_response', 'The service omitted mastering from the validation response.')
             click.echo(json.dumps(body, indent=2))
             return
 
@@ -311,9 +446,20 @@ def register_audio(cloud):
             with creation_request(url, credential, json.dumps(intent, sort_keys=True), idempotency_key) as pending:
                 pending.save()
                 status, body = service._request(url, credential, payload=intent, key=pending.key, timeout=270)
-                solo_flag = f' --solo {solo_layer}' if solo_layer is not None else ''
+                extra_flags = []
+                if solo_layer is not None:
+                    extra_flags.append(f'--solo {solo_layer}')
+                if loudness_target is not None:
+                    extra_flags.append(f'--loudness-target {loudness_target:g}')
+                if loudness_true_peak is not None:
+                    extra_flags.append(f'--loudness-true-peak {loudness_true_peak:g}')
+                if loudness_mode is not None:
+                    extra_flags.append(f'--loudness-mode {loudness_mode}')
+                if no_mastering:
+                    extra_flags.append('--no-mastering')
+                extra_suffix = (' ' + ' '.join(extra_flags)) if extra_flags else ''
                 recovery = (f'moviestar cloud audio inspect {project_id} --revision {revision} '
-                            f'--from {from_tc} --to {to_tc}{solo_flag} --idempotency-key {pending.key}')
+                            f'--from {from_tc} --to {to_tc}{extra_suffix} --idempotency-key {pending.key}')
                 if status not in (200, 202):
                     if status == 0 or status >= 500:
                         fail('submission_unconfirmed',
@@ -321,13 +467,16 @@ def register_audio(cloud):
                              idempotency_key=pending.key, recovery_command=recovery)
                     if isinstance(body.get('error'), dict) and body['error'].get('code') == 'idempotency_conflict':
                         checked(status, body, idempotency_key=pending.key,
-                                hint='Recover the original project/revision/window/solo layer/key. Use a new key only to deliberately request different work.')
+                                hint='Recover the original project/revision/window/solo/mastering options/key. Use a new key only to deliberately request different work.')
                     checked(status, body, idempotency_key=pending.key, recovery_command=recovery)
                 if (body.get('status') != 'accepted' or body.get('idempotency_key') != pending.key
                         or type(body.get('replayed')) is not bool
                         or not valid_audio_job(body.get('job'), project_id, revision=revision,
                                                from_ms=from_ms, to_ms=to_ms,
-                                               solo_layer=solo_layer, check_solo=True)):
+                                               solo_layer=solo_layer, check_solo=True,
+                                               mastering=mastering_intent,
+                                               bypass_mastering=no_mastering,
+                                               check_mastering=True)):
                     fail('submission_unconfirmed',
                          'No matching durable receipt was confirmed. Retain this revision/window/key and retry.',
                          idempotency_key=pending.key, recovery_command=recovery)
