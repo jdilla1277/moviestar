@@ -222,11 +222,20 @@ def test_saved_mastering_workflow_export_override_bypass_and_undo(tmp_path, load
     # Dry-run previews without creating or modifying spec.json
     spec_path = Path("moviestar/spec.json")
     spec_before = spec_path.read_bytes() if spec_path.exists() else None
+    # Clearing when already unset is a no-op (no spec write, no bogus undo hint)
+    noop_clear = invoke("audio", "mastering", "--clear")
+    assert noop_clear["status"] == "mastering_unchanged"
+    assert noop_clear["writes_spec"] is False
+    assert noop_clear["unchanged"] is True
+    assert "undo" not in noop_clear["hint"].lower()
+    assert (spec_path.read_bytes() if spec_path.exists() else None) == spec_before
+
     dry_save = invoke(
         "audio", "mastering", "--target", "-14", "--true-peak", "-1.5", "--mode", "dynamic", "--dry-run"
     )
     assert dry_save["dry_run"] is True
     assert dry_save["writes_spec"] is False
+    assert dry_save["unchanged"] is False
     assert dry_save["mastering"] == {
         "target_lufs": -14.0,
         "true_peak_dbtp": -1.5,
@@ -240,11 +249,22 @@ def test_saved_mastering_workflow_export_override_bypass_and_undo(tmp_path, load
     )
     assert saved["status"] == "mastering_updated"
     assert saved["writes_spec"] is True
+    assert saved["unchanged"] is False
     assert saved["mastering"] == {
         "target_lufs": -14.0,
         "true_peak_dbtp": -1.5,
         "mode": "dynamic",
     }
+    # Repeating identical settings is a no-op (no extra write or undo revision)
+    spec_after_first_save = spec_path.read_bytes()
+    noop_repeat = invoke(
+        "audio", "mastering", "--target", "-14", "--true-peak", "-1.5", "--mode", "dynamic"
+    )
+    assert noop_repeat["status"] == "mastering_unchanged"
+    assert noop_repeat["writes_spec"] is False
+    assert noop_repeat["unchanged"] is True
+    assert "undo" not in noop_repeat["hint"].lower()
+    assert spec_path.read_bytes() == spec_after_first_save
     spec = load_spec()
     validate_spec(spec)
     assert spec["audio_mix"]["mastering"] == saved["mastering"]
@@ -369,6 +389,18 @@ def test_audio_inspect_mastering_audition_comparison_and_solo(tmp_path, loaded_p
     )
     assert solo["report"]["artifact"]["selection"] == "solo_layer"
     assert solo["report"]["solo_layer"] == "source"
+    # Explicit --loudness-* flags cannot be combined with --solo
+    solo_conflict = CliRunner().invoke(
+        cli,
+        [
+            "audio", "inspect", "--from", "0", "--to", "6",
+            "--solo", "source", "--loudness-target", "-14", "--loudness-mode", "dynamic",
+            "--out", str(tmp_path / "solo_conflict.wav"),
+        ],
+    )
+    assert solo_conflict.exit_code != 0
+    assert "--solo cannot be combined" in solo_conflict.output
+    assert not (tmp_path / "solo_conflict.wav").exists()
     assert Path("moviestar/spec.json").read_bytes() == spec_bytes
 
 
@@ -414,4 +446,103 @@ def test_scene_composition_export_with_saved_dynamic_mastering(tmp_path, loaded_
     assert env["target_met"] is True
     assert env["true_peak_limit_met"] is True
     assert env["acceptance_met"] is True
+
+
+def test_dynamic_mode_handles_quiet_boost_and_large_attenuation_like_linear(
+    tmp_path, loaded_project
+):
+    # Quiet measurable source (~-59 LUFS / -55 dBTP) needing > +44 dB clean boost
+    quiet = tmp_path / "quiet.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=black:s=160x90:r=10:d=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+            "-af", "volume=-38dB",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            str(quiet),
+        ],
+        check=True,
+    )
+    loaded_project(quiet, frames=False)
+    boosted_out = tmp_path / "quiet-dynamic.mp4"
+    boosted = invoke(
+        "export", "--out", str(boosted_out),
+        "--loudness-target", "-14", "--loudness-true-peak", "-1.5",
+        "--loudness-mode", "dynamic",
+    )
+    boost_env = boosted["loudness_normalization"]
+    assert boost_env["applied_gain_db"] > 40.0
+    assert boost_env["target_met"] is True
+    assert boost_env["true_peak_limit_met"] is True
+    assert boost_env["acceptance_met"] is True
+
+    # Loud source (~-6 LUFS) needing > 40 dB attenuation down to -50 LUFS
+    loud = tmp_path / "loud.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=black:s=160x90:r=10:d=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+            "-af", "volume=12dB",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            str(loud),
+        ],
+        check=True,
+    )
+    loud_dir = tmp_path / "loud_proj"
+    loud_dir.mkdir()
+    loaded_project(loud, frames=False, cwd=loud_dir)
+    atten_out = tmp_path / "loud-attenuated.mp4"
+    atten = invoke(
+        "export", "--out", str(atten_out),
+        "--loudness-target", "-50", "--loudness-true-peak", "-1.5",
+        "--loudness-mode", "dynamic",
+    )
+    atten_env = atten["loudness_normalization"]
+    assert atten_env["applied_gain_db"] < -40.0
+    assert atten_env["target_met"] is True
+    assert atten_env["true_peak_limit_met"] is True
+    assert atten_env["acceptance_met"] is True
+
+
+def test_dynamic_mode_does_not_misattribute_gain_limit_to_limiter_ceiling(
+    tmp_path, monkeypatch
+):
+    from moviestar.cli import _add_loudness_result, _finalize_loudness_normalization
+
+    artifact = tmp_path / "clamped.mp4"
+    artifact.write_bytes(b"rendered")
+    monkeypatch.setattr(
+        "moviestar.cli.normalize_loudness",
+        lambda *a, **kw: {
+            "pre": {"integrated_lufs": -68.0, "true_peak_dbtp": -63.0, "lra_lu": 0.0},
+            "plan": {
+                "mode": "dynamic",
+                "gain_db": 65.0,
+                "post_trim_db": 0.0,
+                "limiter_ceiling_dbtp": -1.7,
+                "oversample_rate": 192000,
+                "passes": 1,
+                "gain_clamped": True,
+                "limiter_engaged": False,
+                "limited_by_true_peak": False,
+                "predicted_lufs": None,
+                "reason": None,
+            },
+            "measured": {"integrated_lufs": -7.0, "true_peak_dbtp": -18.0, "lra_lu": 0.0},
+            "apply_command": ["ffmpeg", "postpass"],
+        },
+    )
+    result = {}
+    _add_loudness_result(result, -5.0, true_peak_limit=-1.5, mode="dynamic")
+    _finalize_loudness_normalization(
+        "export", result, -5.0, str(artifact), true_peak_limit=-1.5, mode="dynamic"
+    )
+    env = result["loudness_normalization"]
+    assert env["target_met"] is False
+    assert env["limiting_constraint"] == "gain_limit"
+
 

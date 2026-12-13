@@ -1584,8 +1584,10 @@ LOUDNESS_DYNAMIC_OVERSAMPLE_FACTOR = 4
 LOUDNESS_DYNAMIC_LIMITER_MARGIN_DB = 0.2
 LOUDNESS_DYNAMIC_LIMITER_ATTACK_MS = 5.0
 LOUDNESS_DYNAMIC_LIMITER_RELEASE_MS = 50.0
-LOUDNESS_DYNAMIC_MIN_GAIN_DB = -36.0
-LOUDNESS_DYNAMIC_MAX_GAIN_DB = 36.0
+LOUDNESS_DYNAMIC_MIN_GAIN_DB = -65.0
+LOUDNESS_DYNAMIC_MAX_GAIN_DB = 65.0
+LOUDNESS_DYNAMIC_MIN_BOOST_HEADROOM_DB = 36.0
+LOUDNESS_DYNAMIC_MAX_LIMITER_DRIVE_DB = 24.0
 LOUDNESS_DYNAMIC_REFINE_THRESHOLD_LU = 0.35
 LOUDNESS_DYNAMIC_MAX_REFINE_PASSES = 2
 LOUDNESS_DYNAMIC_POST_TRIM_MARGIN_DB = 0.2
@@ -1763,11 +1765,28 @@ def build_loudness_normalize_command(
     ]
 
 
-def _clamp_dynamic_gain(gain_db: float) -> float:
-    return round(
-        max(LOUDNESS_DYNAMIC_MIN_GAIN_DB, min(LOUDNESS_DYNAMIC_MAX_GAIN_DB, gain_db)),
-        2,
-    )
+def _dynamic_gain_bounds(
+    pre_tp: float | None, true_peak_limit: float
+) -> tuple[float, float]:
+    max_gain = LOUDNESS_DYNAMIC_MIN_BOOST_HEADROOM_DB
+    if pre_tp is not None and math.isfinite(pre_tp):
+        clean_headroom = true_peak_limit - pre_tp
+        max_gain = max(
+            LOUDNESS_DYNAMIC_MIN_BOOST_HEADROOM_DB,
+            clean_headroom + LOUDNESS_DYNAMIC_MAX_LIMITER_DRIVE_DB,
+        )
+    max_gain = round(min(LOUDNESS_DYNAMIC_MAX_GAIN_DB, max_gain), 2)
+    return LOUDNESS_DYNAMIC_MIN_GAIN_DB, max_gain
+
+
+def _clamp_dynamic_gain(
+    gain_db: float,
+    *,
+    min_gain: float = LOUDNESS_DYNAMIC_MIN_GAIN_DB,
+    max_gain: float = LOUDNESS_DYNAMIC_MAX_GAIN_DB,
+) -> tuple[float, bool]:
+    clamped = round(max(min_gain, min(max_gain, gain_db)), 2)
+    return clamped, clamped != round(gain_db, 2)
 
 
 def normalize_loudness(
@@ -1871,7 +1890,11 @@ def normalize_loudness(
             "measured": pre,
         }
 
-    gain_db = _clamp_dynamic_gain(target_lufs - pre_i)
+    pre_tp = pre.get("true_peak_dbtp")
+    min_gain, max_gain = _dynamic_gain_bounds(pre_tp, true_peak_limit)
+    gain_db, gain_clamped = _clamp_dynamic_gain(
+        target_lufs - pre_i, min_gain=min_gain, max_gain=max_gain
+    )
     post_trim_db = 0.0
     passes = 0
     apply_cmd: list[str] | None = None
@@ -1907,7 +1930,10 @@ def normalize_loudness(
             err = target_lufs - measured_i
             if abs(err) <= LOUDNESS_DYNAMIC_REFINE_THRESHOLD_LU:
                 break
-            next_gain = _clamp_dynamic_gain(gain_db + err)
+            next_gain, next_clamped = _clamp_dynamic_gain(
+                gain_db + err, min_gain=min_gain, max_gain=max_gain
+            )
+            gain_clamped = gain_clamped or next_clamped
             if abs(next_gain - gain_db) < 0.05:
                 break
             prev_i = measured_i
@@ -1952,6 +1978,14 @@ def normalize_loudness(
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
+    limiter_engaged = bool(
+        post_trim_db < 0.0
+        or (
+            pre_tp is not None
+            and math.isfinite(pre_tp)
+            and pre_tp + gain_db > ceiling_db
+        )
+    )
     return {
         "pre": pre,
         "plan": {
@@ -1961,6 +1995,8 @@ def normalize_loudness(
             "limiter_ceiling_dbtp": ceiling_db,
             "oversample_rate": oversample_rate,
             "passes": passes,
+            "gain_clamped": gain_clamped,
+            "limiter_engaged": limiter_engaged,
             "limited_by_true_peak": False,
             "predicted_lufs": None,
             "reason": None,

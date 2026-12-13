@@ -971,8 +971,12 @@ def _finalize_loudness_normalization(
         constraint = "input_unmeasurable"
     elif plan["limited_by_true_peak"]:
         constraint = "true_peak_limit"
-    elif effective_mode == "dynamic":
+    elif effective_mode == "dynamic" and (
+        plan.get("limiter_engaged") or plan.get("post_trim_db", 0.0) < 0.0
+    ):
         constraint = "limiter_ceiling"
+    elif effective_mode == "dynamic" and plan.get("gain_clamped"):
+        constraint = "gain_limit"
     else:
         constraint = "unknown"
     envelope["limiting_constraint"] = constraint
@@ -20406,6 +20410,16 @@ def audio_inspect(
     """
     from moviestar.audio_inspection import inspect_audio
     command = "audio inspect"
+    if solo_layer is not None and any(
+        value is not None
+        for value in (loudness_target, loudness_true_peak, loudness_mode)
+    ):
+        _error_exit(
+            command,
+            "--solo cannot be combined with --loudness-target, "
+            "--loudness-true-peak, or --loudness-mode; solo auditions an "
+            "isolated pre-sum layer before mastering.",
+        )
     project, spec, _duration, project_dir = _audio_surface_context(command)
     eff_target, eff_tp, eff_mode, _src = _resolve_loudness_options(
         command,
@@ -20563,6 +20577,9 @@ def audio_mastering(
     except AudioSurfaceValidationError as exc:
         _audio_surface_validation_exit(command, exc.errors)
 
+    persisted = persisted_audio_mix(normalized)
+    unchanged = persisted == spec["audio_mix"]
+
     if dry_run:
         click.echo(
             json.dumps(
@@ -20571,15 +20588,40 @@ def audio_mastering(
                     audio_mix=normalized,
                     writes_spec=False,
                     dry_run=True,
+                    unchanged=unchanged,
                     mastering=copy.deepcopy(normalized.get("mastering")),
-                    hint="Re-run without --dry-run to save audio_mix.mastering to spec.json.",
+                    hint=(
+                        "audio_mix.mastering already matches these settings; re-running without --dry-run would be a no-op."
+                        if unchanged
+                        else "Re-run without --dry-run to save audio_mix.mastering to spec.json."
+                    ),
                 ),
                 indent=2,
             )
         )
         return
 
-    new_spec = set_audio_mix(spec, persisted_audio_mix(normalized))
+    if unchanged:
+        click.echo(
+            json.dumps(
+                _audio_mutation_envelope(
+                    status="mastering_unchanged",
+                    audio_mix=normalized,
+                    writes_spec=False,
+                    unchanged=True,
+                    mastering=copy.deepcopy(normalized.get("mastering")),
+                    hint=(
+                        "audio_mix.mastering is already unset; spec.json was not modified."
+                        if clear_mastering
+                        else "audio_mix.mastering already matches these settings; spec.json was not modified."
+                    ),
+                ),
+                indent=2,
+            )
+        )
+        return
+
+    new_spec = set_audio_mix(spec, persisted)
     try:
         save_spec(new_spec, command=command)
     except SpecValidationError as exc:
@@ -20590,6 +20632,7 @@ def audio_mastering(
                 status="mastering_cleared" if clear_mastering else "mastering_updated",
                 audio_mix=normalized,
                 writes_spec=True,
+                unchanged=False,
                 mastering=copy.deepcopy(normalized.get("mastering")),
                 hint=(
                     "Mastering settings cleared from spec.json. Restore with 'moviestar undo --audio'."
