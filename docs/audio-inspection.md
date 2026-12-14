@@ -111,7 +111,9 @@ For saved Cloud revisions, `moviestar cloud audio inspect PROJECT --revision REV
 --from X --to Y` submits a durable Cloud audio-only inspection job using the
 same audio engine (including layered tracks, `--solo LAYER_ID`, optional
 `--loudness-target` / `--loudness-true-peak` / `--loudness-mode linear|dynamic`
-mastering audition, and `--no-mastering` bypass), and `moviestar cloud audio
+mastering audition — where `--loudness-true-peak` / `--loudness-mode` require
+`--loudness-target` unless the revision has saved `audio_mix.mastering` — and
+`--no-mastering` bypass), and `moviestar cloud audio
 inspect-show PROJECT JOB --out-dir DIR` downloads the verified WAV and report.
 Cloud jobs require account enrollment and an active compatible worker runtime;
 current Cloud capabilities remain the authority:

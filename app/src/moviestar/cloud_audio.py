@@ -118,6 +118,11 @@ def _valid_mastering_request(value):
     return True
 
 
+def _format_cli_float(value):
+    compact = f'{value:g}'
+    return compact if float(compact) == value else repr(value)
+
+
 def _mastering_matches(actual, expected):
     if actual is None and expected is None:
         return True
@@ -225,17 +230,23 @@ def _save_outputs(project_id, job_id, body, out_dir, endpoint, credential):
                 or report['artifact'].get('selection') != 'mastered_mix'):
             fail('invalid_response', 'The audio inspection report did not match the requested mastering audition.')
         if ('target_lufs' in req_mastering
-                and (not isinstance(rep_mastering.get('target_lufs'), (int, float))
+                and (isinstance(rep_mastering.get('target_lufs'), bool)
+                     or not isinstance(rep_mastering.get('target_lufs'), (int, float))
                      or abs(float(rep_mastering['target_lufs']) - float(req_mastering['target_lufs'])) > 1e-3)):
             fail('invalid_response', 'The audio inspection report mastering target_lufs did not match the request.')
         if ('true_peak_dbtp' in req_mastering
-                and (not isinstance(rep_mastering.get('true_peak_limit_dbtp'), (int, float))
+                and (isinstance(rep_mastering.get('true_peak_limit_dbtp'), bool)
+                     or not isinstance(rep_mastering.get('true_peak_limit_dbtp'), (int, float))
                      or abs(float(rep_mastering['true_peak_limit_dbtp']) - float(req_mastering['true_peak_dbtp'])) > 1e-3)):
             fail('invalid_response', 'The audio inspection report mastering true_peak_limit_dbtp did not match the request.')
         if 'mode' in req_mastering and rep_mastering.get('mode') != req_mastering['mode']:
             fail('invalid_response', 'The audio inspection report mastering mode did not match the request.')
     elif rep_mastering is not None:
-        if not isinstance(rep_mastering, dict) or rep_mastering.get('final_encoded_acceptance') is not None:
+        expected_selection = 'solo_layer' if job['request'].get('solo_layer') is not None else 'mastered_mix'
+        if (not isinstance(rep_mastering, dict)
+                or rep_mastering.get('final_encoded_acceptance') is not None
+                or report['artifact'].get('selection') != expected_selection
+                or rep_mastering.get('mode') not in AUDIO_MASTERING_MODES):
             fail('invalid_response', 'The audio inspection report mastering block was malformed.')
 
     target_dir = out_dir.expanduser().absolute()
@@ -346,8 +357,8 @@ def register_audio(cloud):
     @click.option('--to', 'to_tc', required=True, help='Exclusive end on the finished-video result clock (seconds or timecode).')
     @click.option('--solo', 'solo_layer', default=None, help="Audition one layer in isolation ('source' or a track ID) with full post-effects processing, including ducking from other layers.")
     @click.option('--loudness-target', type=float, default=None, help='Audition whole-program mastering to integrated LUFS (e.g. -14, range -70 to -5) without mutating the saved revision.')
-    @click.option('--loudness-true-peak', type=float, default=None, help='True-peak ceiling in dBTP for mastering audition (default -1.5, range -9.0 to 0.0).')
-    @click.option('--loudness-mode', type=click.Choice(list(AUDIO_MASTERING_MODES)), default=None, help="Mastering mode for audition: 'linear' (dynamics-preserving constant gain) or 'dynamic' (4x-oversampled true-peak limiter).")
+    @click.option('--loudness-true-peak', type=float, default=None, help='True-peak ceiling in dBTP for mastering audition (default -1.5, range -9.0 to 0.0; requires --loudness-target unless the revision has saved audio_mix.mastering).')
+    @click.option('--loudness-mode', type=click.Choice(list(AUDIO_MASTERING_MODES)), default=None, help="Mastering mode for audition: 'linear' (dynamics-preserving constant gain) or 'dynamic' (4x-oversampled true-peak limiter); requires --loudness-target unless the revision has saved audio_mix.mastering.")
     @click.option('--no-mastering', is_flag=True, help='Bypass saved audio_mix.mastering to audition the pre-mastering mix.')
     @click.option('--dry-run', is_flag=True, help='Plan execution from saved metadata only; no processing, measurements, job or reservation.')
     @click.option('--idempotency-key', help='Retain on retries. Generated and saved before sending if omitted. Not valid with --dry-run.')
@@ -436,8 +447,29 @@ def register_audio(cloud):
                 fail('invalid_response', 'The service returned an incompatible audio inspection validation response.')
             if no_mastering and body.get('mastering') is not None:
                 fail('invalid_response', 'The service returned mastering despite --no-mastering.')
-            if mastering_intent is not None and not isinstance(body.get('mastering'), dict):
-                fail('invalid_response', 'The service omitted mastering from the validation response.')
+            if mastering_intent is not None:
+                val_mastering = body.get('mastering')
+                if body.get('selection') != 'mastered_mix' or not isinstance(val_mastering, dict):
+                    fail('invalid_response', 'The service returned an incompatible mastering validation response.')
+                if ('target_lufs' in mastering_intent
+                        and (isinstance(val_mastering.get('target_lufs'), bool)
+                             or not isinstance(val_mastering.get('target_lufs'), (int, float))
+                             or abs(float(val_mastering['target_lufs']) - float(mastering_intent['target_lufs'])) > 1e-3)):
+                    fail('invalid_response', 'The service mastering validation target_lufs did not match the request.')
+                if ('true_peak_dbtp' in mastering_intent
+                        and (isinstance(val_mastering.get('true_peak_dbtp'), bool)
+                             or not isinstance(val_mastering.get('true_peak_dbtp'), (int, float))
+                             or abs(float(val_mastering['true_peak_dbtp']) - float(mastering_intent['true_peak_dbtp'])) > 1e-3)):
+                    fail('invalid_response', 'The service mastering validation true_peak_dbtp did not match the request.')
+                if 'mode' in mastering_intent and val_mastering.get('mode') != mastering_intent['mode']:
+                    fail('invalid_response', 'The service mastering validation mode did not match the request.')
+            elif body.get('mastering') is not None:
+                val_mastering = body['mastering']
+                expected_selection = 'solo_layer' if solo_layer is not None else 'mastered_mix'
+                if (not isinstance(val_mastering, dict)
+                        or body.get('selection') != expected_selection
+                        or val_mastering.get('mode') not in AUDIO_MASTERING_MODES):
+                    fail('invalid_response', 'The service returned an incompatible mastering validation response.')
             click.echo(json.dumps(body, indent=2))
             return
 
@@ -450,9 +482,9 @@ def register_audio(cloud):
                 if solo_layer is not None:
                     extra_flags.append(f'--solo {solo_layer}')
                 if loudness_target is not None:
-                    extra_flags.append(f'--loudness-target {loudness_target:g}')
+                    extra_flags.append(f'--loudness-target {_format_cli_float(loudness_target)}')
                 if loudness_true_peak is not None:
-                    extra_flags.append(f'--loudness-true-peak {loudness_true_peak:g}')
+                    extra_flags.append(f'--loudness-true-peak {_format_cli_float(loudness_true_peak)}')
                 if loudness_mode is not None:
                     extra_flags.append(f'--loudness-mode {loudness_mode}')
                 if no_mastering:
