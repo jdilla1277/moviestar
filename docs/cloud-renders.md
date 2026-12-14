@@ -11,18 +11,34 @@ output `not_checked`. Explicit render admission separately checks the supported
 saved state and pins authorized input bytes before queueing. A completed render
 does not rewrite that earlier save proof.
 
-For dialogue, save the gain/mute settings first, then render that exact revision.
-The submit body remains revision_id/kind; it accepts no competing mix override.
-Gain changes the already-routed dialogue, not camera selection. Muting the sole
-source removes the output audio stream, matching local export. Unreported source
-audio is not inferred. Undo creates a new saved revision: render that revision
-to hear the restoration; earlier outputs retain their original settings and URLs.
-Saving/undoing remains unmetered, while each deliberately new render uses the
-existing allowance. Retried original render keys recover the same job/output.
+For dialogue, layered tracks, and mastering, save the mix settings first, then
+render that exact revision. The submit body remains `revision_id`/`kind`; it
+accepts no competing mix or mastering override. Gain changes the already-routed
+dialogue, not camera selection. Output includes an audio stream whenever source
+audio or any placed track is audible; muting every audible layer removes the
+output audio stream, matching local export. Revisions with saved
+`audio_mix.mastering` require an audible output stream; all-muted mastered
+revisions are rejected before any job or usage reservation is created.
+Unreported source audio is not inferred. Undo creates a new saved revision:
+render that revision to hear the restoration; earlier outputs retain their
+original settings and URLs. Saving/undoing remains unmetered, while each
+deliberately new render uses the existing allowance. Retried original render
+keys recover the same job/output.
 
 The Cloud profiles support one owned ready MP4 and trim instructions.
-Separately enrolled qualified workers also apply saved source-dialogue gain/mute.
-Layouts, captions, added audio tracks and audio fades remain unsupported.
+Separately enrolled qualified workers also apply saved source-audio controls
+(`gain_db`, `muted`, `fade_in`, `fade_out`), saved `audio_mix.mastering`
+(`linear` or `dynamic` loudness normalization with `-c:v copy` video-packet
+parity), and up to 32 fixed-time layered audio tracks (including repeated audio
+assets, source trims, fades, looping, and acyclic speech ducking). When saved
+`audio_mix.mastering` is applied, the independent verifier probes the delivered
+AAC stream of the finished MP4 (`stage: "final_encoded_aac"`) and publishes
+`loudness_normalization` (`measured`, `delta_lu`, `target_met`,
+`true_peak_status`, `true_peak_limit_met`, `true_peak_overshoot_db`, and
+combined `acceptance_met`) on the succeeded job and verified artifact across
+CLI, API, and MCP; an unreachable target or peak overshoot publishes
+`acceptance_met: false` honestly without failing the render. Layouts, captions,
+and scene-attached audio tracks remain unsupported.
 Read `moviestar cloud edits capabilities`: `environment` identifies the connected
 service; `readiness` distinguishes current-account saving and rendering gates.
 Registered runtimes do not establish worker liveness or reserve allowance.

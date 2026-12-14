@@ -143,8 +143,9 @@ attached to the project—including overlapping placements, repeated audio asset
   settings or clearing when already unset is a no-op (`status: "unchanged"`,
   zero new revisions or events). Saved `audio_mix.mastering` is automatically
   inherited by `moviestar cloud audio inspect` (or bypassed with
-  `--no-mastering`); Cloud MP4 render admission of saved mastering remains
-  separately gated.
+  `--no-mastering`) and honored by separately enrolled Cloud preview and final
+  MP4 render workers (publishing independent `final_encoded_aac`
+  `loudness_normalization` and `acceptance_met` on the verified output).
 - `audio_track_add` works on both an unsaved baseline (`expected_base_revision: null`)
   and a saved mix (`expected_base_revision: current_revision`).
 - `audio_track_update` revises an existing track in place by `track_id` (`kind`,
@@ -192,7 +193,10 @@ with no duplicate saved-edit event or usage. Stale new writes reject safely.
 
 **Saving changes instructions; rendering produces the audible video.**
 [Render the exact saved revision](cloud-renders.md) through separately enrolled
-qualified workers to apply source gain/mute in preview or full-quality output.
-Saving schedules no processing job and reserves no Cloud processing/output
-allowance. Unsupported mixes are rejected rather than silently dropping controls.
-Previously generated videos keep their original settings and URLs.
+qualified workers to apply saved source controls, layered fixed-time tracks,
+and `audio_mix.mastering` in preview or full-quality MP4 output (with
+independent `final_encoded_aac` `loudness_normalization` verification when
+mastering is saved). Saving schedules no processing job and reserves no Cloud
+processing/output allowance. Unsupported mixes are rejected rather than silently
+dropping controls. Previously generated videos keep their original settings and
+URLs.
