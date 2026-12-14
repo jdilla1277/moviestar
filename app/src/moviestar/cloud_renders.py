@@ -1,4 +1,6 @@
 """Exact-version Cloud preview and full-quality renders; ordinary local export stays local."""
+from datetime import datetime,timezone
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -6,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from datetime import datetime,timezone
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 from urllib.error import URLError, HTTPError
@@ -76,21 +77,38 @@ def _valid_loudness_normalization(value):
         if value['delta_lu'] is not None or value['target_met'] is not False:
             return False
     else:
-        if not _finite_num(value['delta_lu']) or value['target_met']!=(abs(value['delta_lu'])<=1.0):
+        if not _finite_num(value['delta_lu']):
+            return False
+        delta_dec=Decimal(str(value['delta_lu']))
+        diff_dec=Decimal(str(measured['integrated_lufs']))-Decimal(str(value['target_lufs']))
+        if abs(delta_dec-diff_dec)>Decimal('0.006') or value['target_met']!=(abs(delta_dec)<=Decimal('1.0')):
             return False
     tp_met=value['true_peak_limit_met']
     if measured['true_peak_dbtp'] is None:
         if value['true_peak_status']!='unmeasurable' or tp_met is not None or value['true_peak_overshoot_db'] is not None:
             return False
     else:
-        if (type(tp_met) is not bool
-                or value['true_peak_status']!=('compliant' if tp_met else 'exceeded')
-                or not _finite_num(value['true_peak_overshoot_db']) or value['true_peak_overshoot_db']<0):
+        peak_dec=Decimal(str(measured['true_peak_dbtp']))
+        limit_dec=Decimal(str(value['true_peak_limit_dbtp']))
+        expected_tp_met=peak_dec<=limit_dec+Decimal('0.1')
+        expected_overshoot=max(Decimal('0'),peak_dec-limit_dec)
+        if (tp_met is not expected_tp_met
+                or value['true_peak_status']!=('compliant' if expected_tp_met else 'exceeded')
+                or not _finite_num(value['true_peak_overshoot_db']) or value['true_peak_overshoot_db']<0
+                or abs(Decimal(str(value['true_peak_overshoot_db']))-expected_overshoot)>Decimal('0.0000015')):
             return False
     return value['acceptance_met']==bool(value['target_met'] and tp_met is True)
 
 
+def _loudness_matches_mastering(mastering,loudness):
+    return (loudness['mode']==mastering['mode']
+            and abs(loudness['target_lufs']-mastering['target_lufs'])<=0.001
+            and abs(loudness['true_peak_limit_dbtp']-mastering['true_peak_dbtp'])<=0.001)
+
+
 def valid_job(value,project,job=None,revision=None,kind=None):
+    has_mastering=isinstance(value,dict) and 'mastering' in value
+    has_loudness=isinstance(value,dict) and 'loudness_normalization' in value
     return (isinstance(value,dict) and isinstance(value.get('id'),str) and service._UUID.fullmatch(value['id'])
             and value.get('project_id')==project and (job is None or value['id']==job)
             and isinstance(value.get('revision_id'),str) and service._UUID.fullmatch(value['revision_id'])
@@ -98,9 +116,11 @@ def valid_job(value,project,job=None,revision=None,kind=None):
             and value.get('state') in ('queued','running','verifying','succeeded','failed','cancelled')
             and (isinstance(value.get('artifact_id'),str) and service._UUID.fullmatch(value['artifact_id'])
                  if value.get('state')=='succeeded' else value.get('artifact_id') is None)
-            and ('mastering' not in value or _valid_mastering(value['mastering']))
-            and ('loudness_normalization' not in value
-                 or (value.get('state')=='succeeded' and _valid_loudness_normalization(value['loudness_normalization']))))
+            and (not has_mastering or _valid_mastering(value['mastering']))
+            and has_loudness==(value.get('state')=='succeeded' and has_mastering)
+            and (not has_loudness
+                 or (_valid_loudness_normalization(value['loudness_normalization'])
+                     and _loudness_matches_mastering(value['mastering'],value['loudness_normalization']))))
 
 
 def valid_artifact(value,project,artifact=None,revision=None):

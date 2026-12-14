@@ -259,9 +259,31 @@ def test_mastered_job_and_artifact_loudness_validation(remote,monkeypatch):
     assert res.exit_code==0
     assert json.loads(res.stdout)['items'][0]['loudness_normalization']==valid_ln
 
-    # Tampered acceptance_met or loudness_normalization on non-succeeded job fails closed.
+    # Quiet AAC output (unmeasurable integrated LUFS, finite true peak below -120 dBTP) is accepted honestly.
+    quiet_ln={
+        **valid_ln,'measured':{'integrated_lufs':None,'true_peak_dbtp':-133.56,'lra_lu':0.0},
+        'delta_lu':None,'target_met':False,'true_peak_status':'compliant',
+        'true_peak_limit_met':True,'true_peak_overshoot_db':0.0,'acceptance_met':False,
+    }
+    monkeypatch.setattr(cloud,'_request',lambda *_a,**_k:(200,{'job':{**job,'loudness_normalization':quiet_ln}}))
+    quiet_res=CliRunner().invoke(cli,['cloud','renders','show',P,J])
+    assert quiet_res.exit_code==0
+    assert json.loads(quiet_res.stdout)['job']['loudness_normalization']==quiet_ln
+
+    # Tampered acceptance_met, contradictory measured metrics, missing/extra loudness_normalization,
+    # or mastering <-> loudness_normalization mismatches all fail closed.
+    no_ln_job={k:v for k,v in job.items() if k!='loudness_normalization'}
+    no_master_job={k:v for k,v in job.items() if k!='mastering'}
     for bad_job in [
         {**job,'state':'running','artifact_id':None},
+        no_ln_job,
+        no_master_job,
+        {**job,'mastering':{**valid_mastering,'mode':'linear'}},
+        {**job,'mastering':{**valid_mastering,'target_lufs':-16.0}},
+        {**job,'mastering':{**valid_mastering,'true_peak_dbtp':-2.0}},
+        {**job,'loudness_normalization':{**valid_ln,'measured':{'integrated_lufs':-24.0,'true_peak_dbtp':-1.8,'lra_lu':3.0},'delta_lu':0.0,'target_met':True}},
+        {**job,'loudness_normalization':{**valid_ln,'measured':{'integrated_lufs':-14.1,'true_peak_dbtp':-0.1,'lra_lu':3.0},'true_peak_limit_met':True,'true_peak_status':'compliant','true_peak_overshoot_db':0.0}},
+        {**job,'loudness_normalization':{**valid_ln,'measured':{'integrated_lufs':-14.1,'true_peak_dbtp':-0.1,'lra_lu':3.0},'true_peak_limit_met':False,'true_peak_status':'exceeded','true_peak_overshoot_db':0.0,'acceptance_met':False}},
         {**job,'loudness_normalization':{**valid_ln,'delta_lu':-2.5,'target_met':False,'acceptance_met':True}},
         {**job,'loudness_normalization':{**valid_ln,'stage':'post_render_audio_remux'}},
         {**job,'mastering':{**valid_mastering,'mode':'bogus'}},
