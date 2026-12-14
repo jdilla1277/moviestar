@@ -227,3 +227,57 @@ def test_allowance_rejection_retains_actionable_details_and_request_identity(rem
         assert body['idempotency_key']=='retained'
         assert '--idempotency-key retained' in body['recovery_command']
     assert calls==[{'payload':{'revision_id':R,'kind':'final'},'key':'retained','timeout':270}]*2
+
+
+def test_mastered_job_and_artifact_loudness_validation(remote,monkeypatch):
+    valid_mastering={'target_lufs':-14.0,'true_peak_dbtp':-1.5,'mode':'dynamic'}
+    valid_ln={
+        'target_lufs':-14.0,'true_peak_limit_dbtp':-1.5,'mode':'dynamic',
+        'method':'oversampled_true_peak_limiter','stage':'final_encoded_aac',
+        'tolerance_lu':1.0,'true_peak_tolerance_db':0.1,
+        'measured':{'integrated_lufs':-14.1,'true_peak_dbtp':-1.8,'lra_lu':3.0},
+        'delta_lu':-0.1,'target_met':True,'true_peak_status':'compliant',
+        'true_peak_limit_met':True,'true_peak_overshoot_db':0.0,'acceptance_met':True,
+    }
+    job={'id':J,'project_id':P,'revision_id':R,'kind':'final','state':'succeeded','artifact_id':A,
+         'mastering':valid_mastering,'loudness_normalization':valid_ln}
+    artifact={'id':A,'project_id':P,'revision_id':R,'job_id':J,'attempt_id':J,'kind':'final',
+              'engine_version':'b'*40,'sha256':'c'*64,'size_bytes':1024,'loudness_normalization':valid_ln}
+
+    monkeypatch.setattr(cloud,'_request',lambda *_a,**_k:(200,{'job':job}))
+    res=CliRunner().invoke(cli,['cloud','renders','show',P,J])
+    assert res.exit_code==0
+    assert json.loads(res.stdout)['job']['loudness_normalization']==valid_ln
+
+    monkeypatch.setattr(cloud,'_request',lambda *_a,**_k:(200,artifact))
+    res=CliRunner().invoke(cli,['cloud','artifacts','show',P,A])
+    assert res.exit_code==0
+    assert json.loads(res.stdout)['loudness_normalization']==valid_ln
+
+    monkeypatch.setattr(cloud,'_request',lambda *_a,**_k:(200,{'items':[artifact],'next_cursor':None}))
+    res=CliRunner().invoke(cli,['cloud','artifacts','list',P,'--revision',R])
+    assert res.exit_code==0
+    assert json.loads(res.stdout)['items'][0]['loudness_normalization']==valid_ln
+
+    # Tampered acceptance_met or loudness_normalization on non-succeeded job fails closed.
+    for bad_job in [
+        {**job,'state':'running','artifact_id':None},
+        {**job,'loudness_normalization':{**valid_ln,'delta_lu':-2.5,'target_met':False,'acceptance_met':True}},
+        {**job,'loudness_normalization':{**valid_ln,'stage':'post_render_audio_remux'}},
+        {**job,'mastering':{**valid_mastering,'mode':'bogus'}},
+    ]:
+        monkeypatch.setattr(cloud,'_request',lambda *_a,b=bad_job,**_k:(200,{'job':b}))
+        bad_res=CliRunner().invoke(cli,['cloud','renders','show',P,J])
+        assert bad_res.exit_code==1
+        assert json.loads(bad_res.stdout)['error']['code']=='invalid_response'
+
+    bad_art={**artifact,'loudness_normalization':{**valid_ln,'extra':1}}
+    monkeypatch.setattr(cloud,'_request',lambda *_a,**_k:(200,bad_art))
+    bad_art_res=CliRunner().invoke(cli,['cloud','artifacts','show',P,A])
+    assert bad_art_res.exit_code==1
+    assert json.loads(bad_art_res.stdout)['error']['code']=='invalid_response'
+
+
+def test_render_help_mentions_mastering_and_layered_tracks():
+    text=' '.join(CliRunner().invoke(cli,['cloud','renders','submit','--help']).output.split())
+    assert 'audio_mix.mastering' in text and 'final_encoded_aac' in text and '32' in text

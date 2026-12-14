@@ -1,6 +1,7 @@
 """Exact-version Cloud preview and full-quality renders; ordinary local export stays local."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -38,6 +39,57 @@ def ids(*values):
     return [v.lower() for v in values]
 
 
+def _finite_num(value):
+    return type(value) in (int,float) and math.isfinite(value)
+
+
+def _valid_mastering(value):
+    return (isinstance(value,dict) and set(value)=={'target_lufs','true_peak_dbtp','mode'}
+            and _finite_num(value['target_lufs']) and -70<=value['target_lufs']<=-5
+            and _finite_num(value['true_peak_dbtp']) and -9<=value['true_peak_dbtp']<=0
+            and value['mode'] in ('linear','dynamic'))
+
+
+def _valid_loudness_normalization(value):
+    keys={'target_lufs','true_peak_limit_dbtp','mode','method','stage','tolerance_lu','true_peak_tolerance_db',
+          'measured','delta_lu','target_met','true_peak_status','true_peak_limit_met','true_peak_overshoot_db','acceptance_met'}
+    if not isinstance(value,dict) or set(value)!=keys:
+        return False
+    mode=value['mode']
+    if mode not in ('linear','dynamic'):
+        return False
+    expected_method='oversampled_true_peak_limiter' if mode=='dynamic' else 'measured_linear_gain'
+    if (not _finite_num(value['target_lufs']) or not -70<=value['target_lufs']<=-5
+            or not _finite_num(value['true_peak_limit_dbtp']) or not -9<=value['true_peak_limit_dbtp']<=0
+            or value['method']!=expected_method or value['stage']!='final_encoded_aac'
+            or not _finite_num(value['tolerance_lu']) or value['tolerance_lu']!=1.0
+            or not _finite_num(value['true_peak_tolerance_db']) or value['true_peak_tolerance_db']!=0.1
+            or type(value['target_met']) is not bool or type(value['acceptance_met']) is not bool):
+        return False
+    measured=value['measured']
+    if not isinstance(measured,dict) or set(measured)!={'integrated_lufs','true_peak_dbtp','lra_lu'}:
+        return False
+    for k in ('integrated_lufs','true_peak_dbtp','lra_lu'):
+        if measured[k] is not None and not _finite_num(measured[k]):
+            return False
+    if measured['integrated_lufs'] is None:
+        if value['delta_lu'] is not None or value['target_met'] is not False:
+            return False
+    else:
+        if not _finite_num(value['delta_lu']) or value['target_met']!=(abs(value['delta_lu'])<=1.0):
+            return False
+    tp_met=value['true_peak_limit_met']
+    if measured['true_peak_dbtp'] is None:
+        if value['true_peak_status']!='unmeasurable' or tp_met is not None or value['true_peak_overshoot_db'] is not None:
+            return False
+    else:
+        if (type(tp_met) is not bool
+                or value['true_peak_status']!=('compliant' if tp_met else 'exceeded')
+                or not _finite_num(value['true_peak_overshoot_db']) or value['true_peak_overshoot_db']<0):
+            return False
+    return value['acceptance_met']==bool(value['target_met'] and tp_met is True)
+
+
 def valid_job(value,project,job=None,revision=None,kind=None):
     return (isinstance(value,dict) and isinstance(value.get('id'),str) and service._UUID.fullmatch(value['id'])
             and value.get('project_id')==project and (job is None or value['id']==job)
@@ -45,7 +97,10 @@ def valid_job(value,project,job=None,revision=None,kind=None):
             and (revision is None or value['revision_id']==revision) and value.get('kind') in ('preview','final') and (kind is None or value['kind']==kind)
             and value.get('state') in ('queued','running','verifying','succeeded','failed','cancelled')
             and (isinstance(value.get('artifact_id'),str) and service._UUID.fullmatch(value['artifact_id'])
-                 if value.get('state')=='succeeded' else value.get('artifact_id') is None))
+                 if value.get('state')=='succeeded' else value.get('artifact_id') is None)
+            and ('mastering' not in value or _valid_mastering(value['mastering']))
+            and ('loudness_normalization' not in value
+                 or (value.get('state')=='succeeded' and _valid_loudness_normalization(value['loudness_normalization']))))
 
 
 def valid_artifact(value,project,artifact=None,revision=None):
@@ -54,7 +109,8 @@ def valid_artifact(value,project,artifact=None,revision=None):
             and (artifact is None or value['id']==artifact) and (revision is None or value['revision_id']==revision)
             and isinstance(value.get('engine_version'),str) and re.fullmatch('[a-f0-9]{40}',value['engine_version'])
             and isinstance(value.get('sha256'),str) and re.fullmatch('[a-f0-9]{64}',value['sha256'])
-            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=2**53-1)
+            and type(value.get('size_bytes')) is int and 12<=value['size_bytes']<=2**53-1
+            and ('loudness_normalization' not in value or _valid_loudness_normalization(value['loudness_normalization'])))
 
 
 def _same_origin(left,right):
@@ -155,9 +211,13 @@ def register_renders(cloud):
 
         Both render this exact revision without changing its spec or undo journal.
         Final matches local export with x264; no preview approval is inferred.
-        Separately enrolled workers honor saved source gain/mute and one
-        fixed-time placed audio track (gain, mute, source trim and fades). No mix
-        override is accepted here; change and save the edit before rendering.
+        Separately enrolled workers honor saved source gain/mute/fades, saved
+        audio_mix.mastering (linear or dynamic loudness normalization, with
+        independent final_encoded_aac loudness_normalization verification on the
+        finished MP4), and up to 32 fixed-time layered audio tracks (repeated
+        assets, gain, mute, source trim, fades, looping and speech ducking). No
+        mix or mastering override is accepted here; change and save the edit
+        before rendering.
         Inspect cloud edits capabilities for this environment, account enrollment
         and resource profile. Qualified version-2 profiles have no separate
         thirty-second cutoff; processing/output ceilings scale with duration.
