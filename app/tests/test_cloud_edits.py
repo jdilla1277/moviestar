@@ -511,6 +511,7 @@ def test_help_documents_audio_track_add():
         assert 'audio_track_add' in text
         assert 'audio_track_update' in text
         assert 'audio_track_remove' in text
+        assert 'audio_mastering' in text
 
 
 def test_layered_audio_source_fades_track_add_update_remove_client_verification(remote, tmp_path):
@@ -602,3 +603,71 @@ def test_audio_track_add_accepts_unsaved_null_base_validate_and_confirm(remote,t
           'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
           'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
     assert _confirmed_mutation(body,P,'add-null',req)
+
+
+def test_audio_mastering_validate_confirm_show_and_tamper_rejection(remote, tmp_path):
+    from moviestar.spec import empty_spec
+    from moviestar.saved_edit_validation import prepare_saved_edit
+    from moviestar.cloud_edits import _confirmed_mutation, _saved_mix_read_valid
+    video='00000000-0000-4000-8000-000000000021'
+    vref='00000000-0000-4000-8000-000000000031'
+    sources=[{'source_id':'speaker','asset_id':video,'media':{'duration_ms':20000,'width':640,'height':360,'audio_codec':'aac'}}]
+    deps=[{'role':'source','source_id':'speaker','asset_id':video,'reference_id':vref,'reference_kind':'account_asset','transcript_version_id':None}]
+    r1='00000000-0000-4000-8000-000000000101'
+    r2='00000000-0000-4000-8000-000000000102'
+
+    s0 = empty_spec([{'id':'speaker','path':'asset:'+video}])
+    set_req = {'contract_version':'cloud-editing-v1','expected_base_revision':None,
+               'operation':{'type':'audio_mastering','target_lufs':-14,'true_peak_dbtp':-1.5,'mode':'dynamic'}}
+    p1 = prepare_saved_edit(sources, s0, set_req['operation'])
+    clr_req = {'contract_version':'cloud-editing-v1','expected_base_revision':r1,
+               'operation':{'type':'audio_mastering','clear':True}}
+    p2 = prepare_saved_edit(sources, p1['candidate_spec'], clr_req['operation'])
+
+    _, response, _ = remote
+    for idx, (req, prep, base_rev, origin) in enumerate([
+        (set_req, p1, None, 'unsaved_candidate'),
+        (clr_req, p2, r1, 'saved_candidate'),
+    ]):
+        response.clear()
+        response.update(contract_version='cloud-editing-v1', project_id=P, status='would_apply',
+            current_revision=base_rev, changes=prep['changes'], current_undo_remaining=prep['current_undo_remaining'],
+            changed_fields=prep['changed_fields'], normalized_request=req,
+            candidate={'origin':origin,'spec':prep['candidate_spec'],'dependency_manifest':deps},
+            projected_resolved=prep['projected_resolved'],
+            effects={'saved_revisions':0,'activity_events':0,'processing_jobs':0,'customer_usage':0})
+        f = tmp_path / f'mreq-{idx}.json'; f.write_text(json.dumps(req))
+        res = CliRunner().invoke(cli, ['cloud', 'edits', 'validate', P, '--request', str(f)])
+        assert res.exit_code == 0, f'{idx}: {res.output}'
+
+        next_rev = r1 if idx == 0 else r2
+        body = {'contract_version':'cloud-editing-v1','project_id':P,'current_revision':next_rev,
+                'revision':{'id':next_rev,'spec':prep['candidate_spec'],'resolved':prep['projected_resolved'],'dependency_manifest':deps},
+                'status':'committed','changes':True,'replayed':False,'idempotency_key':f'mk{idx}','request_sha256':'a'*64,
+                'canonical_format':'postgres-jsonb-text-v1','normalized_request':req,
+                'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
+                'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
+        assert _confirmed_mutation(body, P, f'mk{idx}', req)
+
+    # Clear no-op on unsaved baseline (revision=None, status='unchanged') is accepted.
+    noop_null_req = {'contract_version':'cloud-editing-v1','expected_base_revision':None,'operation':{'type':'audio_mastering','clear':True}}
+    noop_null_body = {'contract_version':'cloud-editing-v1','project_id':P,'current_revision':None,'revision':None,
+                      'status':'unchanged','changes':False,'replayed':False,'idempotency_key':'mk-noop','request_sha256':'a'*64,
+                      'canonical_format':'postgres-jsonb-text-v1','normalized_request':noop_null_req,
+                      'verification':{'format':'cloud-edit-state-proof-1','saved_state':'unchanged'},
+                      'effects':{'saved_revisions':0,'activity_events':0,'processing_jobs':0,'customer_usage':0}}
+    assert _confirmed_mutation(noop_null_body, P, 'mk-noop', noop_null_req)
+
+    # Contradictory mastering between spec and resolved fails _saved_mix_read_valid.
+    tampered_rev = {'spec': json.loads(json.dumps(p1['candidate_spec'])), 'resolved': json.loads(json.dumps(p1['projected_resolved']))}
+    tampered_rev['resolved']['audio_mix']['mastering']['mode'] = 'linear'
+    assert not _saved_mix_read_valid(tampered_rev)
+
+    # Tampered clear confirmation (mastering still present) fails closed.
+    bad_clr = {'contract_version':'cloud-editing-v1','project_id':P,'current_revision':r2,
+               'revision':{'id':r2,'spec':p1['candidate_spec'],'resolved':p1['projected_resolved'],'dependency_manifest':deps},
+               'status':'committed','changes':True,'replayed':False,'idempotency_key':'mk-bad','request_sha256':'a'*64,
+               'canonical_format':'postgres-jsonb-text-v1','normalized_request':clr_req,
+               'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
+               'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
+    assert not _confirmed_mutation(bad_clr, P, 'mk-bad', clr_req)

@@ -14,7 +14,8 @@ moviestar cloud edits show PROJECT_ID
 
 For saved state, expect `status: opened`, the exact `current_revision` and
 `revision.spec.audio_mix`. `revision.resolved` reports source routing, normalized
-tracks, placement/trim/fades/loop/ducking and undo depth. Unreported source audio
+tracks, placement/trim/fades/loop/ducking, optional saved `audio_mix.mastering`,
+and undo depth. Unreported source audio
 metadata stays unknown; configured controls are not evidence of an audible
 track or achieved loudness. Multiple uncomposed sources cannot be interpreted
 as a single mix.
@@ -27,6 +28,7 @@ Save the complete response, then use this optional view to answer audio question
 moviestar cloud edits show PROJECT_ID > saved-mix.json
 jq '.revision | {revision_id: .id,
   source_audio: .resolved.audio_mix.source_audio,
+  mastering: .resolved.audio_mix.mastering,
   dialogue_routing: .resolved.routing,
   source_audio_availability: .resolved.source_audio_availability,
   tracks: .resolved.audio_mix.tracks,
@@ -119,15 +121,30 @@ rejects missing/mismatched candidate evidence instead of confirming it.
 
 ## Save source audio, layered tracks and undo
 
-When `editing.write_operations` includes `audio_source` and the account is
-separately enrolled, the same `apply` command saves source-layer controls
-(`gain_db`, `muted`, `fade_in_ms`, `fade_out_ms`) for one owned saved video.
+When `editing.write_operations` includes `audio_source` and `audio_mastering`
+and the account is separately enrolled, the same `apply` command saves
+source-layer controls (`gain_db`, `muted`, `fade_in_ms`, `fade_out_ms`) and
+reusable project mastering settings (`audio_mix.mastering`: `target_lufs` from
+`-70` to `-5` LUFS, `true_peak_dbtp` from `-9.0` to `0.0` dBTP defaulting to
+`-1.5`, and `mode` `"linear"` or `"dynamic"` defaulting to `"linear"`) for one
+owned video.
 When `editing.write_operations` includes `audio_track_add`, `audio_track_update`
 and `audio_track_remove` (separate audio-track enrollment), you can assemble and
 revise layered mixes of up to 32 tracks from ready owned audio references
 attached to the project—including overlapping placements, repeated audio assets,
 `loop`, and `ducking` (`{"under": ["source", ...], "preset": "speech"}`).
 
+- `audio_mastering` works on both an unsaved baseline (`expected_base_revision: null`)
+  and a saved mix (`expected_base_revision: current_revision`). Pass
+  `{"type":"audio_mastering","target_lufs":-14,"true_peak_dbtp":-1.5,"mode":"dynamic"}`
+  to save or partially update `audio_mix.mastering` (`target_lufs` is required
+  when setting mastering for the first time), or
+  `{"type":"audio_mastering","clear":true}` to remove it. Re-sending identical
+  settings or clearing when already unset is a no-op (`status: "unchanged"`,
+  zero new revisions or events). Saved `audio_mix.mastering` is automatically
+  inherited by `moviestar cloud audio inspect` (or bypassed with
+  `--no-mastering`); Cloud MP4 render admission of saved mastering remains
+  separately gated.
 - `audio_track_add` works on both an unsaved baseline (`expected_base_revision: null`)
   and a saved mix (`expected_base_revision: current_revision`).
 - `audio_track_update` revises an existing track in place by `track_id` (`kind`,
@@ -148,7 +165,10 @@ moviestar cloud edits show PROJECT_ID
 
 Use the actual current revision in `audio.json` with operation
 `{"type":"audio_source","gain_db":-6,"fade_in_ms":250,"fade_out_ms":250}`,
-`{"type":"audio_source","muted":true}`, `{"type":"audio_track_add","track":{...}}`,
+`{"type":"audio_source","muted":true}`,
+`{"type":"audio_mastering","target_lufs":-14,"true_peak_dbtp":-1.5,"mode":"dynamic"}`,
+`{"type":"audio_mastering","clear":true}`,
+`{"type":"audio_track_add","track":{...}}`,
 `{"type":"audio_track_update","track_id":"bed","patch":{...}}` or
 `{"type":"audio_track_remove","track_id":"bed"}`; `muted:false` unmutes.
 `committed` returns the new immutable revision, saved spec, resolved mix,

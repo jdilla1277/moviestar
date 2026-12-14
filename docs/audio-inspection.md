@@ -109,7 +109,8 @@ output size/hash/sample count. Keep these identities with comparisons.
 Local `audio inspect` runs locally and requires FFmpeg/ffprobe with no account.
 For saved Cloud revisions, `moviestar cloud audio inspect PROJECT --revision REV
 --from X --to Y` submits a durable Cloud audio-only inspection job using the
-same audio engine (including layered tracks, `--solo LAYER_ID`, optional
+same audio engine (including layered tracks, `--solo LAYER_ID`, saved
+`audio_mix.mastering` authored via `cloud edits` `audio_mastering`, optional
 `--loudness-target` / `--loudness-true-peak` / `--loudness-mode linear|dynamic`
 mastering audition — where `--loudness-true-peak` / `--loudness-mode` require
 `--loudness-target` unless the revision has saved `audio_mix.mastering` — and
