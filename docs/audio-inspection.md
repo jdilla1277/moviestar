@@ -106,10 +106,15 @@ output size/hash/sample count. Keep these identities with comparisons.
 
 ## Cloud availability
 
-This command runs locally and requires FFmpeg/ffprobe. The shared executor can
-also process pinned staged worker inputs, but this does not activate hosted
-audio-inspection jobs or new remote CLI commands. Current Cloud capabilities
-remain the authority: [saved dialogue controls](cloud-saved-audio.md) and
-[rendering](cloud-renders.md) have their existing admission limits. Cloud track
-mutations, durable inspection jobs/downloads and full local/remote acceptance
-remain separate runtime work. No account is required for local inspection.
+Local `audio inspect` runs locally and requires FFmpeg/ffprobe with no account.
+For saved Cloud revisions, `moviestar cloud audio inspect PROJECT --revision REV
+--from X --to Y` submits a durable Cloud audio-only inspection job using the
+same audio engine (including layered tracks, `--solo LAYER_ID`, optional
+`--loudness-target` / `--loudness-true-peak` / `--loudness-mode linear|dynamic`
+mastering audition — where `--loudness-true-peak` / `--loudness-mode` require
+`--loudness-target` unless the revision has saved `audio_mix.mastering` — and
+`--no-mastering` bypass), and `moviestar cloud audio
+inspect-show PROJECT JOB --out-dir DIR` downloads the verified WAV and report.
+Cloud jobs require account enrollment and an active compatible worker runtime;
+current Cloud capabilities remain the authority:
+[saved dialogue controls](cloud-saved-audio.md) and [rendering](cloud-renders.md).
