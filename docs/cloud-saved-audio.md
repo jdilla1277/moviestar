@@ -14,7 +14,8 @@ moviestar cloud edits show PROJECT_ID
 
 For saved state, expect `status: opened`, the exact `current_revision` and
 `revision.spec.audio_mix`. `revision.resolved` reports source routing, normalized
-tracks, placement/trim/fades/loop/ducking and undo depth. Unreported source audio
+tracks, placement/trim/fades/loop/ducking, optional saved `audio_mix.mastering`,
+and undo depth. Unreported source audio
 metadata stays unknown; configured controls are not evidence of an audible
 track or achieved loudness. Multiple uncomposed sources cannot be interpreted
 as a single mix.
@@ -27,6 +28,7 @@ Save the complete response, then use this optional view to answer audio question
 moviestar cloud edits show PROJECT_ID > saved-mix.json
 jq '.revision | {revision_id: .id,
   source_audio: .resolved.audio_mix.source_audio,
+  mastering: .resolved.audio_mix.mastering,
   dialogue_routing: .resolved.routing,
   source_audio_availability: .resolved.source_audio_availability,
   tracks: .resolved.audio_mix.tracks,
