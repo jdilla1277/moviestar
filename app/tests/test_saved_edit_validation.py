@@ -380,3 +380,67 @@ def test_audio_track_update_and_remove_with_ducking_cycles_and_undo():
         with pytest.raises(EditValidationError) as exc:
             prepare_saved_edit(VIDEO_20S, r2, op, audio_assets=AUDIO_10S)
         assert exc.value.code == 'invalid_edit'
+
+
+def test_audio_mastering_set_update_noop_clear_undo_and_bounds():
+    base = empty_spec([{'id': 'speaker', 'path': f'asset:{A}'}])
+
+    # Setting audio_mix.mastering for the first time requires target_lufs.
+    for op in (
+        {'type': 'audio_mastering'},
+        {'type': 'audio_mastering', 'mode': 'dynamic'},
+        {'type': 'audio_mastering', 'true_peak_dbtp': -1.5},
+        {'type': 'audio_mastering', 'clear': False},
+        {'type': 'audio_mastering', 'clear': True, 'target_lufs': -14},
+        {'type': 'audio_mastering', 'target_lufs': -80},
+        {'type': 'audio_mastering', 'target_lufs': -2},
+        {'type': 'audio_mastering', 'target_lufs': True},
+        {'type': 'audio_mastering', 'target_lufs': -14, 'true_peak_dbtp': -10},
+        {'type': 'audio_mastering', 'target_lufs': -14, 'true_peak_dbtp': 0.5},
+        {'type': 'audio_mastering', 'target_lufs': -14, 'mode': 'loudnorm'},
+        {'type': 'audio_mastering', 'target_lufs': -14, 'extra': 1},
+    ):
+        with pytest.raises(EditValidationError) as exc:
+            prepare_saved_edit(VIDEO_20S, base, op)
+        assert exc.value.code == 'invalid_edit', op
+
+    # Clearing when already unset is a clean no-op with zero journal entries.
+    noop_clear = prepare_saved_edit(VIDEO_20S, base, {'type': 'audio_mastering', 'clear': True})
+    assert noop_clear['changes'] is False
+    assert noop_clear['changed_fields'] == []
+    assert noop_clear['candidate_spec'] == base
+    assert 'mastering' not in noop_clear['candidate_spec']['audio_mix']
+
+    # First set with only target_lufs fills defaults (-1.5 dBTP, linear).
+    m1 = prepare_saved_edit(VIDEO_20S, base, {'type': 'audio_mastering', 'target_lufs': -16})
+    assert m1['changes'] is True
+    assert m1['changed_fields'] == ['audio_mix']
+    assert m1['candidate_spec']['audio_mix']['mastering'] == {'target_lufs': -16, 'true_peak_dbtp': -1.5, 'mode': 'linear'}
+    assert m1['projected_resolved']['audio_mix']['mastering'] == {'target_lufs': -16.0, 'true_peak_dbtp': -1.5, 'mode': 'linear'}
+    assert m1['candidate_spec']['revisions'][-1]['command'] == 'audio mastering'
+
+    # Partial update changes only supplied fields and normalizes -0.0 true_peak_dbtp.
+    m2 = prepare_saved_edit(VIDEO_20S, m1['candidate_spec'], {'type': 'audio_mastering', 'mode': 'dynamic', 'true_peak_dbtp': -0.0})
+    assert m2['changes'] is True
+    assert m2['candidate_spec']['audio_mix']['mastering'] == {'target_lufs': -16, 'true_peak_dbtp': 0.0, 'mode': 'dynamic'}
+
+    # Re-sending identical mastering settings (even int vs float) is a clean no-op.
+    m_noop = prepare_saved_edit(VIDEO_20S, m2['candidate_spec'], {'type': 'audio_mastering', 'target_lufs': -16.0, 'true_peak_dbtp': 0, 'mode': 'dynamic'})
+    assert m_noop['changes'] is False
+    assert m_noop['changed_fields'] == []
+    assert m_noop['candidate_spec'] == m2['candidate_spec']
+
+    # Coexistence: audio_source preserves saved mastering.
+    src_after = prepare_saved_edit(VIDEO_20S, m2['candidate_spec'], {'type': 'audio_source', 'gain_db': -3})
+    assert src_after['candidate_spec']['audio_mix']['mastering'] == m2['candidate_spec']['audio_mix']['mastering']
+
+    # Clear removes mastering key completely and undo restores it.
+    cleared = prepare_saved_edit(VIDEO_20S, m2['candidate_spec'], {'type': 'audio_mastering', 'clear': True})
+    assert cleared['changes'] is True
+    assert cleared['changed_fields'] == ['audio_mix']
+    assert 'mastering' not in cleared['candidate_spec']['audio_mix']
+    assert 'mastering' not in cleared['projected_resolved']['audio_mix']
+
+    undone = prepare_saved_edit(VIDEO_20S, cleared['candidate_spec'], {'type': 'undo'})
+    assert undone['candidate_spec'] == m2['candidate_spec']
+    assert undone['projected_resolved']['audio_mix']['mastering'] == {'target_lufs': -16.0, 'true_peak_dbtp': 0.0, 'mode': 'dynamic'}

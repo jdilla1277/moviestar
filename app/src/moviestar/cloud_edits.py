@@ -10,6 +10,14 @@ from pathlib import Path
 
 import click
 
+from moviestar.audio_surface import (
+    AUDIO_MASTERING_MODES,
+    AUDIO_MASTERING_TARGET_MAX_LUFS,
+    AUDIO_MASTERING_TARGET_MIN_LUFS,
+    AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+    AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+)
+
 _CONTRACT = 'cloud-editing-v1'
 _HINTS = {
     'invalid_request': 'Use a project UUID and a JSON request with contract_version, expected_base_revision and operation only (at most 4096 bytes).',
@@ -107,6 +115,19 @@ def _resolved_track_valid(res, spec_t):
         return False
 
 
+def _valid_saved_mastering(value):
+    if not isinstance(value, dict) or set(value) != {'target_lufs', 'true_peak_dbtp', 'mode'}:
+        return False
+    t, tp, mode = value['target_lufs'], value['true_peak_dbtp'], value['mode']
+    if (type(t) not in (int, float) or not math.isfinite(t)
+            or not AUDIO_MASTERING_TARGET_MIN_LUFS <= t <= AUDIO_MASTERING_TARGET_MAX_LUFS):
+        return False
+    if (type(tp) not in (int, float) or not math.isfinite(tp)
+            or not AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP <= tp <= AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP):
+        return False
+    return isinstance(mode, str) and mode in AUDIO_MASTERING_MODES
+
+
 def _saved_mix_read_valid(revision, *, manifest=None):
     """Check read evidence, without resolving audio or inventing defaults."""
     from moviestar.cloud import _UUID
@@ -119,6 +140,13 @@ def _saved_mix_read_valid(revision, *, manifest=None):
                        for k in ('gain_db', 'fade_in', 'fade_out'))
                 for c in (controls, saved['source_audio']))):
             return False
+        saved_m, res_m = saved.get('mastering'), mix.get('mastering')
+        if saved_m is None:
+            if res_m is not None:
+                return False
+        else:
+            if not _valid_saved_mastering(saved_m) or not _valid_saved_mastering(res_m) or res_m != saved_m:
+                return False
         tracks, original = mix['tracks'], saved['tracks']
         if not isinstance(tracks, list) or not isinstance(original, list) or len(tracks) != len(original):
             return False
@@ -150,16 +178,53 @@ def _saved_mix_read_valid(revision, *, manifest=None):
         return False
 
 
+def _canonical_zero(value):
+    return 0 if type(value) is float and value == 0 and math.copysign(1.0, value) < 0 else value
+
+
 def _normalize_proposal(proposal):
     base = proposal.get('expected_base_revision')
     op = proposal.get('operation')
-    if isinstance(op, dict) and op.get('type') == 'audio_track_add' and isinstance(op.get('track'), dict):
+    if isinstance(op, dict) and op.get('type') == 'audio_source' and 'gain_db' in op:
+        op = {**op, 'gain_db': _canonical_zero(op['gain_db'])}
+    elif isinstance(op, dict) and op.get('type') == 'audio_mastering':
+        op = dict(op)
+        for key in ('target_lufs', 'true_peak_dbtp'):
+            if key in op:
+                op[key] = _canonical_zero(op[key])
+    elif isinstance(op, dict) and op.get('type') == 'audio_track_add' and isinstance(op.get('track'), dict):
         track = dict(op['track'])
         for key in ('asset_id', 'reference_id'):
             if isinstance(track.get(key), str):
                 track[key] = track[key].lower()
+        if 'gain_db' in track:
+            track['gain_db'] = _canonical_zero(track['gain_db'])
         op = {**op, 'track': track}
+    elif isinstance(op, dict) and op.get('type') == 'audio_track_update' and isinstance(op.get('patch'), dict):
+        patch = dict(op['patch'])
+        if 'gain_db' in patch:
+            patch['gain_db'] = _canonical_zero(patch['gain_db'])
+        op = {**op, 'patch': patch}
     return {**proposal, 'expected_base_revision': base.lower() if isinstance(base, str) else None, 'operation': op}
+
+
+def _mastering_matches_op(spec_mix, res_mix, operation):
+    if operation.get('clear') is True:
+        return spec_mix.get('mastering') is None and res_mix.get('mastering') is None
+    sm, rm = spec_mix.get('mastering'), res_mix.get('mastering')
+    if not _valid_saved_mastering(sm) or not _valid_saved_mastering(rm) or sm != rm:
+        return False
+    for key in ('target_lufs', 'true_peak_dbtp', 'mode'):
+        if key not in operation:
+            continue
+        ov = operation[key]
+        if key == 'mode':
+            if sm['mode'] != ov:
+                return False
+        else:
+            if type(ov) not in (int, float) or not math.isfinite(ov) or sm[key] != ov:
+                return False
+    return True
 
 
 def _source_controls_match_op(controls, operation):
@@ -296,6 +361,8 @@ def _audio_projection_valid(body, request):
         if op_type=='audio_track_remove':
             tid=normalized['operation']['track_id']
             return changes is True and all(t.get('id')!=tid for t in tracks) and all(t.get('id')!=tid for t in rtracks)
+        if op_type=='audio_mastering':
+            return _mastering_matches_op(spec['audio_mix'], resolved['audio_mix'], normalized['operation'])
         return _source_controls_match_op(spec['audio_mix']['source_audio'], normalized['operation'])
     except (KeyError,TypeError,ValueError):return False
 
@@ -310,7 +377,7 @@ def _response(status, body, project, validate, selected=None, request=None):
             or (current is not None and not saved)
             or body.get('status') != ('would_apply' if validate else 'opened' if saved else 'no_saved_edit')):
         _fail('invalid_response')
-    if validate and request and request['operation'].get('type') in ('audio_source','audio_track_add','audio_track_update','audio_track_remove') and not _audio_projection_valid(body,request):
+    if validate and request and request['operation'].get('type') in ('audio_source','audio_mastering','audio_track_add','audio_track_update','audio_track_remove') and not _audio_projection_valid(body,request):
         _fail('invalid_response')
     if validate:
         depth = body.get('current_undo_remaining')
@@ -349,10 +416,13 @@ def _confirmed_mutation(body, project, key, proposal):
         return False
     op_type = normalized['operation'].get('type')
     if revision is None:
-        return status=='unchanged' and op_type not in ('audio_source','audio_track_add','audio_track_update','audio_track_remove')
+        return status=='unchanged' and (op_type not in ('audio_source','audio_mastering','audio_track_add','audio_track_update','audio_track_remove') or (op_type=='audio_mastering' and normalized['operation'].get('clear') is True))
     if op_type=='audio_source':
         if not _saved_mix_read_valid(revision):return False
         if not _source_controls_match_op(revision['spec']['audio_mix']['source_audio'], normalized['operation']):return False
+    elif op_type=='audio_mastering':
+        if not _saved_mix_read_valid(revision):return False
+        if not _mastering_matches_op(revision['spec']['audio_mix'], revision['resolved']['audio_mix'], normalized['operation']):return False
     elif op_type=='audio_track_add':
         if status!='committed' or not _saved_mix_read_valid(revision):return False
         req_track=normalized['operation'].get('track')
@@ -387,10 +457,11 @@ def register_edits(cloud):
         Owned personal projects with ready owned video references (and attached
         ready owned audio references). An unsaved baseline is labelled
         explicitly; it is not a saved revision. Saved audio mixes support
-        gain/mute/fade dry runs and layered track edits. Separately enabled
-        source controls and layered tracks (audio_track_add, audio_track_update,
-        audio_track_remove) save via apply, alongside trim/undo. Use
-        show --revision for exact older state.
+        gain/mute/fade dry runs, mastering settings (audio_mastering), and
+        layered track edits. Separately enabled source controls, mastering
+        settings (audio_mastering), and layered tracks (audio_track_add,
+        audio_track_update, audio_track_remove) save via apply, alongside
+        trim/undo. Use show --revision for exact older state.
         Saved instructions are verified by read-back; rendering is separate.
         These commands do not select or modify a local project.
         """
@@ -461,7 +532,13 @@ def register_edits(cloud):
         reference_id,at_ms,source_from_ms,source_to_ms,gain_db,muted,
         fade_in_ms,fade_out_ms,loop?,ducking?}} places a ready owned audio
         reference (up to 32 tracks; repeated assets, looping and speech ducking
-        supported). On a saved mix, {"type":"audio_track_update","track_id":...,
+        supported). On an unsaved baseline (expected_base_revision:null) or
+        saved mix, operation {"type":"audio_mastering","target_lufs":-14,
+        "true_peak_dbtp":-1.5,"mode":"dynamic"} saves or updates reusable
+        audio_mix.mastering (target_lufs is required when setting mastering for
+        the first time; omit fields to keep existing values when updating) and
+        {"type":"audio_mastering","clear":true} removes saved mastering. On a
+        saved mix, {"type":"audio_track_update","track_id":...,
         "patch":{...}} revises a track in place and {"type":"audio_track_remove",
         "track_id":...} removes a track not referenced by another track's ducking.
         Source controls affect routed dialogue, not camera selection; omitted
@@ -472,7 +549,7 @@ def register_edits(cloud):
 
     @edits.command('apply')
     @click.argument('project_id')
-    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, audio_source, audio_track_add/update/remove, or undo.')
+    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, audio_source, audio_mastering, audio_track_add/update/remove, or undo.')
     @click.option('--recover',is_flag=True,help='Resend the exact pending request and retained key after an uncertain response.')
     @click.option('--idempotency-key',help='Optional explicit retained key; normally generated and saved before sending.')
     @click.option('--abandon-pending',is_flag=True,help='Archive the pending key/body and stop automatic retry locally. Does not undo/cancel a possible server commit.')
@@ -481,9 +558,11 @@ def register_edits(cloud):
 
         Read and validate first. Use the current revision as expected_base_revision,
         or null before the first save. Undo body operation is {"type":"undo"}.
-        Audio operation {"type":"audio_source","gain_db":-6,"fade_in_ms":250,
-        "fade_out_ms":250} or muted:true/false requires separate service/account
-        enrollment on one saved owned video. Layered track saves
+        Audio operations {"type":"audio_source","gain_db":-6,"fade_in_ms":250,
+        "fade_out_ms":250} (or muted:true/false) and {"type":"audio_mastering",
+        "target_lufs":-14,"true_peak_dbtp":-1.5,"mode":"dynamic"} (or
+        {"type":"audio_mastering","clear":true}) require separate
+        service/account audio enrollment on one owned video. Layered track saves
         (audio_track_add, audio_track_update, audio_track_remove) require
         separate audio-track enrollment and attached ready owned audio references
         (up to 32 tracks, repeated assets, looping and speech ducking); scene

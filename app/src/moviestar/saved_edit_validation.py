@@ -13,7 +13,19 @@ from uuid import UUID
 from moviestar.edit_validation import EditValidationError, _sources, _integer, _resolved
 from moviestar.spec import validate_spec, set_audio_mix, append_revision, append_trim, pop_revision, REVISION_FIELDS, SpecValidationError
 from moviestar.resolved import resolve_project, ResolvedProjectError
-from moviestar.audio_surface import AUDIO_DUCKING_PRESETS, AUDIO_KINDS, resolve_audio_mix, AudioSurfaceValidationError
+from moviestar.audio_surface import (
+    AUDIO_DUCKING_PRESETS,
+    AUDIO_KINDS,
+    AUDIO_MASTERING_DEFAULT_MODE,
+    AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP,
+    AUDIO_MASTERING_MODES,
+    AUDIO_MASTERING_TARGET_MAX_LUFS,
+    AUDIO_MASTERING_TARGET_MIN_LUFS,
+    AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+    AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+    AudioSurfaceValidationError,
+    resolve_audio_mix,
+)
 from moviestar.timecodes import parse_timecode
 
 _MAX_AUDIO_TRACKS = 32
@@ -238,6 +250,55 @@ def parse_audio_track_remove(value):
     if not isinstance(value, dict) or set(value) != {'type', 'track_id'} or value.get('type') != 'audio_track_remove':
         raise EditValidationError('invalid_edit', 'Supply audio_track_remove with track_id only.')
     return {'track_id': _valid_track_id(value['track_id'], 'operation.track_id')}
+
+
+def parse_audio_mastering(value):
+    allowed = {'type', 'target_lufs', 'true_peak_dbtp', 'mode', 'clear'}
+    if (not isinstance(value, dict) or value.get('type') != 'audio_mastering'
+            or not {'type'} < set(value) <= allowed):
+        raise EditValidationError(
+            'invalid_edit',
+            'Supply audio_mastering with target_lufs/true_peak_dbtp/mode, or clear: true only.',
+        )
+    if 'clear' in value:
+        if value['clear'] is not True or set(value) != {'type', 'clear'}:
+            raise EditValidationError(
+                'invalid_edit',
+                'Use clear: true alone to remove saved audio_mix.mastering.',
+                'operation.clear',
+            )
+        return {'clear': True}
+    patch = {}
+    if 'target_lufs' in value:
+        t = value['target_lufs']
+        if (type(t) not in (int, float) or not math.isfinite(t)
+                or not AUDIO_MASTERING_TARGET_MIN_LUFS <= t <= AUDIO_MASTERING_TARGET_MAX_LUFS):
+            raise EditValidationError(
+                'invalid_edit',
+                f'Use finite target_lufs from {AUDIO_MASTERING_TARGET_MIN_LUFS:g} through {AUDIO_MASTERING_TARGET_MAX_LUFS:g} LUFS.',
+                'operation.target_lufs',
+            )
+        patch['target_lufs'] = 0.0 if type(t) is float and t == 0 else t
+    if 'true_peak_dbtp' in value:
+        tp = value['true_peak_dbtp']
+        if (type(tp) not in (int, float) or not math.isfinite(tp)
+                or not AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP <= tp <= AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP):
+            raise EditValidationError(
+                'invalid_edit',
+                f'Use finite true_peak_dbtp from {AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP:g} through {AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP:g} dBTP.',
+                'operation.true_peak_dbtp',
+            )
+        patch['true_peak_dbtp'] = 0.0 if type(tp) is float and tp == 0 else tp
+    if 'mode' in value:
+        m = value['mode']
+        if not isinstance(m, str) or m not in AUDIO_MASTERING_MODES:
+            raise EditValidationError(
+                'invalid_edit',
+                f"Use mode from: {', '.join(AUDIO_MASTERING_MODES)}.",
+                'operation.mode',
+            )
+        patch['mode'] = m
+    return patch
 
 
 def _validate_track_ms_bounds(at_ms, source_from_ms, source_to_ms, fade_in_ms, fade_out_ms,
@@ -493,8 +554,38 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             mix['tracks'].pop(idx)
             candidate = set_audio_mix(spec, mix)
             candidate = append_revision(spec, candidate, 'audio remove')
+        elif kind == 'audio_mastering':
+            parsed = parse_audio_mastering(operation)
+            mix = copy.deepcopy(spec['audio_mix'])
+            if parsed.get('clear') is True:
+                mix.pop('mastering', None)
+            else:
+                existing = mix.get('mastering')
+                if isinstance(existing, dict):
+                    updated = copy.deepcopy(existing)
+                else:
+                    if 'target_lufs' not in parsed:
+                        raise EditValidationError(
+                            'invalid_edit',
+                            'target_lufs is required when setting audio_mix.mastering for the first time.',
+                            'operation.target_lufs',
+                        )
+                    updated = {
+                        'target_lufs': parsed['target_lufs'],
+                        'true_peak_dbtp': AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP,
+                        'mode': AUDIO_MASTERING_DEFAULT_MODE,
+                    }
+                for field_key in ('target_lufs', 'true_peak_dbtp', 'mode'):
+                    if field_key in parsed:
+                        updated[field_key] = parsed[field_key]
+                mix['mastering'] = updated
+            if mix == spec['audio_mix']:
+                candidate = copy.deepcopy(spec)
+            else:
+                candidate = set_audio_mix(spec, mix)
+                candidate = append_revision(spec, candidate, 'audio mastering')
         else:
-            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, audio_source, audio_track_add, audio_track_update, audio_track_remove.')
+            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, audio_source, audio_mastering, audio_track_add, audio_track_update, audio_track_remove.')
         changes = candidate != spec
         validate_spec(candidate)
         result.update(changes=changes, changed_fields=[f for f in REVISION_FIELDS if spec.get(f) != candidate.get(f)],

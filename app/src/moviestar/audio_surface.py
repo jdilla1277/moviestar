@@ -32,9 +32,17 @@ AUDIO_DUCKING_PRESETS = {
 }
 AUDIO_GAIN_MIN_DB = -60.0
 AUDIO_GAIN_MAX_DB = 24.0
+AUDIO_MASTERING_MODES = ("linear", "dynamic")
+AUDIO_MASTERING_TARGET_MIN_LUFS = -70.0
+AUDIO_MASTERING_TARGET_MAX_LUFS = -5.0
+AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP = -9.0
+AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP = 0.0
+AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP = -1.5
+AUDIO_MASTERING_DEFAULT_MODE = "linear"
 
 _DOCUMENT_KEYS = {"version", "audio_mix", "_examples"}
-_MIX_KEYS = {"source_audio", "tracks"}
+_MIX_KEYS = {"source_audio", "tracks", "mastering"}
+_MASTERING_KEYS = {"target_lufs", "true_peak_dbtp", "mode"}
 _SOURCE_KEYS = {"muted", "gain_db", "fade_in", "fade_out"}
 _TRACK_KEY_ORDER = (
     "id",
@@ -72,6 +80,18 @@ def default_audio_mix() -> dict:
         },
         "tracks": [],
     }
+
+
+def audio_mix_has_layer_edits(audio_mix: dict | None) -> bool:
+    """Return True when source_audio or tracks differ from the default mix."""
+    if not isinstance(audio_mix, dict):
+        return False
+    defaults = default_audio_mix()
+    return (
+        bool(audio_mix.get("tracks"))
+        or audio_mix.get("source_audio", defaults["source_audio"])
+        != defaults["source_audio"]
+    )
 
 
 def audio_document_examples() -> dict:
@@ -206,6 +226,58 @@ def _source_audio(
         "gain_db": 0.0 if gain is None else gain,
         "fade_in": 0.0 if fade_in is None else fade_in,
         "fade_out": 0.0 if fade_out is None else fade_out,
+    }
+
+
+def _mastering(
+    raw: object, errors: list[dict[str, str]]
+) -> dict | None:
+    if raw is None:
+        return None
+    path = "audio_mix.mastering"
+    if not isinstance(raw, dict):
+        errors.append(_item(path, "must be an object or null"))
+        return None
+    _unknown_keys(raw, _MASTERING_KEYS, path, errors)
+    if "target_lufs" not in raw or raw.get("target_lufs") is None:
+        errors.append(_item(f"{path}.target_lufs", "is required"))
+        target = None
+    else:
+        target = _number(
+            raw.get("target_lufs"),
+            f"{path}.target_lufs",
+            errors,
+            minimum=AUDIO_MASTERING_TARGET_MIN_LUFS,
+            maximum=AUDIO_MASTERING_TARGET_MAX_LUFS,
+        )
+    true_peak_raw = raw.get("true_peak_dbtp")
+    if true_peak_raw is None:
+        true_peak = AUDIO_MASTERING_DEFAULT_TRUE_PEAK_DBTP
+    else:
+        true_peak = _number(
+            true_peak_raw,
+            f"{path}.true_peak_dbtp",
+            errors,
+            minimum=AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+            maximum=AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+        )
+    mode_raw = raw.get("mode", AUDIO_MASTERING_DEFAULT_MODE)
+    if mode_raw not in AUDIO_MASTERING_MODES:
+        errors.append(
+            _item(
+                f"{path}.mode",
+                f"must be one of: {', '.join(AUDIO_MASTERING_MODES)}",
+            )
+        )
+        mode = None
+    else:
+        mode = str(mode_raw)
+    if target is None or true_peak is None or mode is None:
+        return None
+    return {
+        "target_lufs": target,
+        "true_peak_dbtp": true_peak,
+        "mode": mode,
     }
 
 
@@ -543,6 +615,7 @@ def normalize_audio_document(
         raise AudioSurfaceValidationError(errors)
     _unknown_keys(raw_mix, _MIX_KEYS, "audio_mix", errors)
     source = _source_audio(raw_mix.get("source_audio", {}), result_duration, errors)
+    mastering = _mastering(raw_mix.get("mastering"), errors)
     raw_tracks = raw_mix.get("tracks")
     if not isinstance(raw_tracks, list):
         errors.append(_item("audio_mix.tracks", "must be an array"))
@@ -574,7 +647,10 @@ def normalize_audio_document(
         raise AudioSurfaceValidationError(errors)
     for track in tracks:
         track.pop("_document_index", None)
-    return {"source_audio": source, "tracks": tracks}
+    resolved: dict = {"source_audio": source, "tracks": tracks}
+    if mastering is not None:
+        resolved["mastering"] = mastering
+    return resolved
 
 
 def resolve_audio_mix(
@@ -609,13 +685,16 @@ def editable_audio_document(audio_mix: dict) -> dict:
         if editable.get("ducking") is not None:
             editable["ducking"].pop("resolved", None)
         tracks.append(editable)
+    mix_payload: dict = {
+        "source_audio": copy.deepcopy(audio_mix.get("source_audio")),
+        "tracks": tracks,
+    }
+    if audio_mix.get("mastering") is not None:
+        mix_payload["mastering"] = copy.deepcopy(audio_mix["mastering"])
     return {
         "version": AUDIO_DOCUMENT_VERSION,
         "_examples": audio_document_examples(),
-        "audio_mix": {
-            "source_audio": copy.deepcopy(audio_mix.get("source_audio")),
-            "tracks": tracks,
-        },
+        "audio_mix": mix_payload,
     }
 
 
@@ -626,7 +705,7 @@ def persisted_audio_mix(resolved_audio_mix: dict) -> dict:
 
 def audio_mix_summary(audio_mix: dict) -> dict:
     tracks = copy.deepcopy(audio_mix.get("tracks") or [])
-    return {
+    summary: dict = {
         "source_audio": copy.deepcopy(
             audio_mix.get("source_audio") or default_audio_mix()["source_audio"]
         ),
@@ -635,3 +714,6 @@ def audio_mix_summary(audio_mix: dict) -> dict:
         "tracks": tracks,
         "ducked_tracks_count": sum(bool(track.get("ducking")) for track in tracks),
     }
+    if audio_mix.get("mastering") is not None:
+        summary["mastering"] = copy.deepcopy(audio_mix["mastering"])
+    return summary

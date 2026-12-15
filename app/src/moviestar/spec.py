@@ -64,6 +64,11 @@ from moviestar.audio_surface import (
     AUDIO_GAIN_MAX_DB,
     AUDIO_GAIN_MIN_DB,
     AUDIO_KINDS,
+    AUDIO_MASTERING_MODES,
+    AUDIO_MASTERING_TARGET_MAX_LUFS,
+    AUDIO_MASTERING_TARGET_MIN_LUFS,
+    AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+    AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
     default_audio_mix,
 )
 from moviestar.timecodes import format_timecode
@@ -659,6 +664,37 @@ def _validate_audio_mix(audio_mix, where: str = "audio_mix") -> None:
     )
     for field in ("fade_in", "fade_out"):
         _validate_audio_number(source[field], f"{source_where}.{field}", minimum=0)
+
+    if "mastering" in audio_mix and audio_mix["mastering"] is not None:
+        mastering = audio_mix["mastering"]
+        mastering_where = f"{where}.mastering"
+        if not isinstance(mastering, dict):
+            raise SpecValidationError(f"{mastering_where}: must be an object or null")
+        allowed_mastering = {"target_lufs", "true_peak_dbtp", "mode"}
+        unknown = [key for key in mastering if key not in allowed_mastering]
+        if unknown:
+            raise SpecValidationError(
+                f"{mastering_where}.{unknown[0]}: unknown field"
+            )
+        for field in ("target_lufs", "true_peak_dbtp", "mode"):
+            _require_field(mastering, field, mastering_where)
+        _validate_audio_number(
+            mastering["target_lufs"],
+            f"{mastering_where}.target_lufs",
+            minimum=AUDIO_MASTERING_TARGET_MIN_LUFS,
+            maximum=AUDIO_MASTERING_TARGET_MAX_LUFS,
+        )
+        _validate_audio_number(
+            mastering["true_peak_dbtp"],
+            f"{mastering_where}.true_peak_dbtp",
+            minimum=AUDIO_MASTERING_TRUE_PEAK_MIN_DBTP,
+            maximum=AUDIO_MASTERING_TRUE_PEAK_MAX_DBTP,
+        )
+        if mastering["mode"] not in AUDIO_MASTERING_MODES:
+            raise SpecValidationError(
+                f"{mastering_where}.mode: must be one of "
+                f"{', '.join(AUDIO_MASTERING_MODES)}"
+            )
 
     tracks = audio_mix["tracks"]
     if not isinstance(tracks, list):
