@@ -130,9 +130,41 @@ def _capabilities(command: str, endpoint: str, credential: str) -> dict:
     operations = body.get("operations")
     if not isinstance(operations, list) or not all(isinstance(item, str) for item in operations) or body.get("project_access") != "owner_only":
         _fail(command, "invalid_response", "The service returned incomplete Cloud capabilities. Retry later.")
-    fields = ("contract_version", "operations", "scopes", "project_access", "limits", "source_uploads_enabled",
-              "source_imports_enabled", "media_processing_enabled", "saved_edits_enabled", "transcript_imports_enabled",
-              "edit_formats", "source_formats", "transcript_formats", "retention", "project_access_scope", "project_sharing", "received_invitations", "recipient_leave", "asset_sharing", "project_assets", "asset_import", "asset_activity", "editing", "rendering", "project_transcripts")
+    fields = (
+        "contract_version",
+        "operations",
+        "scopes",
+        "project_access",
+        "limits",
+        "source_uploads_enabled",
+        "source_imports_enabled",
+        "media_processing_enabled",
+        "saved_edits_enabled",
+        "transcript_imports_enabled",
+        "edit_formats",
+        "source_formats",
+        "transcript_formats",
+        "retention",
+        "project_access_scope",
+        "project_sharing",
+        "received_invitations",
+        "recipient_leave",
+        "asset_sharing",
+        "project_assets",
+        "source_validation",
+        "asset_import",
+        "asset_probe",
+        "asset_screenshot",
+        "asset_storyboard",
+        "asset_inspect",
+        "asset_skim",
+        "asset_watch",
+        "asset_activity",
+        "editing",
+        "rendering",
+        "audio_inspection",
+        "project_transcripts",
+    )
     return {name: body[name] for name in fields if name in body}
 
 

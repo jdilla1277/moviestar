@@ -112,6 +112,34 @@ def test_capabilities_preserve_render_profile_discovery(remote,monkeypatch):
     assert result.exit_code==0,result.output
     assert json.loads(result.stdout)['rendering']==capability['rendering']
 
+def test_capabilities_preserve_source_and_asset_inspection_worker_liveness_blocks(remote,monkeypatch):
+    blocks={
+        'source_validation':{'contract_version':'cloud-source-validation-v1','available':True,'submission_configured':True,'submission_available':True,'unavailable_reason':None},
+        'asset_import':{'contract_version':'asset-import-v1','available':True,'submission_available':True,'unavailable_reason':None},
+        'asset_probe':{'contract_version':'asset-probe-v1','available':True,'submission_available':True,'loudness_available':True,'unavailable_reason':None},
+        'asset_screenshot':{'contract_version':'asset-screenshot-v1','available':True,'submission_available':True,'ocr_available':False,'ocr_unavailable_reason':'ocr_worker_unavailable'},
+        'asset_storyboard':{'contract_version':'asset-storyboard-v1','available':True,'submission_available':True,'unavailable_reason':None},
+        'asset_inspect':{'contract_version':'asset-inspect-v1','available':True,'submission_available':True,'ocr_available':True,'ocr_unavailable_reason':None},
+        'asset_skim':{'contract_version':'asset-skim-v1','available':True,'submission_available':False,'unavailable_reason':'worker_unavailable'},
+        'asset_watch':{'contract_version':'asset-watch-v1','available':True,'submission_available':True,'unavailable_reason':None},
+        'asset_activity':{'contract_version':'asset-visual-activity-v1','available':True,'submission_configured':True,'submission_available':True,'unavailable_reason':None},
+        'audio_inspection':{'contract_version':'personal-audio-inspection-1','available':True,'submission_available':False,'unavailable_reason':'worker_unavailable'},
+    }
+    capability={
+        'contract_version':'m33.3-personal-projects-1',
+        'project_access':'owner_only',
+        'operations':['projects:read'],
+        **blocks,
+        'unallowlisted_internal_field':{'secret':True},
+    }
+    monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(200,capability))
+    result=CliRunner().invoke(cli,['cloud','capabilities'])
+    assert result.exit_code==0,result.output
+    parsed=json.loads(result.stdout)
+    for key,expected in blocks.items():
+        assert parsed.get(key)==expected,f'missing or mismatched capability block: {key}'
+    assert 'unallowlisted_internal_field' not in parsed
+
 @pytest.mark.parametrize('corrupt',[False,True])
 def test_download_checks_actual_bytes_and_never_forwards_account_credentials(tmp_path,corrupt):
     import hashlib
