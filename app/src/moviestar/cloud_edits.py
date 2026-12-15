@@ -21,7 +21,7 @@ from moviestar.audio_surface import (
 _CONTRACT = 'cloud-editing-v1'
 _HINTS = {
     'invalid_request': 'Use a project UUID and a JSON request with contract_version, expected_base_revision and operation only (at most 4096 bytes).',
-    'edits_unavailable': 'Inspect cloud edits capabilities for the connected environment and operation readiness. Saving and rendering require separate account enrollment; unavailable saving does not imply validation is unavailable.',
+    'edits_unavailable': 'Inspect cloud capabilities for the connected environment and operation readiness. Cloud editing and rendering are in private preview (email hello@jdilla.xyz with subject "moviestar agentic preview access", or see /docs/cloud/roadmap); unavailable saving does not imply validation is unavailable.',
     'invalid_response': 'The service returned an incompatible edit response. Update the CLI or retry later.',
     'cloud_unavailable': 'The read or dry run could not be confirmed. No save was requested; retry the same read or validation.',
 }
@@ -53,14 +53,25 @@ def _capability(command, endpoint, credential, action):
     }
 
 
+_ALLOWED_ERRORS = {
+    'edits_unavailable', 'personal_cloud_unavailable', 'engine_unavailable', 'cloud_unavailable', 'credential_invalid',
+    'account_setup_required', 'account_consent_required', 'not_found', 'invalid_request', 'request_too_large',
+    'invalid_edit', 'unsupported_feature', 'unsupported_edit_state', 'unsupported_edit_inputs',
+    'edit_limit_exceeded', 'source_metadata_unavailable', 'revision_conflict', 'edit_inputs_changed',
+    'nothing_to_undo', 'idempotency_conflict', 'capacity_exceeded', 'edit_authority_withdrawn',
+    'engine_version_unavailable', 'preview_access_required',
+}
+
+
+def _valid_service_error(error):
+    return (isinstance(error, dict) and set(error) == {'code', 'message', 'details', 'retryable'}
+            and error['code'] in _ALLOWED_ERRORS and isinstance(error['message'], str)
+            and isinstance(error['details'], dict) and type(error['retryable']) is bool)
+
+
 def _service_error(body, **extra):
     error = body.get('error')
-    allowed = {'edits_unavailable', 'personal_cloud_unavailable', 'engine_unavailable', 'cloud_unavailable', 'credential_invalid',
-               'account_setup_required', 'account_consent_required', 'not_found', 'invalid_request', 'request_too_large',
-               'invalid_edit', 'unsupported_feature', 'unsupported_edit_state', 'unsupported_edit_inputs',
-               'edit_limit_exceeded', 'source_metadata_unavailable', 'revision_conflict', 'edit_inputs_changed', 'nothing_to_undo', 'idempotency_conflict', 'capacity_exceeded', 'edit_authority_withdrawn', 'engine_version_unavailable'}
-    if (isinstance(error, dict) and set(error) == {'code','message','details','retryable'} and error['code'] in allowed
-            and isinstance(error['message'], str) and isinstance(error['details'], dict) and type(error['retryable']) is bool):
+    if _valid_service_error(error):
         # Preserve the service's common error envelope across CLI/API/MCP.
         click.echo(json.dumps({**({'request_id':body['request_id']} if isinstance(body.get('request_id'),str) else {}), 'error':error,**extra}, indent=2))
         raise click.exceptions.Exit(1)
@@ -561,10 +572,12 @@ def register_edits(cloud):
         Audio operations {"type":"audio_source","gain_db":-6,"fade_in_ms":250,
         "fade_out_ms":250} (or muted:true/false) and {"type":"audio_mastering",
         "target_lufs":-14,"true_peak_dbtp":-1.5,"mode":"dynamic"} (or
-        {"type":"audio_mastering","clear":true}) require separate
-        service/account audio enrollment on one owned video. Layered track saves
-        (audio_track_add, audio_track_update, audio_track_remove) require
-        separate audio-track enrollment and attached ready owned audio references
+        {"type":"audio_mastering","clear":true}) require private preview access
+        for Cloud audio editing on one owned video (email hello@jdilla.xyz with
+        subject "moviestar agentic preview access", or see /docs/cloud/roadmap).
+        Layered track saves (audio_track_add, audio_track_update,
+        audio_track_remove) require private preview access for Cloud audio tracks
+        and attached ready owned audio references
         (up to 32 tracks, repeated assets, looping and speech ducking); scene
         attachment requires Cloud scene compositions and is not supported yet.
         Omitted settings and source routing stay unchanged.
@@ -633,6 +646,15 @@ def register_edits(cloud):
                 valid=status==200 and _confirmed_mutation(body,project,pending.key,proposal)
                 if not valid:
                     if status in (400,401,403,404,409,413,422,429,503) and isinstance(body.get('error'),dict):
+                        error = body['error']
+                        if (status == 403 and _valid_service_error(error)
+                                and error['code'] == 'preview_access_required' and not pending.recovering):
+                            extra = {}
+                            try:
+                                pending.resolve()
+                            except CreationStateError:
+                                extra['recovery_warning'] = 'The service rejected this request as private preview, but local pending state could not be cleared.'
+                            _service_error(body, **extra)
                         # Retain pending state on rejection too: retry may have
                         # discovered withdrawal after an earlier successful commit.
                         _service_error(body,recovery={'idempotency_key':pending.key,'request_retained':True,'command':['moviestar','cloud','edits','apply',project,'--recover']})

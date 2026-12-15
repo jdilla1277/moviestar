@@ -23,13 +23,17 @@ def fail(code,message,**fields):
     raise click.exceptions.Exit(1)
 
 
+def _valid_error(error):
+    return (isinstance(error,dict) and set(error)=={'code','message','details','retryable'}
+            and isinstance(error['code'],str) and isinstance(error['message'],str)
+            and isinstance(error['details'],dict) and type(error['retryable']) is bool)
+
+
 def checked(status,body,**fields):
     if status in (200,202):
         return
     error=body.get('error')
-    if (isinstance(error,dict) and set(error)=={'code','message','details','retryable'}
-            and isinstance(error['code'],str) and isinstance(error['message'],str)
-            and isinstance(error['details'],dict) and type(error['retryable']) is bool):
+    if _valid_error(error):
         click.echo(json.dumps({'error':error,**({'request_id':body['request_id']} if isinstance(body.get('request_id'),str) else {}),**fields},indent=2));raise click.exceptions.Exit(1)
     fail('renders_unavailable','Reopen the same IDs; no new render was requested.',**fields)
 
@@ -231,15 +235,16 @@ def register_renders(cloud):
 
         Both render this exact revision without changing its spec or undo journal.
         Final matches local export with x264; no preview approval is inferred.
-        Separately enrolled workers honor saved source gain/mute/fades, saved
+        Cloud preview workers honor saved source gain/mute/fades, saved
         audio_mix.mastering (linear or dynamic loudness normalization, with
         independent final_encoded_aac loudness_normalization verification on the
         finished MP4), and up to 32 fixed-time layered audio tracks (repeated
         assets, gain, mute, source trim, fades, looping and speech ducking). No
         mix or mastering override is accepted here; change and save the edit
         before rendering.
-        Inspect cloud edits capabilities for this environment, account enrollment
-        and resource profile. Qualified version-2 profiles have no separate
+        Inspect cloud capabilities for this environment, private preview access
+        (email hello@jdilla.xyz with subject "moviestar agentic preview access",
+        or see /docs/cloud/roadmap), and resource profile. Qualified version-2 profiles have no separate
         thirty-second cutoff; processing/output ceilings scale with duration.
         Qualified version-3 profiles use remaining account processing/output
         allowance without extra editing size or duration ceilings. Actual output
@@ -264,7 +269,15 @@ def register_renders(cloud):
                 if status not in (200,202):
                     if status==0 or status>=500:
                         fail('submission_unconfirmed','The outcome is unknown. Retry this exact command/key to recover the original job.',idempotency_key=pending.key,recovery_command=recovery)
-                    if isinstance(body.get('error'),dict) and body['error'].get('code')=='idempotency_conflict':
+                    error=body.get('error')
+                    if status==403 and _valid_error(error) and error['code']=='preview_access_required' and not pending.recovering:
+                        extra={}
+                        try:
+                            pending.resolve()
+                        except CreationStateError:
+                            extra['recovery_warning']='The service rejected this request as private preview, but local pending state could not be cleared.'
+                        checked(status,body,**extra)
+                    if isinstance(error,dict) and error.get('code')=='idempotency_conflict':
                         checked(status,body,idempotency_key=pending.key,
                                 hint='Recover the original project/revision/kind/key. Use a new key only to deliberately request different work.')
                     checked(status,body,idempotency_key=pending.key,recovery_command=recovery)

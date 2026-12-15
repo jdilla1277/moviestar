@@ -998,3 +998,74 @@ def test_cloud_audio_inspect_mastering_inherited_dry_run_and_float_precision(tmp
         assert json.loads(ok_solo_inh.output)['files_saved'] is True
     finally:
         server.shutdown()
+
+
+def test_cloud_audio_inspect_preview_access_required_clears_fresh_pending_and_preserves_recovery(tmp_path):
+    preview_error = {
+        'code': 'preview_access_required',
+        'message': 'Cloud audio inspection is in private preview. Email hello@jdilla.xyz with subject "moviestar agentic preview access".',
+        'details': {'state': 'preview', 'operation': 'audio_inspection', 'roadmap_url': '/docs/cloud/roadmap'},
+        'retryable': False,
+    }
+    keys = []
+    responses = [
+        (403, {'error': preview_error, 'request_id': 'req-audio-fresh'}),
+        (503, {'error': {'code': 'audio_inspection_unavailable', 'message': 'temp', 'details': {}, 'retryable': True}}),
+        (403, {'error': preview_error, 'request_id': 'req-audio-recover'}),
+    ]
+
+    def handle(method, path, headers, raw):
+        assert path == f'/api/v1/account/cloud/projects/{PROJECT}/audio-inspections'
+        keys.append(headers.get('Idempotency-Key'))
+        status, payload = responses.pop(0)
+        return status, {'Content-Type': 'application/json'}, json.dumps(payload).encode()
+
+    server, base = _start_server(handle)
+    try:
+        runner = CliRunner()
+        env = {**_env(tmp_path, base), 'MOVIESTAR_ACCOUNT_STATE': str(tmp_path / 'account.json')}
+
+        # Help text documents private preview access without operator jargon.
+        help_text = ' '.join(runner.invoke(cli, ['cloud', 'audio', 'inspect', '--help']).output.split())
+        assert 'hello@jdilla.xyz' in help_text and 'moviestar agentic preview access' in help_text
+        assert '/docs/cloud/roadmap' in help_text
+
+        # Fresh call: 403 preview_access_required resolves local pending state and omits retry fields.
+        first = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14'],
+            env=env,
+        )
+        assert first.exit_code == 1
+        first_body = json.loads(first.output)
+        assert first_body['error'] == preview_error and first_body['request_id'] == 'req-audio-fresh'
+        assert 'recovery_command' not in first_body and 'recovery' not in first_body and 'idempotency_key' not in first_body
+        record_file = next((tmp_path / 'cloud-project-requests').rglob('*.json'))
+        assert json.loads(record_file.read_text())['state'] == 'resolved'
+
+        # Subsequent call gets a fresh key; 503 leaves it pending.
+        second = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14'],
+            env=env,
+        )
+        assert second.exit_code == 1
+        assert json.loads(second.output)['error']['code'] == 'submission_unconfirmed'
+        assert keys[1] != keys[0]
+        assert json.loads(record_file.read_text())['state'] == 'pending'
+
+        # Recovering call receiving 403 preview_access_required preserves pending state and recovery_command.
+        third = runner.invoke(
+            cli,
+            ['cloud', 'audio', 'inspect', PROJECT, '--revision', REVISION, '--from', '12', '--to', '14'],
+            env=env,
+        )
+        assert third.exit_code == 1
+        third_body = json.loads(third.output)
+        assert third_body['error'] == preview_error and third_body['request_id'] == 'req-audio-recover'
+        assert keys[2] == keys[1]
+        assert third_body['idempotency_key'] == keys[1]
+        assert f'--idempotency-key {keys[1]}' in third_body['recovery_command']
+        assert json.loads(record_file.read_text())['state'] == 'pending'
+    finally:
+        server.shutdown()

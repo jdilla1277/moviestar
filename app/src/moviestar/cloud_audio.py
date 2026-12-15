@@ -47,13 +47,17 @@ def fail(code, message, **fields):
     raise click.exceptions.Exit(1)
 
 
+def _valid_error(error):
+    return (isinstance(error, dict) and set(error) == {'code', 'message', 'details', 'retryable'}
+            and isinstance(error['code'], str) and isinstance(error['message'], str)
+            and isinstance(error['details'], dict) and type(error['retryable']) is bool)
+
+
 def checked(status, body, **fields):
     if status in (200, 202):
         return
     error = body.get('error')
-    if (isinstance(error, dict) and set(error) == {'code', 'message', 'details', 'retryable'}
-            and isinstance(error['code'], str) and isinstance(error['message'], str)
-            and isinstance(error['details'], dict) and type(error['retryable']) is bool):
+    if _valid_error(error):
         click.echo(json.dumps({
             'error': error,
             **({'request_id': body['request_id']} if isinstance(body.get('request_id'), str) else {}),
@@ -392,7 +396,9 @@ def register_audio(cloud):
 
         Use --dry-run to validate the exact revision, window, optional --solo
         layer, and mastering options with zero bytes, jobs or usage
-        reservations. Real submissions return a durable job; poll and download
+        reservations. Real submissions are in private preview (email
+        hello@jdilla.xyz with subject "moviestar agentic preview access", or
+        see /docs/cloud/roadmap) and return a durable job; poll and download
         with 'moviestar cloud audio inspect-show PROJECT JOB'. After an
         uncertain reply, repeat the identical command/key.
         """
@@ -497,7 +503,15 @@ def register_audio(cloud):
                         fail('submission_unconfirmed',
                              'The outcome is unknown. Retry this exact command/key to recover the original audio inspection job.',
                              idempotency_key=pending.key, recovery_command=recovery)
-                    if isinstance(body.get('error'), dict) and body['error'].get('code') == 'idempotency_conflict':
+                    error = body.get('error')
+                    if status == 403 and _valid_error(error) and error['code'] == 'preview_access_required' and not pending.recovering:
+                        extra = {}
+                        try:
+                            pending.resolve()
+                        except CreationStateError:
+                            extra['recovery_warning'] = 'The service rejected this request as private preview, but local pending state could not be cleared.'
+                        checked(status, body, **extra)
+                    if isinstance(error, dict) and error.get('code') == 'idempotency_conflict':
                         checked(status, body, idempotency_key=pending.key,
                                 hint='Recover the original project/revision/window/solo/mastering options/key. Use a new key only to deliberately request different work.')
                     checked(status, body, idempotency_key=pending.key, recovery_command=recovery)
