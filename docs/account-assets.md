@@ -285,3 +285,25 @@ The service's scheduled cleanup also retries pending work when enabled.
 
 Deletion currently applies to ready originals. Pending or incomplete uploads
 return `asset_not_ready`; continue the existing upload recovery flow first.
+
+## Import a private original from a signed URL
+
+On a service advertising `asset_import.submission_available` in
+`moviestar cloud capabilities`, use a direct HTTPS download URL on port 443.
+Redirects and pages that require a login are unsupported. Moviestar copies
+the original into account storage and counts it toward your allowance.
+
+```sh
+printf '%s\n' "$SIGNED_URL" | moviestar cloud assets import - --filename recording.mp4 --no-wait
+moviestar cloud assets import-show "$JOB_ID"
+```
+
+Pass the URL as the first argument or pipe it through stdin with `-` to keep
+it out of command history and process listings. Use `--display-name` for a
+library label. Save the retry key and job ID printed on stderr. The default
+`--wait` polls for up to 300 seconds. A local `--timeout` leaves the Cloud
+job running. Use the returned `job.asset_id` once the job succeeds.
+
+To recover a lost submission response, repeat the same arguments with
+`--idempotency-key` and the original key. A fresh URL after
+`source_url_expired` requires a new key. Reopening a job never imports it again.

@@ -316,6 +316,7 @@ from moviestar.subscribe import subscribe as subscribe_command
 from moviestar.account import account as account_command
 from moviestar.cloud import cloud as cloud_command
 from moviestar.cloud_asset_upload import register_asset_upload
+from moviestar.cloud_asset_import import register_asset_import
 from moviestar.incoming import shared as shared_command
 from moviestar.upload import upload as upload_command
 from moviestar.sharing import (
@@ -1412,6 +1413,7 @@ cli.add_command(subscribe_command)
 cli.add_command(feedback)
 cli.add_command(account_command)
 register_asset_upload(cloud_command)
+register_asset_import(cloud_command)
 cli.add_command(cloud_command)
 cli.add_command(shared_command)
 cli.add_command(upload_command)

@@ -115,6 +115,7 @@ def test_capabilities_preserve_render_profile_discovery(remote,monkeypatch):
 def test_capabilities_preserve_source_and_asset_inspection_worker_liveness_blocks(remote,monkeypatch):
     blocks={
         'source_validation':{'contract_version':'cloud-source-validation-v1','available':True,'submission_configured':True,'submission_available':True,'unavailable_reason':None},
+        'asset_import':{'contract_version':'asset-import-v1','available':True,'submission_available':True,'unavailable_reason':None},
         'asset_probe':{'contract_version':'asset-probe-v1','available':True,'submission_available':True,'loudness_available':True,'unavailable_reason':None},
         'asset_screenshot':{'contract_version':'asset-screenshot-v1','available':True,'submission_available':True,'ocr_available':False,'ocr_unavailable_reason':'ocr_worker_unavailable'},
         'asset_storyboard':{'contract_version':'asset-storyboard-v1','available':True,'submission_available':True,'unavailable_reason':None},

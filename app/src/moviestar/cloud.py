@@ -152,6 +152,7 @@ def _capabilities(command: str, endpoint: str, credential: str) -> dict:
         "asset_sharing",
         "project_assets",
         "source_validation",
+        "asset_import",
         "asset_probe",
         "asset_screenshot",
         "asset_storyboard",
