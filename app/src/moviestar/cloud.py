@@ -164,6 +164,7 @@ def _capabilities(command: str, endpoint: str, credential: str) -> dict:
         "rendering",
         "audio_inspection",
         "project_transcripts",
+        "coming_soon",
     )
     return {name: body[name] for name in fields if name in body}
 

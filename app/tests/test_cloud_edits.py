@@ -356,9 +356,15 @@ def test_audio_projection_accepts_real_capped_engine_journal(remote,tmp_path,dep
 
 
 
-def test_apply_help_names_separate_audio_enrollment_and_no_render():
+def test_apply_help_names_private_preview_audio_and_no_render():
+    from moviestar.cloud_edits import _HINTS
     text=' '.join(CliRunner().invoke(cli,['cloud','edits','apply','--help']).output.split())
-    assert 'audio_source' in text and 'enrollment' in text and 'without rendering' in text
+    assert 'audio_source' in text and 'private preview' in text.lower() and 'without rendering' in text
+    assert 'hello@jdilla.xyz' in text and 'moviestar agentic preview access' in text and '/docs/cloud/roadmap' in text
+    assert 'enrollment' not in text.lower()
+    assert 'hello@jdilla.xyz' in _HINTS['edits_unavailable']
+    assert '/docs/cloud/roadmap' in _HINTS['edits_unavailable']
+    assert 'account enrollment' not in _HINTS['edits_unavailable'].lower()
 
 
 def test_audio_save_confirmation_requires_matching_readback_not_just_status():
@@ -671,3 +677,59 @@ def test_audio_mastering_validate_confirm_show_and_tamper_rejection(remote, tmp_
                'verification':{'format':'cloud-edit-state-proof-1','saved_state':'read_back_match'},
                'effects':{'saved_revisions':1,'activity_events':1,'processing_jobs':0,'customer_usage':0}}
     assert not _confirmed_mutation(bad_clr, P, 'mk-bad', clr_req)
+
+
+def test_apply_preview_access_required_passes_through_clears_fresh_pending_and_preserves_recovery(remote, tmp_path, monkeypatch):
+    from moviestar import cloud_creation_state
+    monkeypatch.setattr(cloud_creation_state, '_account_state_path', lambda: tmp_path / 'account.json')
+    _, _, capability = remote
+    preview_error = {
+        'code': 'preview_access_required',
+        'message': 'Cloud editing is in private preview. Use watch or email hello@jdilla.xyz with subject "moviestar agentic preview access".',
+        'details': {'state': 'preview', 'operation': 'trim', 'roadmap_url': '/docs/cloud/roadmap'},
+        'retryable': False,
+    }
+    first_req = tmp_path / 'trim1.json'
+    first_req.write_text(json.dumps(REQUEST))
+    second_req = tmp_path / 'trim2.json'
+    second_req.write_text(json.dumps({**REQUEST, 'operation': {**REQUEST['operation'], 'from_ms': 1000, 'to_ms': 5000}}))
+    writes = []
+    outcomes = [
+        (403, {'error': preview_error, 'request_id': 'req-edit-fresh'}),
+        (0, {}),
+        (403, {'error': preview_error, 'request_id': 'req-edit-recover'}),
+    ]
+
+    def request(url, credential, **kwargs):
+        if url.endswith('/capabilities'):
+            return 200, capability
+        writes.append(kwargs)
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(cloud, '_request', request)
+    runner = CliRunner()
+
+    # Fresh apply: 403 preview_access_required passes through cleanly, clears pending state, and omits recovery.
+    first = runner.invoke(cli, ['cloud', 'edits', 'apply', P, '--request', str(first_req)])
+    assert first.exit_code == 1
+    body = json.loads(first.output)
+    assert body['error'] == preview_error and body['request_id'] == 'req-edit-fresh'
+    assert 'recovery' not in body and 'recovery_command' not in body
+    record_file = next((tmp_path / 'cloud-edit-requests').rglob('*.json'))
+    assert json.loads(record_file.read_text())['state'] == 'resolved'
+
+    # Subsequent different apply is NOT wedged and creates a new pending record on lost reply.
+    second = runner.invoke(cli, ['cloud', 'edits', 'apply', P, '--request', str(second_req)])
+    assert second.exit_code == 1
+    assert json.loads(second.output)['error']['code'] == 'mutation_unconfirmed'
+    assert len(writes) == 2 and writes[1]['key'] != writes[0]['key']
+    assert json.loads(record_file.read_text())['state'] == 'pending'
+
+    # Recovering apply receiving 403 preview_access_required preserves pending state and recovery block.
+    third = runner.invoke(cli, ['cloud', 'edits', 'apply', P, '--recover'])
+    assert third.exit_code == 1
+    third_body = json.loads(third.output)
+    assert third_body['error'] == preview_error and third_body['request_id'] == 'req-edit-recover'
+    assert third_body['recovery']['idempotency_key'] == writes[1]['key']
+    assert third_body['recovery']['request_retained'] is True
+    assert json.loads(record_file.read_text())['state'] == 'pending'

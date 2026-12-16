@@ -331,3 +331,74 @@ def test_mastered_job_and_artifact_loudness_validation(remote,monkeypatch):
 def test_render_help_mentions_mastering_and_layered_tracks():
     text=' '.join(CliRunner().invoke(cli,['cloud','renders','submit','--help']).output.split())
     assert 'audio_mix.mastering' in text and 'final_encoded_aac' in text and '32' in text
+    assert 'hello@jdilla.xyz' in text and 'moviestar agentic preview access' in text
+    assert '/docs/cloud/roadmap' in text and 'account enrollment' not in text.lower()
+
+
+def test_cloud_capabilities_preserves_coming_soon_block(remote,monkeypatch):
+    coming_soon={
+        'concat':{'state':'coming_soon','roadmap_url':'/docs/cloud/roadmap'},
+        'cloud_asr_and_find':{'state':'coming_soon','roadmap_url':'/docs/cloud/roadmap'},
+    }
+    capability={
+        'contract_version':'m33.3-personal-projects-1',
+        'project_access':'owner_only',
+        'operations':['projects:read'],
+        'coming_soon':coming_soon,
+        'unallowlisted_internal_field':{'secret':True},
+    }
+    monkeypatch.setattr(cloud,'_request',lambda *a,**kw:(200,capability))
+    result=CliRunner().invoke(cli,['cloud','capabilities'])
+    assert result.exit_code==0,result.output
+    parsed=json.loads(result.stdout)
+    assert parsed.get('coming_soon')==coming_soon
+    assert 'unallowlisted_internal_field' not in parsed
+
+
+def test_render_submit_preview_access_required_clears_fresh_pending_and_preserves_recovery(remote,tmp_path,monkeypatch):
+    from moviestar import cloud_creation_state
+    monkeypatch.setattr(cloud_creation_state,'_account_state_path',lambda:tmp_path/'account.json')
+    preview_error={
+        'code':'preview_access_required',
+        'message':'Cloud rendering is in private preview. Use watch or email hello@jdilla.xyz with subject "moviestar agentic preview access".',
+        'details':{'state':'preview','operation':'render_preview','roadmap_url':'/docs/cloud/roadmap'},
+        'retryable':False,
+    }
+    keys=[]
+    responses=[
+        (403,{'error':preview_error,'request_id':'req-fresh'}),
+        (503,{'error':{'code':'renders_unavailable','message':'temp','details':{},'retryable':True}}),
+        (403,{'error':preview_error,'request_id':'req-recover'}),
+    ]
+    def request(url,credential,**kwargs):
+        keys.append(kwargs.get('key'))
+        return responses.pop(0)
+    monkeypatch.setattr(cloud,'_request',request)
+    runner=CliRunner()
+
+    # Fresh submission: 403 preview_access_required resolves local pending state and omits retry recovery fields.
+    first=runner.invoke(cli,['cloud','renders','submit',P,'--revision',R,'--kind','preview'])
+    assert first.exit_code==1
+    body=json.loads(first.stdout)
+    assert body['error']==preview_error and body['request_id']=='req-fresh'
+    assert 'recovery_command' not in body and 'recovery' not in body and 'idempotency_key' not in body
+    record_file=next((tmp_path/'cloud-project-requests').rglob('*.json'))
+    assert json.loads(record_file.read_text())['state']=='resolved'
+
+    # Next submission starts cleanly with a brand-new idempotency key; 503 leaves it pending.
+    second=runner.invoke(cli,['cloud','renders','submit',P,'--revision',R,'--kind','preview'])
+    assert second.exit_code==1
+    second_body=json.loads(second.stdout)
+    assert second_body['error']['code']=='submission_unconfirmed'
+    assert keys[1]!=keys[0]
+    assert json.loads(record_file.read_text())['state']=='pending'
+
+    # Recovering submission receiving 403 preview_access_required preserves pending state and recovery_command.
+    third=runner.invoke(cli,['cloud','renders','submit',P,'--revision',R,'--kind','preview'])
+    assert third.exit_code==1
+    third_body=json.loads(third.stdout)
+    assert third_body['error']==preview_error and third_body['request_id']=='req-recover'
+    assert keys[2]==keys[1]
+    assert third_body['idempotency_key']==keys[1]
+    assert f'--idempotency-key {keys[1]}' in third_body['recovery_command']
+    assert json.loads(record_file.read_text())['state']=='pending'
