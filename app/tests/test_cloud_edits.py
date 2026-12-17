@@ -359,9 +359,11 @@ def test_audio_projection_accepts_real_capped_engine_journal(remote,tmp_path,dep
 def test_apply_help_names_private_preview_audio_and_no_render():
     from moviestar.cloud_edits import _HINTS
     text=' '.join(CliRunner().invoke(cli,['cloud','edits','apply','--help']).output.split())
-    assert 'audio_source' in text and 'private preview' in text.lower() and 'without rendering' in text
+    assert 'audio_source' in text and 'self-serve' in text.lower() and 'private preview' in text.lower() and 'without rendering' in text
     assert 'hello@jdilla.xyz' in text and 'moviestar agentic preview access' in text and '/docs/cloud/roadmap' in text
     assert 'enrollment' not in text.lower()
+    assert 'self-serve' in _HINTS['edits_unavailable'].lower()
+    assert 'cloud editing and rendering are in private preview' not in _HINTS['edits_unavailable'].lower()
     assert 'hello@jdilla.xyz' in _HINTS['edits_unavailable']
     assert '/docs/cloud/roadmap' in _HINTS['edits_unavailable']
     assert 'account enrollment' not in _HINTS['edits_unavailable'].lower()

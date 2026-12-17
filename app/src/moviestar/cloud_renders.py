@@ -242,9 +242,11 @@ def register_renders(cloud):
         assets, gain, mute, source trim, fades, looping and speech ducking). No
         mix or mastering override is accepted here; change and save the edit
         before rendering.
-        Inspect cloud capabilities for this environment, private preview access
-        (email hello@jdilla.xyz with subject "moviestar agentic preview access",
-        or see /docs/cloud/roadmap), and resource profile. Qualified version-2 profiles have no separate
+        Inspect cloud capabilities for this environment, account allowances, and
+        resource profile. Single-source trims and source dialogue controls are
+        self-serve on eligible accounts; mastering and layered audio tracks
+        remain in private preview (email hello@jdilla.xyz with subject
+        "moviestar agentic preview access", or see /docs/cloud/roadmap). Qualified version-2 profiles have no separate
         thirty-second cutoff; processing/output ceilings scale with duration.
         Qualified version-3 profiles use remaining account processing/output
         allowance without extra editing size or duration ceilings. Actual output
