@@ -331,6 +331,7 @@ def test_mastered_job_and_artifact_loudness_validation(remote,monkeypatch):
 def test_render_help_mentions_mastering_and_layered_tracks():
     text=' '.join(CliRunner().invoke(cli,['cloud','renders','submit','--help']).output.split())
     assert 'audio_mix.mastering' in text and 'final_encoded_aac' in text and '32' in text
+    assert 'self-serve' in text.lower()
     assert 'hello@jdilla.xyz' in text and 'moviestar agentic preview access' in text
     assert '/docs/cloud/roadmap' in text and 'account enrollment' not in text.lower()
 

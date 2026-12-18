@@ -125,5 +125,6 @@ Activity uses the existing `asset_storyboard` kind with a clear rendered-output
 name and exact `rendered_output` links. One task contains its attempts and
 settlement. Image bytes and pending holds count against storage; metered output
 also includes job/receipt metadata, so `output_bytes` can exceed JPEG `size_bytes`.
-No saved-edit or render event is created by inspection. Check capabilities and
-account enrollment before submitting; support does not imply activation.
+No saved-edit or render event is created by inspection. Rendered-output
+storyboards are self-serve for verified renders on eligible accounts under plan
+allowances; check capabilities and worker readiness before submitting.

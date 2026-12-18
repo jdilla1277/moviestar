@@ -25,12 +25,13 @@ original settings and URLs. Saving/undoing remains unmetered, while each
 deliberately new render uses the existing allowance. Retried original render
 keys recover the same job/output.
 
-The Cloud profiles support one owned ready MP4 and trim instructions.
-Separately enrolled qualified workers also apply saved source-audio controls
-(`gain_db`, `muted`, `fade_in`, `fade_out`), saved `audio_mix.mastering`
-(`linear` or `dynamic` loudness normalization with `-c:v copy` video-packet
-parity), and up to 32 fixed-time layered audio tracks (including repeated audio
-assets, source trims, fades, looping, and acyclic speech ducking). When saved
+The self-serve Cloud profiles support one owned ready MP4 with trim instructions
+and saved source-audio dialogue controls (`gain_db`, `muted`, `fade_in`,
+`fade_out`) under account allowances. Private-preview rendering also applies
+saved `audio_mix.mastering` (`linear` or `dynamic` loudness normalization with
+`-c:v copy` video-packet parity) and up to 32 fixed-time layered audio tracks
+(including repeated audio assets, source trims, fades, looping, and acyclic
+speech ducking). When saved
 `audio_mix.mastering` is applied, the independent verifier probes the delivered
 AAC stream of the finished MP4 (`stage: "final_encoded_aac"`) and publishes
 `loudness_normalization` (`measured`, `delta_lu`, `target_met`,
@@ -92,8 +93,10 @@ advertised bounds; a longer render does not expand their admission.
 Final keeps the engine's full-quality x264 profile (fast, CRF 18), not the
 preview's reduced resolution/quality. Bounds are admission/execution limits,
 not promises that every input will fit. Oversized or failed outputs publish no
-artifact; no lower-quality fallback is substituted. Final requires separate
-account enrollment and a qualified worker; support does not imply availability.
+artifact; no lower-quality fallback is substituted. Single-source `preview` and
+`final` renders are self-serve on eligible accounts under plan allowances
+(check `moviestar cloud edits capabilities` for current service and worker
+readiness); support does not imply unconditional availability.
 Non-square-pixel (anamorphic) input is explicitly unsupported for Cloud final
 in this slice and is rejected before a job or usage reservation is created.
 Preview remains supported for otherwise admitted inputs. Local full export
@@ -101,8 +104,8 @@ continues to support its native pixel-aspect-ratio behavior; Cloud does not
 silently stretch or resample the source to bypass this limit.
 Use
 `moviestar cloud capabilities` for the connected service's availability/bounds.
-Its summary edit/render flags describe configured availability; account
-enrollment, exact input support and quota are checked at submission. The detailed
+Its summary edit/render flags describe configured availability; current account
+eligibility, exact input support and plan allowances are checked at submission. The detailed
 `editing` and `rendering` sections describe the admitted operations/profiles.
 
 ```sh
@@ -237,8 +240,9 @@ Activity kind is `asset_screenshot`; `resource_name` labels the rendered frame a
 `rendered_output` identifies its exact target. Metered `output_bytes` includes
 the JPEG plus existing job/receipt metadata; image `size_bytes` describes only
 the downloadable JPEG. Access is
-rechecked for requests, worker input/publication and image reads. Account
-worker enrollment is still required even when configured flags are available.
+rechecked for requests, worker input/publication and image reads. Rendered-output
+frame inspection is self-serve for verified renders on eligible accounts under
+plan allowances when live inspection workers are available.
 Unrendered compositions, storyboards and time windows are outside this action.
 
 Local `inspect` uses the same observed decoded-time helper. Local `screenshot`

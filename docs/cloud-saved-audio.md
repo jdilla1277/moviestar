@@ -4,8 +4,10 @@ On a service advertising `saved_revision` read/validation support, the existing 
 can inspect a persisted personal revision and check source gain/mute changes.
 These read/validate commands do not save, render, download media or analyze loudness.
 The separate [one-video trim/undo path](cloud-edits.md#save-one-trim-and-undo)
-can produce saved revisions. Source gain/mute saves require the separate
-capability and account enrollment described below.
+can produce saved revisions. Single-source dialogue (`audio_source`) saves are
+self-serve on eligible accounts under plan allowances; saved `audio_mastering`,
+layered `audio_track_*` operations, and audio-only inspection remain in private
+preview as described below.
 
 ```sh
 moviestar cloud edits capabilities
@@ -121,15 +123,16 @@ rejects missing/mismatched candidate evidence instead of confirming it.
 
 ## Save source audio, layered tracks and undo
 
-When `editing.write_operations` includes `audio_source` and `audio_mastering`
-and the account is separately enrolled, the same `apply` command saves
-source-layer controls (`gain_db`, `muted`, `fade_in_ms`, `fade_out_ms`) and
-reusable project mastering settings (`audio_mix.mastering`: `target_lufs` from
-`-70` to `-5` LUFS, `true_peak_dbtp` from `-9.0` to `0.0` dBTP defaulting to
-`-1.5`, and `mode` `"linear"` or `"dynamic"` defaulting to `"linear"`) for one
-owned video.
+On eligible accounts under plan allowances (`editing.write_operations` includes
+`audio_source`), the same `apply` command saves source-layer dialogue controls
+(`gain_db`, `muted`, `fade_in_ms`, `fade_out_ms`) for one owned video.
+When `editing.write_operations` also includes `audio_mastering` (private preview),
+`apply` saves reusable project mastering settings (`audio_mix.mastering`:
+`target_lufs` from `-70` to `-5` LUFS, `true_peak_dbtp` from `-9.0` to `0.0` dBTP
+defaulting to `-1.5`, and `mode` `"linear"` or `"dynamic"` defaulting to
+`"linear"`).
 When `editing.write_operations` includes `audio_track_add`, `audio_track_update`
-and `audio_track_remove` (separate audio-track enrollment), you can assemble and
+and `audio_track_remove` (private preview), you can assemble and
 revise layered mixes of up to 32 tracks from ready owned audio references
 attached to the project—including overlapping placements, repeated audio assets,
 `loop`, and `ducking` (`{"under": ["source", ...], "preset": "speech"}`).
@@ -192,11 +195,11 @@ recover the original revision plus the separately reported current pointer,
 with no duplicate saved-edit event or usage. Stale new writes reject safely.
 
 **Saving changes instructions; rendering produces the audible video.**
-[Render the exact saved revision](cloud-renders.md) through separately enrolled
-qualified workers to apply saved source controls, layered fixed-time tracks,
-and `audio_mix.mastering` in preview or full-quality MP4 output (with
-independent `final_encoded_aac` `loudness_normalization` verification when
-mastering is saved). Saving schedules no processing job and reserves no Cloud
+[Render the exact saved revision](cloud-renders.md) to apply saved trims and
+source dialogue controls in self-serve preview or full-quality MP4 output;
+layered fixed-time tracks and `audio_mix.mastering` (with independent
+`final_encoded_aac` `loudness_normalization` verification) remain in private
+preview. Saving schedules no processing job and reserves no Cloud
 processing/output allowance. Unsupported mixes are rejected rather than silently
 dropping controls. Previously generated videos keep their original settings and
 URLs.

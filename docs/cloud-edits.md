@@ -1,9 +1,11 @@
 # Read, check, save and undo a Cloud trim
 
-Services can separately advertise [saved-mix inspection and audio dry runs](cloud-saved-audio.md)
-through the same commands. Audio patches remain validation-only; the one-video
-trim/undo save path is described below. The initial timeline journey below
-continues to use null saved revision and trim-only validation.
+Services also advertise [saved dialogue controls and audio dry runs](cloud-saved-audio.md)
+through the same commands. Single-source trims, undo, and `audio_source` dialogue
+controls are self-serve on eligible accounts under plan allowances; saved
+`audio_mastering` and layered `audio_track_*` writes remain in private preview.
+The initial timeline journey below continues to use null saved revision and
+trim-only validation.
 
 These commands require a service that advertises `editing` with
 `contract_version: cloud-editing-v1`. They use your existing approved personal
@@ -94,8 +96,9 @@ and dimensions; they do not establish audio-track presence or routing.
 
 ## Save one trim and undo
 
-On an explicitly enrolled service/account, `cloud edits apply PROJECT --request
-trim.json` saves one owned video trim. Read and validate first, then use exactly
+On eligible accounts under plan allowances, `cloud edits apply PROJECT --request
+trim.json` saves one owned video trim (check `moviestar cloud edits capabilities`
+for current service and operation readiness). Read and validate first, then use exactly
 the returned current revision as `expected_base_revision` (null before any save).
 `operation` remains `{ "type":"trim", "source_id":"ID_FROM_SHOW",
 "time_space":"source_result", "from_ms":10000, "to_ms":40000 }`.
@@ -135,7 +138,9 @@ those instructions, **not media correctness**. `input_bytes` and `output` remain
 `not_checked`, and `execution_ready` is false. This path does not render, download,
 or establish verified media dependency pins. Each real change creates one
 unmetered saved-edit Activity record; replay, read and validation create none.
-Writes are disabled by default. Audio gain/mute remains validation-only.
+Single-source trims, undo, and `audio_source` dialogue controls are self-serve
+by default on eligible accounts under plan allowances; saved mastering and
+layered audio tracks remain in private preview.
 
 Local `moviestar trim --dry-run ...` and `moviestar undo --dry-run` show proposed
 ranges without writing the spec. Ordinary local commands stay local.
