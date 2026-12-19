@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from math import isfinite
 
@@ -28,3 +29,8 @@ def canonical_json(value: object) -> str:
     """
     return json.dumps(_identity_value(value), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False)
+
+
+def canonical_digest(value: object) -> str:
+    """Hash the same normalized JSON used for authored state identities."""
+    return sha256(canonical_json(value).encode("utf-8")).hexdigest()

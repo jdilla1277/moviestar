@@ -1,6 +1,7 @@
 """Revision dependencies for full-length spatial video clips."""
 
 from copy import deepcopy
+from pathlib import Path
 import os
 
 import pytest
@@ -144,7 +145,9 @@ def test_coretext_without_fontconfig_and_cpu_change(tmp_path, monkeypatch):
     root.mkdir()
     monkeypatch.setattr(env, "_coretext_fonts", lambda: [font])
     monkeypatch.setattr(env, "_font_dependencies", lambda *_: pytest.fail("Fontconfig on macOS"))
-    monkeypatch.setattr(env, "_tool_paths", lambda: [font])
+    monkeypatch.setattr(env, "_tool_paths", lambda: {"chrome": font, "ffmpeg": font})
+    monkeypatch.setattr(env, "_version", lambda path, flag: "test")
+    monkeypatch.setattr(env, "_x264_version", lambda path: "test")
     monkeypatch.setattr(env, "_cpu_allocation", lambda: (8, 8))
     monkeypatch.setattr(env, "platform", "darwin")
     before = env.renderer_fingerprint(root)
@@ -287,3 +290,144 @@ def test_off_grid_cut_does_not_invalidate_previous_clip(cards, tmp_path):
     before = keys(cards, tmp_path)
     spec["overlays"][1]["text"] = "New name"
     assert changed(before, keys(cards, tmp_path)) == [1]
+
+
+def test_snapped_sample_depends_on_preceding_pacing_span(project, tmp_path):
+    from moviestar.spatial_model import compile_spatial_scene_frame
+
+    spec, metadata = project
+    metadata["sources"][0].update(fps=30, duration={"seconds": 4})
+    spec["composition"][0]["slots"][0]["source_to"] = "0:00:04.000"
+    spec["spatial"]["scenes"]["interview"]["layout"]["children"] = [
+        {"id": "video", "type": "video", "content": {"asset_id": "camera"}}
+    ]
+    speed = {"id": "fast", "mode": "speed", "speed": 2.99999985,
+             "range": {"space": "source-local", "from": "0:00:00.000", "to": "0:00:01.500"}}
+
+    def revision(hold_first):
+        hold = {"id": "pause", "mode": "hold", "space": "source-local",
+                "at": "0:00:00.000" if hold_first else "0:00:01.500",
+                "duration": "0:00:00.500"}
+        spec["motion"] = {"version": 1, "scenes": [{
+            "scene": "Interview", "scene_id": "interview",
+            "slots": [{"slot": "main", "pacing": [hold, speed] if hold_first else [speed, hold]}],
+        }]}
+        timeline = resolve_project(metadata, spec)
+        assert timeline.spans[-1].start_s == 1.000000025
+        frame = compile_spatial_scene_frame(spec, timeline, 0, 1., source_durations={"camera": 4})
+        return frame["children"][0]["media"]["source_time_s"], keys(project, tmp_path)[-1]
+
+    earlier, first_key = revision(True)
+    later, second_key = revision(False)
+    assert (earlier, later) == (1.499999925, 1.5)
+    assert first_key != second_key
+
+
+def test_font_replaced_between_scenes_disables_planning(cards, tmp_path, monkeypatch):
+    from moviestar import spatial_fonts, spatial_clip_keys
+
+    path = tmp_path / "local.ttf"
+    path.write_bytes(b"first")
+    saved = path.stat()
+    style = cards[0]["spatial"]["definitions"]["subtitles"]["children"][0]["style"]
+    style["font_family"] = "Local"
+    monkeypatch.setattr(spatial_fonts, "resolve_font", lambda *a, **kw: {"path": str(path)})
+    before = keys(cards, tmp_path)
+    prepare = spatial_clip_keys.prepare_layout_frame
+    calls = []
+
+    def replace_on_second_scene(*args, **kwargs):
+        if len(calls) == 1:
+            path.write_bytes(b"other")
+            os.utime(path, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+        calls.append(True)
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(spatial_clip_keys, "prepare_layout_frame", replace_on_second_scene)
+    assert keys(cards, tmp_path) is None
+    assert changed(before, keys(cards, tmp_path)) == [0, 1, 2]
+
+
+def test_numeric_identity(cards, tmp_path):
+    baseline = keys(cards, tmp_path)
+    assert baseline and keys(cards, tmp_path, adjust=lambda plans: plans[0].update(output_fps=10)) == baseline
+    assert keys(cards, tmp_path, adjust=lambda plans: plans[0].update(raster_canvas=(float("nan"), 180))) is None
+
+
+def test_linux_font_discovery_uses_export_deadline(tmp_path, monkeypatch):
+    from time import perf_counter
+    from moviestar import spatial_clip_environment as env
+
+    deadlines = []
+
+    def discover(jobs, deadline=None):
+        deadlines.append(deadline)
+        return {tmp_path}
+
+    monkeypatch.setattr(env, "platform", "linux")
+    monkeypatch.setattr(env, "_font_dependencies", discover)
+    start = perf_counter()
+    env._font_paths(tmp_path)
+    assert deadlines[0] is not None and deadlines[0] >= start + 5
+
+
+@pytest.mark.parametrize("change", ["chrome", "ffmpeg", "x264", "sandbox", "timeout", "empty"])
+def test_external_runtime_changes(tmp_path, monkeypatch, change):
+    import subprocess
+    from moviestar import spatial_clip_environment as env
+
+    tools = {}
+    for name in ("chrome", "node", "ffmpeg", "ffprobe"):
+        tools[name] = tmp_path / name
+        tools[name].touch()
+    monkeypatch.setattr(env, "_chrome_path", lambda: str(tools["chrome"]))
+    monkeypatch.setattr(env.shutil, "which", lambda name: str(tools[name]))
+    monkeypatch.setattr(env, "_font_paths", lambda root: {tmp_path})
+    monkeypatch.setattr(env, "_cpu_allocation", lambda: (4, 4))
+    monkeypatch.delenv("MOVIESTAR_CHROME_NO_SANDBOX", raising=False)
+    versions = {"chrome": "Chrome 1", "ffmpeg": "ffmpeg 1", "x264": "164"}
+    monkeypatch.setattr(env, "_x264_version", lambda path: versions["x264"])
+
+    def probe(args, **kwargs):
+        name, flag = args
+        tool = Path(name).name
+        assert flag == ("--version" if tool == "chrome" else "-version")
+        assert kwargs["timeout"] > 0 and kwargs["check"]
+        if versions[tool] is None:
+            raise subprocess.TimeoutExpired(args, 5)
+        return subprocess.CompletedProcess(args, 0, stdout=versions[tool])
+
+    monkeypatch.setattr(env.subprocess, "run", probe)
+    before = env.renderer_fingerprint(tmp_path)
+    assert before
+    if change == "sandbox":
+        monkeypatch.setenv("MOVIESTAR_CHROME_NO_SANDBOX", "1")
+    elif change in ("timeout", "empty"):
+        versions["chrome"] = None if change == "timeout" else ""
+        assert env.renderer_fingerprint(tmp_path) is None
+        return
+    else:
+        versions[change] += " updated"
+    after = env.renderer_fingerprint(tmp_path)
+    assert after and after != before
+
+
+def test_linked_x264_fingerprint_ignores_log_address(tmp_path, monkeypatch):
+    import subprocess
+    from moviestar import spatial_clip_environment as env
+
+    messages = iter(["[libx264 @ 0xab] 264 - core 164 r1 - H.264/MPEG-4 AVC codec",
+                     "[libx264 @ 0xcd] 264 - core 164 r1 - H.264/MPEG-4 AVC codec",
+                     "[libx264 @ 0xcd] 264 - core 165 r2 - H.264/MPEG-4 AVC codec",
+                     "missing encoder identity"])
+
+    def probe(args, **kwargs):
+        assert args[args.index("-frames:v") + 1] == "0"
+        return subprocess.CompletedProcess(args, 0, stderr=next(messages))
+
+    monkeypatch.setattr(env.subprocess, "run", probe)
+    ffmpeg = tmp_path / "ffmpeg"
+    assert env._x264_version(ffmpeg) == env._x264_version(ffmpeg) == "164 r1"
+    assert env._x264_version(ffmpeg) == "165 r2"
+    with pytest.raises(ValueError):
+        env._x264_version(ffmpeg)

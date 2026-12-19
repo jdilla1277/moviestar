@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from sys import platform
+from time import perf_counter
 
 from moviestar.ffmpeg import _h264_video_args
 from moviestar.fonts import bundled_font_dir, project_font_dir, user_font_dir
+from moviestar.json_identity import canonical_digest
 from moviestar.native_caption_reuse import (
-    MAX_FILES, _coretext_fonts, _font_dependencies, digest, file_stamp,
+    MAX_FILES, _coretext_fonts, _font_dependencies, file_stamp,
 )
 from moviestar.spatial_layout import _chrome_path
 
@@ -31,10 +34,36 @@ def _cpu_allocation():
 
 
 def _tool_paths():
-    tools = [_chrome_path(), *(shutil.which(name) for name in ("node", "ffmpeg", "ffprobe"))]
-    if not all(tools):
+    tools = {name: shutil.which(name) for name in ("node", "ffmpeg", "ffprobe")}
+    tools["chrome"] = _chrome_path()
+    if not all(tools.values()):
         raise ValueError("Incomplete spatial toolchain")
-    return [Path(tool) for tool in tools]
+    return {name: Path(path) for name, path in tools.items()}
+
+
+def _version(path: Path, flag: str) -> str:
+    version = subprocess.run(
+        [str(path), flag], capture_output=True, text=True, check=True, timeout=5,
+    ).stdout.strip()
+    if not version:
+        raise ValueError("Missing renderer version")
+    return version
+
+
+def _x264_version(ffmpeg: Path) -> str:
+    # ffmpeg -version reports libavcodec but not the linked x264 build.
+    # Request a global header to get its build string without encoding frames.
+    result = subprocess.run(
+        [str(ffmpeg), "-nostdin", "-hide_banner", "-f", "lavfi", "-i", "color=s=16x16",
+         "-frames:v", "0", "-c:v", "libx264", "-flags", "+global_header", "-f", "null", "-"],
+        capture_output=True, text=True, check=True, timeout=5,
+    )
+    for line in result.stderr.splitlines():
+        # Discard the process-specific log address and encoder settings.
+        build, separator, _ = line.partition("264 - core ")[2].partition(" - ")
+        if build and separator:
+            return build
+    raise ValueError("Missing x264 build identity")
 
 
 def _font_paths(project_dir):
@@ -42,7 +71,8 @@ def _font_paths(project_dir):
         # Chromium uses CoreText even when no Fontconfig CLI is installed.
         paths = set(_coretext_fonts())
     elif platform.startswith("linux"):
-        paths = _font_dependencies([])
+        # Allow cold Fontconfig startup beyond the interactive preview budget.
+        paths = _font_dependencies([], deadline=perf_counter() + 5.0)
     else:
         raise ValueError("Unknown system font provider")
     if not paths:
@@ -71,19 +101,27 @@ def renderer_fingerprint(project_dir: Path) -> str | None:
         import numpy
 
         tools = _tool_paths()
-        files = _font_paths(project_dir)
+        # Wrapper executables can stay unchanged across runtime upgrades.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            chrome = pool.submit(_version, tools["chrome"], "--version")
+            ffmpeg = pool.submit(_version, tools["ffmpeg"], "-version")
+            x264 = pool.submit(_x264_version, tools["ffmpeg"])
+            files = _font_paths(project_dir)
+            versions = {"chrome": chrome.result(), "ffmpeg": ffmpeg.result(), "x264": x264.result()}
         files.update(p for p in Path(__file__).parent.iterdir() if p.suffix in {".py", ".mjs"})
-        return digest({
+        return canonical_digest({
             "cpu": cpu,
             "platform": tuple(os.uname()),
             "python": sys.version,
             "media": (av.__version__, av.library_versions, numpy.__version__),
             "encoder": [*_h264_video_args(False, "x264"), "-bf", "0"],
-            "tools": [file_stamp(path) for path in tools],
+            "tools": {name: file_stamp(path) for name, path in tools.items()},
+            "versions": versions,
             "files": [file_stamp(path) for path in sorted(files)],
             "env": {key: value for key, value in os.environ.items()
                     if key.startswith(("FONTCONFIG_", "FC_", "LC_", "DYLD_", "LD_", "XDG_"))
-                    or key in {"LANG", "HOME", "FREETYPE_PROPERTIES", "NODE_OPTIONS"}},
+                    or key in {"LANG", "HOME", "FREETYPE_PROPERTIES", "NODE_OPTIONS",
+                               "MOVIESTAR_CHROME_NO_SANDBOX"}},
         })
     except (ImportError, AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None

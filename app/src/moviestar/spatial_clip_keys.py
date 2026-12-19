@@ -10,7 +10,8 @@ from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 
-from moviestar.native_caption_reuse import digest, file_stamp
+from moviestar.json_identity import canonical_digest
+from moviestar.native_caption_reuse import file_stamp
 from moviestar.resolved import ResolvedProject, resolve_overlays
 from moviestar.spatial_clip_environment import renderer_fingerprint
 from moviestar.spatial_layout import prepare_layout_frame
@@ -68,6 +69,14 @@ def _file_digest(path: Path) -> str:
     return result.hexdigest()
 
 
+def _track_file(path: Path, files: dict) -> str:
+    if path not in files:
+        if not path.is_file():
+            raise ValueError("Missing spatial input")
+        files[path] = (file_stamp(path), _file_digest(path))
+    return files[path][1]
+
+
 def _caption_tracks(spec, timeline):
     """Index the same resolved records used by spatial_model._place_captions."""
     tracks = {}
@@ -114,11 +123,7 @@ def _scene_inputs(spec, span, timeline, sources, durations, project_root, files)
         name = content["asset_id"]
         value = sources[name] if kind == "video" else spec["spatial"]["assets"][name]["path"]
         path = _asset_path(value, project_root)
-        if path not in files:
-            if not path.is_file():
-                raise ValueError("Missing spatial media")
-            files[path] = (file_stamp(path), _file_digest(path))
-        assets[(kind, name)] = (files[path][1], durations[name] if kind == "video" else None)
+        assets[(kind, name)] = (_track_file(path, files), durations[name] if kind == "video" else None)
 
     # Named faces are resolved after style inheritance. Use the same data
     # URIs as the browser, without folding this frame's active cues into
@@ -126,9 +131,19 @@ def _scene_inputs(spec, span, timeline, sources, durations, project_root, files)
     frame = compile_spatial_scene_frame(
         spec, timeline, span.scene_index, 0.0, source_durations=durations,
     )
-    prepared = prepare_layout_frame(frame, timeline.canvas, project_root=project_root)
+    # Track each resolved file before the URI cache is consulted. Keep
+    # private paths out of the prepared browser document.
+    font_hashes = []
+    prepared = prepare_layout_frame(
+        frame, timeline.canvas, project_root=project_root,
+        on_font=lambda path: font_hashes.append(_track_file(path, files)),
+    )
     faces = [(f["family"], f["weight"], f["url"].digest) for f in prepared["fonts"]]
-    return digest([expanded, sorted(assets.items()), faces]), referenced
+    # A tick just before a pacing boundary can round into the next clip.
+    # The frame compiler still looks up the preceding span at that tick.
+    pacing = [(part.start_s, part.end_s, [asdict(slot) for slot in part.slots])
+              for part in timeline.spans if part.scene_index == span.scene_index]
+    return canonical_digest([expanded, sorted(assets.items()), faces, font_hashes, pacing]), referenced
 
 
 def clip_keys(
@@ -164,13 +179,13 @@ def clip_keys(
             first_sample = _caption_time(span, first, fps)
             last_sample = _caption_time(span, first + count - 1, fps)
             slots = plan["scene"]["slots"]
-            keys.append(digest({
+            keys.append(canonical_digest({
                 "schema": "spatial-video-v1",
                 "environment": environment,
                 "scene": scene,
                 "bounds": (span.scene_start_s, span.scene_end_s),
                 "carrier": slots[0] if slots else None,
-                "segment": (span.start_s, span.end_s, [asdict(slot) for slot in span.slots]),
+                "segment": (span.start_s, span.end_s),
                 "grid": (first, count, fps, first / fps - span.start_s),
                 "canvas": (timeline.canvas, plan["canvas_tuple"], plan.get("raster_canvas")),
                 "captions": {

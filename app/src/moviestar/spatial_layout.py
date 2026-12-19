@@ -233,7 +233,7 @@ def _resolve_styles(base: dict, rules: list, local: dict, canvas: dict,
     return {'style': style, 'rule_sources': sources, 'matched_format_rules': matched}
 
 
-def prepare_layout_frame(frame: dict, canvas: dict, *, project_root=None) -> dict:
+def prepare_layout_frame(frame: dict, canvas: dict, *, project_root=None, on_font=None) -> dict:
     """Translate a resolved temporal frame to a safe, explicit CSS layout tree."""
     if isinstance(frame, dict) and frame.get('kind') == 'transition':
         from moviestar.spatial_transition import prepare_transition_frame
@@ -308,7 +308,7 @@ def prepare_layout_frame(frame: dict, canvas: dict, *, project_root=None) -> dic
             "nodes": [prepare_node(child) for child in frame["children"]],
             "diagnostics": diagnostics}
     from moviestar.spatial_fonts import font_faces
-    prepared['fonts'] = font_faces(prepared, project_root)
+    prepared['fonts'] = font_faces(prepared, project_root, on_font=on_font)
     return prepared
 
 
