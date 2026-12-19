@@ -95,7 +95,7 @@ def font_input_paths(root, *documents):
     return paths
 
 
-def font_faces(prepared, project_root=None):
+def font_faces(prepared, project_root=None, *, on_font=None):
     faces={}
     project_dir=Path(project_root)/'moviestar' if project_root is not None else None
     def cascade(own,inherited):
@@ -126,8 +126,11 @@ def font_faces(prepared, project_root=None):
                             font=resolve_font(name,weight,project_dir=project_dir)
                         except FontResolutionError as exc:
                             raise ValueError(str(exc)) from exc
+                        path = Path(font['path'])
+                        if on_font is not None:
+                            on_font(path)
                         faces[key]={'family':name,'weight':weight,
-                            'url':_font_data_uri(Path(font['path']))}
+                            'url':_font_data_uri(path)}
             visit(node['children'],style)
     visit(prepared['nodes'],cascade(prepared['root_style'],{}))
     if sum(len(face['url']) for face in faces.values())>12*1024*1024:
