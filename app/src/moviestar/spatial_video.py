@@ -155,6 +155,8 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
     # Import command adapters lazily: this module also serves the clip worker.
     from moviestar import cli as c
 
+    if output is not None or command == "export":
+        c._protect_cache_output(command, output)
     try:
         from moviestar.spatial_dependencies import require_spatial_dependencies
         require_spatial_dependencies()
@@ -212,6 +214,7 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
         if output is None:
             output = (c._default_export_output_path(create_parent=not dry_run, review=review) if command == 'export'
                       else c._resolve_unique_output_path(f'watch_{round(from_s, 3)}s_{round(end, 3)}s.mp4'))
+        c._protect_cache_output(command, output)
         destination = Path(output).resolve()
         if destination.suffix.lower() != '.mp4':
             raise ValueError('spatial video output must be an MP4')

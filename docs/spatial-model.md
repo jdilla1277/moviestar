@@ -1035,8 +1035,10 @@ acceptance remain separate work before release.
 Moviestar reserves `moviestar/.cache/scene-video/v1/` for disposable video-only
 intermediates. Automatic reuse across exports is still disabled. A normal
 export does not populate the store yet. Keep finished videos outside
-`moviestar/.cache/`. Export and watch reject destinations there, including
-during a dry run.
+`moviestar/.cache/`. Local media and JSON output commands reject paths there,
+including symbolic links into the cache. Use original media or a finished
+export as input to `moviestar load`. Cached clips can disappear during eviction
+or cleanup.
 
 To check the cache size and remove only these intermediates, run
 
@@ -1045,7 +1047,8 @@ moviestar clean --scene-cache --dry-run
 moviestar clean --scene-cache --force
 ```
 
-The preview reports `files_count` and `bytes_count` including manifests.
+The preview reports `files_count` and `bytes_count` including manifests and
+abandoned partial writes. It skips partial writes still in progress.
 Cleanup refuses active or unsafe entries. Try again after any active export
 finishes. `--clips` is a separate target that deletes generated outputs in
 `moviestar-clips/`. Neither command changes the edit.

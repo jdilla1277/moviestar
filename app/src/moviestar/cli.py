@@ -348,6 +348,14 @@ def project_workspace_option(func):
     def wrapper(*args, workspace_root: Path | None = None, **kwargs):
         set_explicit_workspace_root(workspace_root)
         try:
+            # Check explicit and default Click destinations after resolving
+            # --workspace, before any command creates directories or files.
+            for name in ("output", "out_dir", "out_path"):
+                if kwargs.get(name) is not None:
+                    ctx = click.get_current_context(silent=True)
+                    command = (ctx.command_path.removeprefix(ctx.find_root().command_path).strip()
+                               if ctx else func.__name__)
+                    _protect_cache_output(command, kwargs[name])
             return func(*args, **kwargs)
         finally:
             set_explicit_workspace_root(None)
@@ -549,6 +557,7 @@ def _write_layout_preview(
 ) -> str:
     preset = layout["preset"]
     path = os.path.realpath(output) if output else _layout_preview_path(preset, canvas)
+    _protect_cache_output("layouts preview", output or path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     width = int(canvas["width"])
     height = int(canvas["height"])
@@ -2780,14 +2789,16 @@ def _resolve_unique_output_path(
     return candidate
 
 
-def _protect_cache_output(command: str, output: str | None) -> None:
+def _protect_cache_output(command: str, output: str | Path | None) -> None:
     from moviestar.spatial_clip_store import protect_output
 
     project = get_project_dir()
     try:
         protect_output(project, Path(output) if output is not None else project.parent / CLIPS_DIR)
     except (OSError, RuntimeError, ValueError) as exc:
-        _error_exit(command, str(exc))
+        _error_exit_with_hint(
+            command, str(exc), "Choose an output path outside moviestar/.cache/.",
+        )
 
 
 def _default_export_output_path(*, create_parent: bool, review: bool = False) -> str:
@@ -2801,7 +2812,9 @@ def _default_export_output_path(*, create_parent: bool, review: bool = False) ->
     if create_parent:
         clips_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{REVIEW_PROFILE_NAME}.mp4" if review else "export.mp4"
-    return _resolve_unique_output_path(str(clips_dir / filename))
+    output = _resolve_unique_output_path(str(clips_dir / filename))
+    _protect_cache_output("export", output)
+    return output
 
 
 def _directory_stats(path: Path) -> tuple[int, int]:
@@ -3769,9 +3782,15 @@ def load(
         )
 
     # Validate paths exist before doing anything.
+    from moviestar.spatial_clip_store import is_private_clip
     abs_paths: list[str] = []
     for v in videos:
         abs_v = os.path.realpath(v)
+        if is_private_clip(Path(abs_v)):
+            _error_exit_with_hint(
+                "load", "A scene cache file cannot be a project source.",
+                "Load the original media or a finished export outside moviestar/.cache/.",
+            )
         if not os.path.exists(abs_v):
             _error_exit("load", f"File not found: {abs_v}")
         abs_paths.append(abs_v)
@@ -5958,8 +5977,9 @@ def watch(
     if not is_loaded():
         _no_project_error_exit("watch")
 
+    if output is None:
+        _protect_cache_output("watch", Path.cwd())
     _configure_review_report(review_report, dry_run)
-    _protect_cache_output("watch", output)
     _configure_review_budget("watch", review, max_bytes)
     if review:
         click.get_current_context().meta["review_profile"] = True
@@ -6053,6 +6073,7 @@ def watch(
         if review:
             base += f"_{REVIEW_PROFILE_NAME}"
         output = _resolve_unique_output_path(base + ".mp4")
+        _protect_cache_output("watch", output)
     abs_output = os.path.realpath(output)
 
     output_parent = os.path.dirname(abs_output)
@@ -6601,6 +6622,7 @@ def _watch_scene_layout_composition(
         if review:
             base += f"_{REVIEW_PROFILE_NAME}"
         output = _resolve_unique_output_path(base + ".mp4")
+        _protect_cache_output("watch", output)
     abs_output = os.path.realpath(output)
     output_parent = os.path.dirname(abs_output)
     if output_parent and not os.path.isdir(output_parent) and not dry_run:
@@ -7487,12 +7509,11 @@ def _resolve_clip_out(
     effects."""
     if output is None:
         clips_dir = get_project_dir().parent / CLIPS_DIR
-        if create_parent:
-            clips_dir.mkdir(parents=True, exist_ok=True)
         output = _resolve_unique_output_path(
             str(clips_dir / auto_basename),
             reserved_paths=reserved_auto_paths,
         )
+    _protect_cache_output(command, output)
     abs_output = os.path.realpath(output)
     output_parent = os.path.dirname(abs_output)
     if output_parent and create_parent:
@@ -7859,6 +7880,9 @@ def batch(recipe: str, dry_run: bool, jobs: int, video_encoder: str = "auto") ->
         _echo_render_result(payload)
         sys.exit(1)
 
+    # Reject the entire recipe before the first extraction or mkdir.
+    for _, _, _, _, out in resolved:
+        _protect_cache_output("batch", out)
     video_encoder = _resolve_video_encoder("batch", video_encoder)
     entries: list[dict] = []
     reserved_auto_paths: set[str] = set()
@@ -10051,6 +10075,7 @@ def _storyboard_in_project(
 def _validate_output_parent(
     command: str, abs_output: str, *, allow_missing_parent: bool = False
 ) -> None:
+    _protect_cache_output(command, abs_output)
     output_parent = os.path.dirname(abs_output)
     if not output_parent:
         return
@@ -16968,6 +16993,7 @@ def scenes_motion_target(
         grid_output = _resolve_unique_output_path(
             f"{root}_grid{ext}", reserved_paths={abs_output}
         )
+        _protect_cache_output(command, grid_output)
 
     try:
         ffmpeg_cmd = extract_frame(
@@ -28219,9 +28245,14 @@ def clean(clips: bool, scene_cache: bool, dry_run: bool, force: bool) -> None:
         try:
             exists, count, size = store.clean(force=force)
         except BlockingIOError:
-            _error_exit("clean", "Scene cache is in use. Retry when the export finishes.")
+            _error_exit_with_hint(
+                "clean", "Scene cache is in use.", "Retry after the active export finishes.",
+            )
         except (OSError, ValueError) as exc:
-            _error_exit("clean", f"Could not clean scene cache: {exc}")
+            _error_exit_with_hint(
+                "clean", f"Could not clean scene cache: {exc}",
+                "Check permissions and inspect the cache for unexpected files or links before retrying.",
+            )
         result = {
             "target": "scene_cache", "path": str(store.root),
             "files_count": count, "bytes_count": size,
@@ -29530,7 +29561,8 @@ def export_cmd(
     if not is_loaded():
         _no_project_error_exit("export")
 
-    _protect_cache_output("export", output)
+    if output is None:
+        _protect_cache_output("export", None)
     _configure_review_report(review_report, dry_run)
     _configure_review_budget("export", review, max_bytes)
     if review and (fast or preview):

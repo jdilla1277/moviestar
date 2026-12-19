@@ -7,7 +7,9 @@ misses. Explicit cleanup instead reports unsafe paths or concurrent use.
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager, ExitStack, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -61,7 +63,7 @@ def protect_output(project: Path, output: Path) -> None:
     cache = project / ".cache"
     if (is_private_clip(output) or Path(os.path.abspath(output)).is_relative_to(cache.absolute())
             or output.resolve().is_relative_to(project.resolve() / ".cache")):
-        raise ValueError("Choose an output outside moviestar/.cache/.")
+        raise ValueError("Output path cannot be inside moviestar/.cache/.")
 
 
 @contextmanager
@@ -156,10 +158,24 @@ def _stream_manifest(clip: Clip, media, checksum: str) -> str:
     })
 
 
+class _Pins:
+    """One export's remaining uses and independently releasable read locks."""
+
+    def __init__(self, keys):
+        self.remaining = Counter(k for k in keys if isinstance(k, str) and _KEY.fullmatch(k))
+        self.locks: dict[str, ExitStack] = {}
+
+    def finish(self, key: str, *, staged: bool) -> None:
+        self.remaining[key] -= 1
+        if not staged or not self.remaining[key]:
+            self.locks.pop(key).close()
+
+
 class ClipStore:
     def __init__(self, project: Path, *, budget: int | None = None):
         self.project = project.absolute()
         self.root = self.project / ".cache" / "scene-video" / "v1"
+        self._pins = ContextVar("spatial_clip_pins", default=None)
         self.budget = cache_budget() if budget is None else budget
 
     def _prepare(self, *, create=False) -> bool:
@@ -181,64 +197,92 @@ class ClipStore:
                     raise ValueError("Unsafe cache ignore file")
         return True
 
-    def _entries(self):
+    def _entries(self, *, preview=False):
         if not stat.S_ISDIR(self.root.lstat().st_mode) or self.root.is_mount():
             raise ValueError("Unsafe cache root")
         for entry in self.root.iterdir():
             if not (_KEY.fullmatch(entry.name) or _TEMP.fullmatch(entry.name)):
                 raise ValueError("Unrecognized cache entry")
-            yield entry, _stats(entry)
+            if preview and _TEMP.fullmatch(entry.name):
+                # A writer owns this directory while filling it. Only count
+                # abandoned partials, which force cleanup would actually remove.
+                with suppress(BlockingIOError, FileNotFoundError):
+                    with _lock(entry, exclusive=False):
+                        yield entry, _stats(entry)
+            else:
+                yield entry, _stats(entry)
+
+    def _discard_partial(self, path: Path) -> None:
+        # Never race a directory scan. If the parent is busy, leave the
+        # unpublished directory for the next commit or explicit cleanup.
+        if path.exists():
+            with suppress(BlockingIOError):
+                with _lock(self.root.parent, exclusive=True):
+                    _remove(path)
 
     @contextmanager
     def pin(self, keys):
-        """Hold shared locks across the planned working set before eviction."""
-        pinned = set()
+        """Pin existing hits until a failed stage or their last planned use."""
+        pins = _Pins(keys if self.budget > 0 else ())
         with ExitStack() as locks:
-            if self.budget > 0:
-                with suppress(OSError, ValueError):
-                    if self._prepare():
-                        with _lock(self.root.parent, exclusive=False):
-                            if not stat.S_ISDIR(self.root.lstat().st_mode):
-                                raise ValueError("Unsafe cache root")
-                            for key in dict.fromkeys(keys):
-                                if isinstance(key, str) and _KEY.fullmatch(key):
-                                    with suppress(OSError):
-                                        locks.enter_context(_lock(self.root / key, exclusive=False))
-                                        pinned.add(key)
-            yield pinned
+            with suppress(OSError, ValueError):
+                if pins.remaining and self._prepare():
+                    with _lock(self.root.parent, exclusive=False):
+                        if not stat.S_ISDIR(self.root.lstat().st_mode):
+                            raise ValueError("Unsafe cache root")
+                        for key in pins.remaining:
+                            with suppress(OSError):
+                                handle = ExitStack()
+                                handle.enter_context(_lock(self.root / key, exclusive=False))
+                                locks.callback(handle.close)
+                                pins.locks[key] = handle
+            token = self._pins.set(pins)
+            try:
+                yield pins.locks.keys()
+            finally:
+                self._pins.reset(token)
 
     def stage(self, clip: Clip) -> bool:
-        """Verify a private copy and install it only at an unused scratch path."""
+        """Consume one planned use. A miss releases the lock for immediate repair."""
         if self.budget <= 0 or not isinstance(clip.key, str) or not _KEY.fullmatch(clip.key):
             return False
+        pins = self._pins.get()
         try:
-            protect_output(self.project, clip.path)
-            with self.pin([clip.key]) as pinned:
-                if clip.key not in pinned:
-                    return False
-                entry = self.root / clip.key
-                count, size = _stats(entry)
-                manifest = entry / "manifest.json"
-                if count != 2 or size > self.budget or manifest.stat().st_size > 4096:
-                    return False
-                expected = manifest.read_text(encoding="utf-8")
-                record = json.loads(expected)
-                if not isinstance(record, dict) or record.get("key") != clip.key:
-                    return False
-                with tempfile.TemporaryDirectory(dir=clip.path.parent) as scratch:
-                    path = Path(scratch) / "clip.mp4"
-                    with path.open("xb") as output:
-                        checksum = _copy(entry / "video.bin", output)
-                    if checksum != record.get("sha256") or _manifest(clip, path, checksum) != expected:
-                        return False
-                    # Link only the private copy. Never link a cache inode to
-                    # an output path, or clobber a pre-existing destination.
-                    os.link(path, clip.path)
-                with suppress(OSError):
-                    os.utime(entry, follow_symlinks=False)
-                return True
+            if pins is None or clip.key not in pins.locks:
+                with self.pin([clip.key]) as pinned:
+                    return clip.key in pinned and self._stage_locked(clip)
+            staged = False
+            try:
+                staged = self._stage_locked(clip)
+                return staged
+            finally:
+                pins.finish(clip.key, staged=staged)
         except (ImportError, OSError, ValueError, OverflowError, RuntimeError):
             return False
+
+    def _stage_locked(self, clip: Clip) -> bool:
+        protect_output(self.project, clip.path)
+        entry = self.root / clip.key
+        count, size = _stats(entry)
+        manifest = entry / "manifest.json"
+        if count != 2 or size > self.budget or manifest.stat().st_size > 4096:
+            return False
+        expected = manifest.read_text(encoding="utf-8")
+        record = json.loads(expected)
+        if not isinstance(record, dict) or record.get("key") != clip.key:
+            return False
+        with tempfile.TemporaryDirectory(dir=clip.path.parent) as scratch:
+            path = Path(scratch) / "clip.mp4"
+            with path.open("xb") as output:
+                checksum = _copy(entry / "video.bin", output)
+            if checksum != record.get("sha256") or _manifest(clip, path, checksum) != expected:
+                return False
+            # Link only the private copy. Never link a cache inode to
+            # an output path, or clobber a pre-existing destination.
+            os.link(path, clip.path)
+        with suppress(OSError):
+            os.utime(entry, follow_symlinks=False)
+        return True
 
     def _commit(self, temporary: Path, key: str) -> bool:
         cost = _stats(temporary)[1]
@@ -294,7 +338,7 @@ class ClipStore:
                     temporary = self.root / (".partial-" + uuid4().hex)
                     temporary.mkdir(mode=0o700)
                     stack.enter_context(_lock(temporary, exclusive=True))
-                    stack.callback(lambda: _remove(temporary) if temporary.exists() else None)
+                    stack.callback(self._discard_partial, temporary)
                 path = temporary / "video.bin"
                 with path.open("xb") as output:
                     path.chmod(0o600)
@@ -315,7 +359,7 @@ class ClipStore:
         with _lock(self.root.parent, exclusive=force), ExitStack() as locks:
             if not self.root.exists() and not self.root.is_symlink():
                 return False, 0, 0
-            entries = list(self._entries())
+            entries = list(self._entries(preview=not force))
             if force:
                 for entry, _ in entries:
                     locks.enter_context(_lock(entry, exclusive=True))

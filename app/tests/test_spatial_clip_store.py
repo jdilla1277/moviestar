@@ -296,3 +296,146 @@ def test_uploads_refuse_cache_alias_before_connecting(workspace, tmp_path, clip)
     result = invoke("shares", "replace", "123e4567-e89b-42d3-a456-426614174001", str(alias),
                     "--dry-run", ok=False)
     assert result["status"] == "invalid_file"
+
+
+def test_corrupt_pinned_hit_can_be_repaired_during_export(workspace, clip):
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    (store.root / A / "video.bin").write_bytes(b"damaged")
+    with store.pin([A, A]):
+        assert not store.stage(replace(clip, path=Path("miss.mp4")))
+        assert store.publish(clip)
+        assert store.stage(replace(clip, path=Path("repaired.mp4")))
+    assert Path("repaired.mp4").read_bytes() == clip.path.read_bytes()
+
+
+def test_last_staged_occurrence_releases_only_its_pin(workspace, clip):
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    assert store.publish(replace(clip, key=B))
+    store.budget = store.clean(force=False)[2]
+    with store.pin([A, B, A]):
+        assert store.stage(replace(clip, path=Path("one.mp4")))
+        assert not store.publish(replace(clip, key=C))
+        assert store.stage(replace(clip, path=Path("two.mp4")))
+        assert store.publish(replace(clip, key=C))
+        assert {p.name for p in store.root.iterdir()} == {B, C}
+
+
+def test_preview_ignores_inflight_bytes_and_reaps_failed_writes(workspace, clip, monkeypatch):
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    original = store.clean(force=False)
+
+    def interrupted(source, output):
+        output.write(b"partial")
+        output.flush()
+        assert store.clean(force=False) == original
+        with pytest.raises(BlockingIOError):
+            store.clean(force=True)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(cache, "_copy", interrupted)
+    assert not store.publish(replace(clip, key=B))
+    assert store.clean(force=False) == original
+    assert list(store.root.iterdir()) == [store.root / A]
+
+
+def test_busy_and_unsafe_cleanup_have_hints(workspace, clip):
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    with store.pin([A]):
+        assert invoke("clean", "--scene-cache", "--force", ok=False)["hint"]
+    (store.root / "unmanaged").touch()
+    assert invoke("clean", "--scene-cache", "--force", ok=False)["hint"]
+
+
+@pytest.mark.parametrize("args", [
+    "export --dry-run --out", "watch --from 0 --to 1 --out", "clip --from 0 --to 1 --out",
+    "screenshot --at 0 --out", "screenshot --at 0 --at 1 --out-dir", "storyboard --out",
+    "audio inspect --from 0 --to 1 --out", "audio dump --out", "layouts preview single --out",
+    "scenes motion target --at 0 --out", "scenes motion dump --out", "overlays dump --out",
+    "composition model layout --at 0 --out", "composition model preview --at 0 --out",
+    "composition model preview --at 0 --out ok.png --layout-out",
+])
+def test_workspace_writers_reject_aliased_cache_before_writes(workspace, tmp_path, args):
+    folder = workspace / ".cache"
+    folder.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(folder, target_is_directory=True)
+    result = invoke(*args.split(), str(alias / "nested" / "bad.mp4"), ok=False)
+    assert ".cache" in result["error"] and result["hint"]
+    assert not list(folder.iterdir())
+
+
+def test_batch_checks_all_output_paths_before_creating_parents(workspace, clip):
+    (workspace / "project.json").write_text(json.dumps({"sources": [
+        {"id": "cam", "path": str(clip.path), "duration": {"seconds": 1}, "fps": 30}
+    ]}))
+    Path("recipe.json").write_text(json.dumps({"clips": [
+        {"from": "0", "to": "0.1", "out": "valid/first.mp4"},
+        {"from": "0", "to": "0.1", "out": "moviestar/.cache/nested/next.mp4"},
+    ]}))
+    result = invoke("batch", "recipe.json", ok=False)
+    assert ".cache" in result["error"] and result["hint"]
+    assert not Path("valid").exists() and not (workspace / ".cache").exists()
+
+
+def test_cached_media_cannot_become_workspace_input(workspace, clip, tmp_path):
+    from moviestar.project import create_workspace
+
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    alias = tmp_path / "alias.mp4"
+    alias.symlink_to(store.root / A / "video.bin")
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="cache"):
+        create_workspace([str(alias)], None, cwd=other, transcribe=False, frames=False)
+    assert not list(other.iterdir())
+    result = invoke("load", str(alias), "--force", "--no-transcribe", ok=False)
+    assert "cache" in result["error"] and result["hint"]
+    assert (workspace / "project.json").read_text() == "{}" and alias.exists()
+
+
+def test_direct_spatial_renderer_rejects_private_destination(workspace, capsys):
+    from moviestar.spatial_video import spatial_video_command
+
+    with pytest.raises(SystemExit):
+        spatial_video_command(project={}, spec={}, command="export", dry_run=True,
+                              output=str(workspace / ".cache" / "bad.mp4"))
+    result = json.loads(capsys.readouterr().out)
+    assert ".cache" in result["error"] and result["hint"]
+
+
+def test_default_watch_target_inside_cache_is_rejected(workspace, monkeypatch):
+    folder = workspace / ".cache"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    result = invoke("watch", "--from", "0", "--to", "1", "--dry-run", ok=False)
+    assert ".cache" in result["error"] and result["hint"]
+
+
+def test_failed_write_defers_removal_until_after_preview(workspace, clip, monkeypatch):
+    from contextlib import ExitStack
+
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    with ExitStack() as preview:
+        def interrupted(source, output):
+            preview.enter_context(cache._lock(store.root.parent, exclusive=False))
+            raise OSError("interrupted")
+
+        monkeypatch.setattr(cache, "_copy", interrupted)
+        assert not store.publish(replace(clip, key=B))
+        assert len(list(store.root.glob(".partial-*"))) == 1
+    assert store.clean(force=False)[1] == 3
+    assert store.clean(force=True)[1] == 3
+    assert not store.root.exists()
+
+
+def test_cache_error_command_is_independent_of_launcher(workspace):
+    result = CliRunner().invoke(cli, ["audio", "dump", "--out", "moviestar/.cache/mix.json"],
+                                prog_name="python -m moviestar.cli")
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["command"] == "audio dump"

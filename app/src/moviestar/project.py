@@ -708,8 +708,11 @@ def create_workspace(
 
     Returns the (possibly extended) project dict that was written.
     """
+    from moviestar.spatial_clip_store import is_private_clip
     if not source_paths:
         raise ValueError("source_paths must contain at least one path")
+    if any(is_private_clip(Path(source)) for source in source_paths):
+        raise ValueError("A scene cache file cannot be a project source.")
     if names is not None and len(names) > len(source_paths):
         raise WorkspaceConflictError(
             f"Got {len(names)} --as names but only {len(source_paths)} sources. "
