@@ -2780,6 +2780,16 @@ def _resolve_unique_output_path(
     return candidate
 
 
+def _protect_cache_output(command: str, output: str | None) -> None:
+    from moviestar.spatial_clip_store import protect_output
+
+    project = get_project_dir()
+    try:
+        protect_output(project, Path(output) if output is not None else project.parent / CLIPS_DIR)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _error_exit(command, str(exc))
+
+
 def _default_export_output_path(*, create_parent: bool, review: bool = False) -> str:
     """Return the default export path under the user-facing clips dir.
 
@@ -5949,6 +5959,7 @@ def watch(
         _no_project_error_exit("watch")
 
     _configure_review_report(review_report, dry_run)
+    _protect_cache_output("watch", output)
     _configure_review_budget("watch", review, max_bytes)
     if review:
         click.get_current_context().meta["review_profile"] = True
@@ -28155,6 +28166,10 @@ def status() -> None:
     help=f"Clean the generated media directory ({CLIPS_DIR}/).",
 )
 @click.option(
+    "--scene-cache", is_flag=True,
+    help="Clean only private spatial video intermediates, preserving exported clips.",
+)
+@click.option(
     "--dry-run",
     "dry_run",
     is_flag=True,
@@ -28166,22 +28181,20 @@ def status() -> None:
     is_flag=True,
     help="Actually delete the selected generated-output directory.",
 )
-def clean(clips: bool, dry_run: bool, force: bool) -> None:
-    """Clean generated output artifacts.
+def clean(clips: bool, scene_cache: bool, dry_run: bool, force: bool) -> None:
+    """Clean one generated output directory.
 
-    ``moviestar/`` is internal project state and is never touched by
-    this command. ``moviestar-clips/`` is the user-facing generated media
-    directory used by default export output and future clip extraction.
+    --clips selects moviestar-clips/. --scene-cache selects only the
+    disposable video clips under moviestar/.cache/scene-video/v1/.
+    Neither target clears authored project state.
 
-    Destructive cleanup is explicit and non-interactive for agent use:
-    run ``moviestar clean --clips --dry-run`` to preview, then
-    ``moviestar clean --clips --force`` to delete.
+    Preview with ``moviestar clean --scene-cache --dry-run``, then use
+    ``moviestar clean --scene-cache --force`` to delete those files.
     """
-    if not clips:
+    if clips == scene_cache:
         _error_exit_with_hint(
-            "clean",
-            "Choose a cleanup target.",
-            "Pass --clips to clean the generated media directory.",
+            "clean", "Choose exactly one cleanup target.",
+            "Pass --clips for generated media or --scene-cache for cached scene video.",
         )
     if dry_run and force:
         _error_exit_with_hint(
@@ -28190,14 +28203,42 @@ def clean(clips: bool, dry_run: bool, force: bool) -> None:
             "Use --dry-run to preview or --force to delete.",
         )
     if not dry_run and not force:
+        flag = "--scene-cache" if scene_cache else "--clips"
         _error_exit_with_hint(
-            "clean",
-            "Refusing to delete generated clips without an explicit mode.",
-            "Run 'moviestar clean --clips --dry-run' to preview, or "
-            "'moviestar clean --clips --force' to delete.",
+            "clean", "Refusing to delete generated clips without an explicit mode.",
+            f"Run 'moviestar clean {flag} --dry-run' to preview, or "
+            f"'moviestar clean {flag} --force' to delete.",
         )
     if not is_loaded():
         _no_project_error_exit("clean")
+
+    if scene_cache:
+        from moviestar.spatial_clip_store import ClipStore
+
+        store = ClipStore(get_project_dir())
+        try:
+            exists, count, size = store.clean(force=force)
+        except BlockingIOError:
+            _error_exit("clean", "Scene cache is in use. Retry when the export finishes.")
+        except (OSError, ValueError) as exc:
+            _error_exit("clean", f"Could not clean scene cache: {exc}")
+        result = {
+            "target": "scene_cache", "path": str(store.root),
+            "files_count": count, "bytes_count": size,
+            "status": "nothing_to_clean",
+        }
+        if dry_run:
+            result.update(dry_run=True, would_delete_directory=exists)
+            if exists:
+                result.update(status="would_clean", hint="Run 'moviestar clean --scene-cache --force' to delete.")
+        else:
+            result.update(deleted_directory=exists)
+            if exists:
+                result.update(status="cleaned", hint="Finished exports and project edits were preserved.")
+        if not exists:
+            result["hint"] = "No scene cache exists for this workspace."
+        click.echo(json.dumps(result, indent=2))
+        return
 
     target = get_project_dir().parent / CLIPS_DIR
     abs_target = target.resolve()
@@ -29489,6 +29530,7 @@ def export_cmd(
     if not is_loaded():
         _no_project_error_exit("export")
 
+    _protect_cache_output("export", output)
     _configure_review_report(review_report, dry_run)
     _configure_review_budget("export", review, max_bytes)
     if review and (fast or preview):

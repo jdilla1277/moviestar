@@ -13,6 +13,7 @@ from urllib.request import Request, build_opener
 import click
 
 from moviestar.account import _CLIENT_MARKER, _NoRedirectHandler
+from moviestar.spatial_clip_store import is_private_clip
 from moviestar.cloud import _connection
 from moviestar.upload import _safe_signed_url
 from moviestar.upload_parts import multipart_parts, put_file_parts, UPLOAD_RESPONSE_BYTES, decode_upload_json
@@ -135,7 +136,7 @@ def create_asset(file: Path, idempotency_key: str | None, resume: str | None):
     upload_id, not the asset ID, and requires the same original file declaration.
     """
     descriptor = _FORMATS.get(file.suffix.lower().lstrip("."))
-    if descriptor is None: _fail("unsupported_format")
+    if descriptor is None or is_private_clip(file): _fail("unsupported_format")
     if (not file.name or file.name != file.name.strip() or len(file.name.encode("utf-8")) > 240
             or re.search(r"[/\\\x00-\x1f\x7f]", file.name)):
         _fail("invalid_request")

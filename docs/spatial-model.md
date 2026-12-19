@@ -1030,6 +1030,32 @@ Export throughput has not been validated against release performance budgets. No
 Overlapping internal transition inspection and real-content/performance
 acceptance remain separate work before release.
 
+### Cleaning private scene video
+
+Moviestar reserves `moviestar/.cache/scene-video/v1/` for disposable video-only
+intermediates. Automatic reuse across exports is still disabled. A normal
+export does not populate the store yet. Keep finished videos outside
+`moviestar/.cache/`. Export and watch reject destinations there, including
+during a dry run.
+
+To check the cache size and remove only these intermediates, run
+
+```sh
+moviestar clean --scene-cache --dry-run
+moviestar clean --scene-cache --force
+```
+
+The preview reports `files_count` and `bytes_count` including manifests.
+Cleanup refuses active or unsafe entries. Try again after any active export
+finishes. `--clips` is a separate target that deletes generated outputs in
+`moviestar-clips/`. Neither command changes the edit.
+
+Cached video can contain private footage. Exclude the directory from backups
+and transfers. The local store writes its own Git ignore rule. Share and upload
+commands reject its files. The default budget for committed video and manifests
+is 2 GiB per workspace. `MOVIESTAR_SCENE_CACHE_BYTES` specifies an integer
+byte limit. Zero disables cache reads and writes without deleting existing files.
+
 ## Element and component motion
 
 Add a `motion` object to an element or a component **instance**, including one

@@ -1,0 +1,325 @@
+"""Private, disposable storage for verified hard-cut spatial clips.
+
+A directory rename publishes the video and its manifest together. Directory
+locks are nonblocking and released by the OS on exit. Cache failures are
+misses. Explicit cleanup instead reports unsafe paths or concurrent use.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager, ExitStack, suppress
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+from uuid import uuid4
+
+from moviestar.json_identity import canonical_json
+
+_DEFAULT_BYTES = 2 * 1024**3
+_KEY = re.compile(r"[0-9a-f]{64}")
+_TEMP = re.compile(r"\.partial-[0-9a-f]{32}")
+_FILES = {"video.bin", "manifest.json"}
+
+
+@dataclass(frozen=True)
+class Clip:
+    """One planner key, its scratch path and expected video properties."""
+
+    key: str
+    path: Path
+    width: int
+    height: int
+    fps: float
+    frames: int
+
+
+def cache_budget() -> int:
+    try:
+        return max(0, int(os.environ.get("MOVIESTAR_SCENE_CACHE_BYTES", _DEFAULT_BYTES)))
+    except ValueError:
+        return 0
+
+
+def is_private_clip(path: Path) -> bool:
+    """Recognize cached media even through an MP4 alias outside the project."""
+    try:
+        parts = tuple(part.casefold() for part in path.resolve().parts)
+    except (OSError, RuntimeError):
+        return True
+    return any(parts[i:i + 3] == ("moviestar", ".cache", "scene-video")
+               for i in range(len(parts) - 2))
+
+
+def protect_output(project: Path, output: Path) -> None:
+    """Protect both lexical paths and aliases, even before the store exists."""
+    cache = project / ".cache"
+    if (is_private_clip(output) or Path(os.path.abspath(output)).is_relative_to(cache.absolute())
+            or output.resolve().is_relative_to(project.resolve() / ".cache")):
+        raise ValueError("Choose an output outside moviestar/.cache/.")
+
+
+@contextmanager
+def _lock(directory: Path, *, exclusive: bool):
+    if os.name != "posix":
+        raise OSError("Directory locking unavailable")
+    import fcntl
+
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _ordinary(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Unsafe clip file")
+    return info
+
+
+def _stats(entry: Path) -> tuple[int, int]:
+    if not stat.S_ISDIR(entry.lstat().st_mode) or entry.is_mount():
+        raise ValueError("Unsafe clip directory")
+    children = list(entry.iterdir())
+    if any(item.name not in _FILES for item in children):
+        raise ValueError("Unrecognized file in clip directory")
+    return len(children), sum(_ordinary(item).st_size for item in children)
+
+
+def _remove(entry: Path) -> None:
+    # Never recursively delete arbitrary contents, even under a managed key.
+    _stats(entry)
+    for name in _FILES:
+        (entry / name).unlink(missing_ok=True)
+    entry.rmdir()
+
+
+def _copy(source: Path, output) -> str:
+    digest = sha256()
+    with source.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+            output.write(block)
+    return digest.hexdigest()
+
+
+def _manifest(clip: Clip, path: Path, checksum: str) -> str:
+    """Verify CFR and the independent MP4 stream without decoding pictures."""
+    import av
+
+    if not math.isfinite(clip.fps) or clip.fps <= 0 or clip.frames <= 0:
+        raise ValueError("Invalid frame grid")
+    try:
+        with av.open(str(path), format="mov") as media:
+            return _stream_manifest(clip, media, checksum)
+    except av.error.FFmpegError as exc:
+        raise ValueError("Unreadable cached video") from exc
+
+
+def _stream_manifest(clip: Clip, media, checksum: str) -> str:
+    if len(media.streams) != 1 or len(media.streams.video) != 1:
+        raise ValueError("Expected video only")
+    stream = media.streams.video[0]
+    codec = stream.codec_context
+    if (codec.name != "h264" or codec.pix_fmt != "yuv420p" or codec.has_b_frames
+            or (codec.width, codec.height) != (clip.width, clip.height)
+            or not codec.extradata or stream.frames != clip.frames):
+        raise ValueError("Incompatible video")
+    tick = float(stream.time_base)
+    count = 0
+    for packet in media.demux(stream):
+        if not packet.size:
+            continue
+        if (packet.pts is None or packet.pts != packet.dts or packet.is_corrupt
+                or (count == 0 and not packet.is_keyframe)
+                or abs(packet.pts * tick - count / clip.fps) > tick / 2
+                or not packet.duration
+                or abs((packet.pts + packet.duration) * tick - (count + 1) / clip.fps) > tick / 2):
+            raise ValueError("Unexpected packet timing")
+        count += 1
+    if count != clip.frames:
+        raise ValueError("Incomplete clip")
+    return canonical_json({
+        "key": clip.key, "sha256": checksum, "frames": count, "fps": clip.fps,
+        "width": codec.width, "height": codec.height, "codec": codec.name,
+        "pixel_format": codec.pix_fmt, "time_base": str(stream.time_base),
+        "configuration": sha256(codec.extradata).hexdigest(),
+    })
+
+
+class ClipStore:
+    def __init__(self, project: Path, *, budget: int | None = None):
+        self.project = project.absolute()
+        self.root = self.project / ".cache" / "scene-video" / "v1"
+        self.budget = cache_budget() if budget is None else budget
+
+    def _prepare(self, *, create=False) -> bool:
+        for path in (self.project, self.root.parent.parent, self.root.parent):
+            if create and path != self.project:
+                path.mkdir(mode=0o700, exist_ok=True)
+            try:
+                if not stat.S_ISDIR(path.lstat().st_mode):
+                    raise ValueError("Unsafe cache directory")
+            except FileNotFoundError:
+                return False
+        if create:
+            ignore = self.root.parent / ".gitignore"
+            try:
+                with ignore.open("x") as stream:
+                    stream.write("*\n")
+            except FileExistsError:
+                if _ordinary(ignore).st_size != 2 or ignore.read_bytes() != b"*\n":
+                    raise ValueError("Unsafe cache ignore file")
+        return True
+
+    def _entries(self):
+        if not stat.S_ISDIR(self.root.lstat().st_mode) or self.root.is_mount():
+            raise ValueError("Unsafe cache root")
+        for entry in self.root.iterdir():
+            if not (_KEY.fullmatch(entry.name) or _TEMP.fullmatch(entry.name)):
+                raise ValueError("Unrecognized cache entry")
+            yield entry, _stats(entry)
+
+    @contextmanager
+    def pin(self, keys):
+        """Hold shared locks across the planned working set before eviction."""
+        pinned = set()
+        with ExitStack() as locks:
+            if self.budget > 0:
+                with suppress(OSError, ValueError):
+                    if self._prepare():
+                        with _lock(self.root.parent, exclusive=False):
+                            if not stat.S_ISDIR(self.root.lstat().st_mode):
+                                raise ValueError("Unsafe cache root")
+                            for key in dict.fromkeys(keys):
+                                if isinstance(key, str) and _KEY.fullmatch(key):
+                                    with suppress(OSError):
+                                        locks.enter_context(_lock(self.root / key, exclusive=False))
+                                        pinned.add(key)
+            yield pinned
+
+    def stage(self, clip: Clip) -> bool:
+        """Verify a private copy and install it only at an unused scratch path."""
+        if self.budget <= 0 or not isinstance(clip.key, str) or not _KEY.fullmatch(clip.key):
+            return False
+        try:
+            protect_output(self.project, clip.path)
+            with self.pin([clip.key]) as pinned:
+                if clip.key not in pinned:
+                    return False
+                entry = self.root / clip.key
+                count, size = _stats(entry)
+                manifest = entry / "manifest.json"
+                if count != 2 or size > self.budget or manifest.stat().st_size > 4096:
+                    return False
+                expected = manifest.read_text(encoding="utf-8")
+                record = json.loads(expected)
+                if not isinstance(record, dict) or record.get("key") != clip.key:
+                    return False
+                with tempfile.TemporaryDirectory(dir=clip.path.parent) as scratch:
+                    path = Path(scratch) / "clip.mp4"
+                    with path.open("xb") as output:
+                        checksum = _copy(entry / "video.bin", output)
+                    if checksum != record.get("sha256") or _manifest(clip, path, checksum) != expected:
+                        return False
+                    # Link only the private copy. Never link a cache inode to
+                    # an output path, or clobber a pre-existing destination.
+                    os.link(path, clip.path)
+                with suppress(OSError):
+                    os.utime(entry, follow_symlinks=False)
+                return True
+        except (ImportError, OSError, ValueError, OverflowError, RuntimeError):
+            return False
+
+    def _commit(self, temporary: Path, key: str) -> bool:
+        cost = _stats(temporary)[1]
+        if cost > self.budget:
+            return False
+        with _lock(self.root.parent, exclusive=True), ExitStack() as locks:
+            entries = []
+            total = 0
+            for entry, (_, size) in self._entries():
+                if _TEMP.fullmatch(entry.name):
+                    if entry != temporary:
+                        with suppress(BlockingIOError):
+                            with _lock(entry, exclusive=True):
+                                _remove(entry)
+                    continue
+                entries.append((entry.name != key, entry.stat().st_mtime_ns, entry, size))
+                total += size
+            # Reserve all victims first. A pinned working set must not cause
+            # eviction of useful clips for an insertion that still won't fit.
+            victims = []
+            for other, _, entry, size in sorted(entries):
+                if other and total + cost <= self.budget:
+                    break
+                try:
+                    locks.enter_context(_lock(entry, exclusive=True))
+                except BlockingIOError:
+                    if not other:
+                        return False
+                    continue
+                victims.append(entry)
+                total -= size
+            if total + cost > self.budget:
+                return False
+            for entry in victims:
+                _remove(entry)
+            temporary.rename(self.root / key)
+            return True
+
+    def publish(self, clip: Clip) -> bool:
+        """Publish a complete verified pair, or leave the render untouched."""
+        if self.budget <= 0 or not isinstance(clip.key, str) or not _KEY.fullmatch(clip.key):
+            return False
+        try:
+            if _ordinary(clip.path).st_size > self.budget:
+                return False
+            if not self._prepare(create=True):
+                return False
+            with ExitStack() as stack:
+                with _lock(self.root.parent, exclusive=True):
+                    self.root.mkdir(mode=0o700, exist_ok=True)
+                    if self.root.is_symlink() or self.root.is_mount():
+                        return False
+                    temporary = self.root / (".partial-" + uuid4().hex)
+                    temporary.mkdir(mode=0o700)
+                    stack.enter_context(_lock(temporary, exclusive=True))
+                    stack.callback(lambda: _remove(temporary) if temporary.exists() else None)
+                path = temporary / "video.bin"
+                with path.open("xb") as output:
+                    path.chmod(0o600)
+                    checksum = _copy(clip.path, output)
+                metadata = _manifest(clip, path, checksum)
+                manifest = temporary / "manifest.json"
+                with manifest.open("x", encoding="utf-8") as output:
+                    manifest.chmod(0o600)
+                    output.write(metadata)
+                return self._commit(temporary, clip.key)
+        except (ImportError, OSError, ValueError, OverflowError, RuntimeError):
+            return False
+
+    def clean(self, *, force: bool) -> tuple[bool, int, int]:
+        """Validate the entire target before removing even one file."""
+        if not self._prepare():
+            return False, 0, 0
+        with _lock(self.root.parent, exclusive=force), ExitStack() as locks:
+            if not self.root.exists() and not self.root.is_symlink():
+                return False, 0, 0
+            entries = list(self._entries())
+            if force:
+                for entry, _ in entries:
+                    locks.enter_context(_lock(entry, exclusive=True))
+                for entry, _ in entries:
+                    _remove(entry)
+                self.root.rmdir()
+            return True, sum(stats[0] for _, stats in entries), sum(stats[1] for _, stats in entries)
