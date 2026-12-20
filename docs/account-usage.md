@@ -110,7 +110,8 @@ On a compatible hosted MCP server, use:
 - `moviestar_get_usage` with `{}`.
 - `moviestar_list_activity` with `{ "type": "cloud", "limit": 10 }`.
   Pass the returned `next_cursor` as `cursor` for another page.
-- `moviestar_request_upgrade` with `{ "kind": "custom_limits", "message": "..." }`
+- `moviestar_request_upgrade` with
+  `{ "kind": "custom_limits", "message": "...", "idempotency_key": "YOUR_UUID" }`
   to file an upgrade, higher-limits, or partner inquiry on behalf of the signed-in
   account.
 
@@ -135,6 +136,7 @@ Authorization: Bearer YOUR_PERSONAL_API_KEY
 POST /api/v1/account/support-requests
 Authorization: Bearer YOUR_PERSONAL_API_KEY
 Content-Type: application/json
+Idempotency-Key: YOUR_UUID
 
 {"kind":"custom_limits","message":"Need higher monthly allowance for batch renders."}
 ```

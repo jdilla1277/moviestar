@@ -245,12 +245,17 @@ def test_account_request_upgrade_submits_replays_and_strips_private_fields(monke
 ])
 def test_account_request_upgrade_error_mapping_preserves_retry_key(monkeypatch, status, code, expected):
     monkeypatch.setattr(cloud, '_connection', lambda command: ('https://service.invalid/api/v1/account/cloud', 'mvs_' + 'a' * 43))
-    monkeypatch.setattr(cloud, '_request', lambda *a, **k: (status, {'error': {'code': code}} if code else {}))
+    err_body = {'error': {'code': code, **({'retry_after_seconds': 3600} if code == 'rate_limited' else {})}} if code else {}
+    monkeypatch.setattr(cloud, '_request', lambda *a, **k: (status, err_body))
     result = invoke('request-upgrade', '--message', 'Need more quota', '--idempotency-key', 'retry-1')
     assert result.exit_code == 1
     payload = json.loads(result.output)
     assert payload['error']['code'] == expected
     assert payload['idempotency_key'] == 'retry-1'
+    if expected == 'rate_limited':
+        assert payload['error']['retry_after_seconds'] == 3600
+    else:
+        assert 'retry_after_seconds' not in payload['error']
 
 
 @pytest.mark.parametrize('args', [
@@ -287,19 +292,24 @@ def test_cloud_inspection_and_upload_errors_pass_through_safe_billing_url(capsys
     assert out['billing_url'] == 'https://trymoviestar.com/account#billing'
     assert out['manage_url'] == 'https://trymoviestar.com/activity'
 
-    # Unsafe URLs are stripped
-    with pytest.raises(click.exceptions.Exit):
-        account_error('cloud watch', {
-            'error': {
-                'code': 'cloud_processing_limit',
-                'message': 'Out of processing allowance.',
-                'billing_url': 'javascript:alert(1)',
-                'manage_url': 'https://user:pass@evil.invalid/',
-            },
-        })
-    out = json.loads(capsys.readouterr().out)
-    assert 'billing_url' not in out
-    assert 'manage_url' not in out
+    # Unsafe URLs (schemes, credentials, whitespace/control chars) are stripped
+    for bad_billing, bad_manage in [
+        ('javascript:alert(1)', 'https://user:pass@evil.invalid/'),
+        ('https://trymoviestar.com/account\r\nX-Injected: 1', 'https://trymoviestar.com/activity\tfoo'),
+        ('https://trymoviestar.com/account#billing extra', 'https://trymoviestar.com/activity\x7f'),
+    ]:
+        with pytest.raises(click.exceptions.Exit):
+            account_error('cloud watch', {
+                'error': {
+                    'code': 'cloud_processing_limit',
+                    'message': 'Out of processing allowance.',
+                    'billing_url': bad_billing,
+                    'manage_url': bad_manage,
+                },
+            })
+        out = json.loads(capsys.readouterr().out)
+        assert 'billing_url' not in out
+        assert 'manage_url' not in out
 
     # Upload storage_limit also forwards safe billing_url
     with pytest.raises(click.exceptions.Exit):

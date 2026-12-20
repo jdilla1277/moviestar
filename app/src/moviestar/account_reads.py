@@ -32,10 +32,12 @@ _ERRORS = {
 }
 
 
-def _fail(code: str, **extra) -> None:
-    click.echo(json.dumps({"error": {"code": code, "message": _ERRORS[code],
-                                    "retryable": code in ("account_unavailable", "support_unavailable", "rate_limited")},
-                           **extra}, indent=2))
+def _fail(code: str, *, error_extra=None, **extra) -> None:
+    err = {"code": code, "message": _ERRORS[code],
+           "retryable": code in ("account_unavailable", "support_unavailable", "rate_limited")}
+    if error_extra:
+        err.update(error_extra)
+    click.echo(json.dumps({"error": err, **extra}, indent=2))
     raise click.exceptions.Exit(1)
 
 
@@ -339,7 +341,8 @@ def register_account_reads(account):
             method="POST",
         )
         if status not in (200, 201):
-            code = body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None
+            raw_error = body.get("error") if isinstance(body.get("error"), dict) else {}
+            code = raw_error.get("code")
             if status == 401:
                 resolved = "credential_invalid"
             elif status in (404, 405):
@@ -348,7 +351,12 @@ def register_account_reads(account):
                 resolved = code
             else:
                 resolved = "support_unavailable"
-            _fail(resolved, idempotency_key=retry_key)
+            error_extra = {}
+            if resolved == "rate_limited":
+                retry_after = raw_error.get("retry_after_seconds")
+                if type(retry_after) is int and 1 <= retry_after <= _COUNT_MAX:
+                    error_extra["retry_after_seconds"] = retry_after
+            _fail(resolved, error_extra=error_extra, idempotency_key=retry_key)
 
         result = _public_support_response(body, origin, retry_key)
         if result is None:

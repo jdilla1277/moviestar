@@ -6,6 +6,8 @@ CODES=frozenset(('cloud_processing_limit','cloud_output_limit','cloud_concurrenc
 def _safe_handoff_url(value):
     if not isinstance(value, str) or not (1 <= len(value) <= 512):
         return None
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in value):
+        return None
     parsed = urlsplit(value)
     if parsed.username or parsed.password or not parsed.hostname:
         return None
