@@ -853,12 +853,14 @@ def model_layout(at_time: str, canvas: str | None, out: Path | None) -> None:
     Declared reserved regions show guides and report unrelated box collisions.
     It does not composite source pixels or change the saved project.
     """
-    from moviestar.cli import _error_exit
+    from moviestar.cli import _error_exit, _protect_cache_output
     from moviestar.resolved import ResolvedProjectError
     from moviestar.spatial_layout import SpatialLayoutError, measure_spatial_layout
     from moviestar.spatial_model import SpatialModelError
     from moviestar.spec import SpecValidationError
 
+    if out is not None:
+        _protect_cache_output("composition model layout", out)
     try:
         _, frame, dimensions = _model_frame_context(at_time, canvas)
         layout = measure_spatial_layout(frame, dimensions, output_path=out)
@@ -906,12 +908,15 @@ def model_preview(at_time: str, canvas: str | None, out: Path, layout_out: Path 
     Overlapping internal transition windows require watch or export.
     The saved project is read-only.
     """
-    from moviestar.cli import _error_exit
+    from moviestar.cli import _error_exit, _protect_cache_output
     from moviestar.project import get_project_dir
     from moviestar.resolved import ResolvedProjectError
     from moviestar.spatial_render import render_spatial_frame
     from moviestar.spec import SpecValidationError
 
+    _protect_cache_output("composition model preview", out)
+    if layout_out is not None:
+        _protect_cache_output("composition model preview", layout_out)
     try:
         spec, frame, dimensions = _model_frame_context(at_time, canvas)
         preview = render_spatial_frame(spec, frame, dimensions, output_path=out,

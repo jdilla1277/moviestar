@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener
 
 import click
 from moviestar.account_plan import capacity_failure
+from moviestar.spatial_clip_store import is_private_clip
 from moviestar.upload_parts import UPLOAD_RESPONSE_BYTES, decode_upload_json
 
 from moviestar.account import (
@@ -214,7 +215,7 @@ def upload_video(file: Path, *, idempotency_key: str | None = None,
                  announce_retry: Callable[[str], None] | None = None,
                  connection: tuple[str, str] | None = None) -> dict:
     """Upload/validate without printing a result, for composed CLI workflows."""
-    if file.suffix.lower() != ".mp4":
+    if file.suffix.lower() != ".mp4" or is_private_clip(file):
         _fail("invalid_file", "Export a finished .mp4 and retry.")
     try:
         size = file.stat().st_size

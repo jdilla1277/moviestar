@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import click
 
 from moviestar.account import _credential_for_connection, _read_state
+from moviestar.spatial_clip_store import is_private_clip
 from moviestar.upload import (
     FREE_LIMITS, MAX_FILE_BYTES, UploadError, _KEY_RE, _RESERVATION_RE,
     _json_request, _upload_url, upload_video,
@@ -233,7 +234,8 @@ def share(target: str, recipient: str | None, idempotency_key: str | None, dry_r
     if file is not None:
         try:
             size = file.stat().st_size
-            valid = file.is_file() and file.suffix.lower() == ".mp4" and 1 <= size <= MAX_FILE_BYTES
+            valid = (file.is_file() and file.suffix.lower() == ".mp4"
+                     and 1 <= size <= MAX_FILE_BYTES and not is_private_clip(file))
         except OSError:
             valid = False
         if not valid:

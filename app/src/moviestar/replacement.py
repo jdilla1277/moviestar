@@ -18,6 +18,7 @@ from urllib.request import Request, build_opener
 import click
 
 from moviestar.account import _NoRedirectHandler, _credential_for_connection, _read_state
+from moviestar.spatial_clip_store import is_private_clip
 from moviestar.account_plan import capacity_failure
 from moviestar.download import _origin, configured_watch_origin, watch_link
 from moviestar.replacement_state import StateBusy, StateError, has_records, locked_requests
@@ -422,6 +423,8 @@ def replace(video_id: str, file: Path, dry_run: bool, idempotency_key: str | Non
     try:
         if video is None or (resume is not None and _uuid(resume) is None) or (idempotency_key is not None and not _KEY_RE.fullmatch(idempotency_key)) or (dry_run and resume):
             raise ReplacementError("invalid_request", "Use a video UUID, an optional original key, and either --dry-run or --resume.")
+        if is_private_clip(file):
+            raise ReplacementError("invalid_file", "Choose a finished MP4 outside the scene cache.")
         origin, credential = _connection(viewer=True)
         # Video UUIDs identify an immutable owner/resource at this service.
         # Every recovery request still authorizes the current credential remotely.
