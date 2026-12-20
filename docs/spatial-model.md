@@ -1026,15 +1026,40 @@ Browser paint planes remain PNGs. Decoder references, Chrome, and encoder
 lookahead add native memory beyond the bounded Python frame handoff. Resource
 checks for four/five 4K H.264 sources at 1080p/4K output live under
 `experiments/spatial_stream_performance`; the queue size is not a total RAM budget.
-Export throughput has not been validated against release performance budgets. No unchanged-clip reuse or cache invalidation is added.
+Export throughput has not been validated against release performance budgets.
 Overlapping internal transition inspection and real-content/performance
 acceptance remain separate work before release.
+
+### Trying incremental export
+
+For a local full-length spatial composition with hard cuts, try the experimental
+cache on both the first export and each revision. Use separate output names.
+Leave the flag off to render every clip from scratch.
+
+```sh
+moviestar export --experimental-scene-cache --video-encoder x264 --dry-run
+moviestar export --experimental-scene-cache --video-encoder x264 --out first.mp4
+# Change one on-screen name, then export again in the same workspace.
+moviestar export --experimental-scene-cache --video-encoder x264 --out revised.mp4
+```
+
+The first run stores verified video clips. Later exports can skip drawing and
+encoding unchanged clips. Each run assembles a new movie and processes the
+audio again. A change in a shared style or cue can affect multiple scenes.
+
+The spatial export JSON includes `scene_cache` when you request the option.
+Dry runs report `would_enable` or `would_bypass` without reading the cache or
+checking runtime fingerprints. Real runs report `enabled` or `bypassed`, a
+`reason` for bypass, clip counts `reused` and `rendered`, and a list of
+`rendered_scene_ids`. A scene with speed changes may span several clips.
+Review, preview, transitions, mixed layouts and encoders other than x264
+bypass reuse. Non-spatial exports have no cache receipt. Automatic encoder
+selection qualifies when it resolves to x264.
 
 ### Cleaning private scene video
 
 Moviestar reserves `moviestar/.cache/scene-video/v1/` for disposable video-only
-intermediates. Automatic reuse across exports is still disabled. A normal
-export does not populate the store yet. Keep finished videos outside
+intermediates. Only exports that opt in populate this store. Keep finished videos outside
 `moviestar/.cache/`. Local media and JSON output commands reject paths there,
 including symbolic links into the cache. Use original media or a finished
 export as input to `moviestar load`. Cached clips can disappear during eviction

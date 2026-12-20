@@ -7269,10 +7269,14 @@ def _render_scene_video_artifacts(
     with ExitStack() as stack:
         browser_session = None
         media_session = None
-        for path, render_plan in zip(
-            artifacts["scene_clip_paths"],
-            artifacts["render_plans"],
-        ):
+        cache = artifacts.get("export_cache")
+        if cache is not None:
+            stack.enter_context(cache.pin())
+        for index, (path, render_plan) in enumerate(zip(
+            artifacts["scene_clip_paths"], artifacts["render_plans"], strict=True,
+        )):
+            if cache is not None and cache.stage(index):
+                continue
             frame_source = None
             _write_highlight_ass(render_plan.get("overlay_context"))
             if render_plan.get('spatial_render'):
@@ -29494,6 +29498,12 @@ def _export_composition(
 @_review_report_option
 @_output_canvas_option
 @_video_encoder_option
+@click.option(
+    "--experimental-scene-cache", is_flag=True,
+    help="Reuse verified video clips across local full x264 spatial exports with hard cuts. "
+    "Stores private media under moviestar/.cache/ (2 GiB by default). "
+    "Use --dry-run to check eligibility and clean --scene-cache to inspect or remove clips.",
+)
 def export_cmd(
     output: str | None,
     fast: bool,
@@ -29512,6 +29522,7 @@ def export_cmd(
     max_bytes: int | None = None,
     review_report: bool = False,
     canvas: str | None = None,
+    experimental_scene_cache: bool = False,
 ) -> None:
     """Render the current edit spec to a final MP4.
 
@@ -29616,6 +29627,7 @@ def export_cmd(
     if source_arg is None and (spec.get("spatial") or {}).get("scenes"):
         from moviestar.spatial_video import spatial_video_command
         spatial_video_command(project=project, spec=spec, command='export', output=output,
+                              local_cache_requested=experimental_scene_cache,
                               dry_run=dry_run, preview=preview, fast=fast, quiet=quiet,
                               loudness_target=loudness_target,
                               loudness_true_peak=loudness_true_peak_limit,
