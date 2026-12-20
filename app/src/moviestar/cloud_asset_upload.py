@@ -88,6 +88,11 @@ def _failure(status, body, *, reservation=False, **fields):
         for name in ('required_bytes','remaining_bytes'):
             value=details.get(name)
             if type(value) is int and 0<=value<=2**53-1:fields[name]=value
+    if code in ('storage_limit','asset_limit') and isinstance(error,dict):
+        from moviestar.cloud_inspection_errors import _safe_handoff_url
+        billing=_safe_handoff_url(error.get('billing_url'))
+        if billing:
+            fields['billing_url']=billing
     _fail(code if isinstance(code, str) and code in _HINTS else "asset_unavailable", **fields)
 
 
