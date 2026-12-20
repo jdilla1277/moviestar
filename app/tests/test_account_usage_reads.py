@@ -159,3 +159,167 @@ def test_malformed_entitlement_is_unknown_instead_of_claiming_paid_access(remote
     result=invoke('usage')
     assert result.exit_code==1
     assert json.loads(result.output)['error']['code']=='invalid_response'
+
+
+def test_usage_preserves_optional_billing_url_and_request_endpoint_and_rejects_foreign_origins(remote):
+    _, body = remote
+    body['links']['billing_url'] = 'https://service.invalid/account#billing'
+    body['support']['request_endpoint'] = 'https://service.invalid/api/v1/account/support-requests'
+    result = invoke('usage')
+    assert result.exit_code == 0, result.output
+    parsed = json.loads(result.output)
+    assert parsed['links']['billing_url'] == 'https://service.invalid/account#billing'
+    assert parsed['support']['request_endpoint'] == 'https://service.invalid/api/v1/account/support-requests'
+
+    body['links']['billing_url'] = 'https://evil.invalid/account#billing'
+    assert json.loads(invoke('usage').output)['error']['code'] == 'invalid_response'
+
+    body['links']['billing_url'] = 'https://service.invalid/account#billing'
+    body['support']['request_endpoint'] = 'https://evil.invalid/api/v1/account/support-requests'
+    assert json.loads(invoke('usage').output)['error']['code'] == 'invalid_response'
+
+
+def test_account_request_upgrade_submits_replays_and_strips_private_fields(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cloud, '_connection', lambda command: ('https://service.invalid/api/v1/account/cloud', 'mvs_' + 'a' * 43))
+    key = '10000000-0000-4000-8000-000000000099'
+    response_body = {
+        'status': 'received',
+        'replayed': False,
+        'request': {
+            'id': '20000000-0000-4000-8000-000000000001',
+            'kind': 'design_partner',
+            'created_at': '2030-01-12T12:00:00Z',
+            'plan': 'free',
+            'contact_available': True,
+            'internal_note': 'private',
+        },
+        'idempotency_key': key,
+        'billing_url': 'https://service.invalid/account#billing',
+        'support_email': 'support@example.invalid',
+        'webhook_url': 'private',
+    }
+
+    def fake_request(url, credential, **kwargs):
+        calls.append((url, kwargs))
+        return (200 if response_body['replayed'] else 201), response_body
+
+    monkeypatch.setattr(cloud, '_request', fake_request)
+
+    result = invoke(
+        'request-upgrade',
+        '--kind', 'design_partner',
+        '--message', 'Need higher quota for company brain.',
+        '--requested-limits', '500 GB storage',
+        '--follow-up-email', 'Founder@Example.com',
+        '--idempotency-key', key,
+    )
+    assert result.exit_code == 0, result.output
+    parsed = json.loads(result.output)
+    assert parsed['status'] == 'received'
+    assert parsed['replayed'] is False
+    assert parsed['request']['id'] == '20000000-0000-4000-8000-000000000001'
+    assert parsed['billing_url'] == 'https://service.invalid/account#billing'
+    assert 'private' not in result.output
+    assert calls[-1][0] == 'https://service.invalid/api/v1/account/support-requests'
+    assert calls[-1][1]['method'] == 'POST'
+    assert calls[-1][1]['key'] == key
+    assert calls[-1][1]['payload'] == {
+        'kind': 'design_partner',
+        'message': 'Need higher quota for company brain.',
+        'requested_limits': '500 GB storage',
+        'follow_up_email': 'founder@example.com',
+    }
+
+    response_body['replayed'] = True
+    replay = invoke('request-upgrade', '--kind', 'design_partner', '--message', 'Need higher quota for company brain.', '--idempotency-key', key)
+    assert replay.exit_code == 0, replay.output
+    assert json.loads(replay.output)['replayed'] is True
+
+
+@pytest.mark.parametrize('status,code,expected', [
+    (409, 'idempotency_conflict', 'idempotency_conflict'),
+    (429, 'rate_limited', 'rate_limited'),
+    (404, None, 'unsupported_operation'),
+    (401, 'credential_invalid', 'credential_invalid'),
+])
+def test_account_request_upgrade_error_mapping_preserves_retry_key(monkeypatch, status, code, expected):
+    monkeypatch.setattr(cloud, '_connection', lambda command: ('https://service.invalid/api/v1/account/cloud', 'mvs_' + 'a' * 43))
+    err_body = {'error': {'code': code, **({'retry_after_seconds': 3600} if code == 'rate_limited' else {})}} if code else {}
+    monkeypatch.setattr(cloud, '_request', lambda *a, **k: (status, err_body))
+    result = invoke('request-upgrade', '--message', 'Need more quota', '--idempotency-key', 'retry-1')
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload['error']['code'] == expected
+    assert payload['idempotency_key'] == 'retry-1'
+    if expected == 'rate_limited':
+        assert payload['error']['retry_after_seconds'] == 3600
+    else:
+        assert 'retry_after_seconds' not in payload['error']
+
+
+@pytest.mark.parametrize('args', [
+    ('request-upgrade', '--message', '   '),
+    ('request-upgrade', '--message', 'ok', '--follow-up-email', 'not-an-email'),
+    ('request-upgrade', '--message', 'ok', '--idempotency-key', 'bad key!'),
+])
+def test_account_request_upgrade_rejects_invalid_inputs_locally(monkeypatch, args):
+    called = []
+    monkeypatch.setattr(cloud, '_request', lambda *a, **k: called.append((a, k)))
+    result = invoke(*args)
+    assert result.exit_code == 1
+    assert json.loads(result.output)['error']['code'] == 'invalid_request'
+    assert called == []
+
+
+def test_cloud_inspection_and_upload_errors_pass_through_safe_billing_url(capsys):
+    import click
+    from moviestar.cloud_inspection_errors import account_error
+    from moviestar import cloud_asset_upload
+
+    with pytest.raises(click.exceptions.Exit):
+        account_error('cloud watch', {
+            'error': {
+                'code': 'cloud_processing_limit',
+                'message': 'Out of processing allowance.',
+                'retryable': False,
+                'billing_url': 'https://trymoviestar.com/account#billing',
+                'manage_url': 'https://trymoviestar.com/activity',
+            },
+            'usage': {'plan': 'free'},
+        })
+    out = json.loads(capsys.readouterr().out)
+    assert out['billing_url'] == 'https://trymoviestar.com/account#billing'
+    assert out['manage_url'] == 'https://trymoviestar.com/activity'
+
+    # Unsafe URLs (schemes, credentials, whitespace/control chars) are stripped
+    for bad_billing, bad_manage in [
+        ('javascript:alert(1)', 'https://user:pass@evil.invalid/'),
+        ('https://trymoviestar.com/account\r\nX-Injected: 1', 'https://trymoviestar.com/activity\tfoo'),
+        ('https://trymoviestar.com/account#billing extra', 'https://trymoviestar.com/activity\x7f'),
+    ]:
+        with pytest.raises(click.exceptions.Exit):
+            account_error('cloud watch', {
+                'error': {
+                    'code': 'cloud_processing_limit',
+                    'message': 'Out of processing allowance.',
+                    'billing_url': bad_billing,
+                    'manage_url': bad_manage,
+                },
+            })
+        out = json.loads(capsys.readouterr().out)
+        assert 'billing_url' not in out
+        assert 'manage_url' not in out
+
+    # Upload storage_limit also forwards safe billing_url
+    with pytest.raises(click.exceptions.Exit):
+        cloud_asset_upload._failure(409, {
+            'error': {
+                'code': 'storage_limit',
+                'details': {'required_bytes': 2000, 'remaining_bytes': 1000},
+                'billing_url': 'https://trymoviestar.com/account#billing',
+            },
+        })
+    out = json.loads(capsys.readouterr().out)
+    assert out['status'] == 'storage_limit'
+    assert out['billing_url'] == 'https://trymoviestar.com/account#billing'

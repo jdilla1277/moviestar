@@ -76,12 +76,32 @@ creates no saved edit, and adds no charge. There are no automatic overage charge
 ## Web and support handoffs
 
 Both commands return `links.usage_url`, `links.activity_url`, and
-`links.manage_assets_url` on the connected service. The browser may require its
-own sign-in. `support.email` and `support.url` let you ask for more flexibility;
-opening the mailto link opens a composer and does not send email.
+`links.manage_assets_url` on the connected service, and compatible services also
+return `links.billing_url` (`/account#billing`) for human-approved plan upgrades.
+The browser may require its own sign-in. `support.email` and `support.url` let
+you ask for more flexibility; opening the mailto link opens a composer and does
+not send email.
 
-These reads do not purchase a plan, change payment information, cancel a plan,
-or send support mail.
+Compatible services also expose `support.request_endpoint`
+(`POST /api/v1/account/support-requests`) so an approved installation or agent
+can file an upgrade, higher-limits, or partner inquiry without touching payment
+or billing state:
+
+```sh
+moviestar account request-upgrade \
+  --kind custom_limits \
+  --message "Need higher monthly Cloud allowance for batch caption renders." \
+  --requested-limits "100 GB storage, 10 concurrent Cloud jobs"
+```
+
+Pass `--kind design_partner|custom_limits|plus_upgrade|other`, optional
+`--follow-up-email`, and optional `--idempotency-key` for safe retries. The
+service derives account identity from your approved installation and rate-limits
+requests to 5 per 24 hours per account.
+
+Read commands do not purchase a plan, change payment information, cancel a plan,
+or send support mail. `account request-upgrade` only files a human-reviewed
+inquiry; it never charges a card or mutates your plan.
 
 ## Hosted MCP and HTTP
 
@@ -90,6 +110,10 @@ On a compatible hosted MCP server, use:
 - `moviestar_get_usage` with `{}`.
 - `moviestar_list_activity` with `{ "type": "cloud", "limit": 10 }`.
   Pass the returned `next_cursor` as `cursor` for another page.
+- `moviestar_request_upgrade` with
+  `{ "kind": "custom_limits", "message": "...", "idempotency_key": "YOUR_UUID" }`
+  to file an upgrade, higher-limits, or partner inquiry on behalf of the signed-in
+  account.
 
 Sign in through the server's OAuth flow, or authenticate a developer-controlled
 MCP client with a [personal API key](api-keys.md). Tool metadata is public;
@@ -106,6 +130,15 @@ Authorization: Bearer YOUR_PERSONAL_API_KEY
 ```http
 GET /api/v1/account/activity/tasks?type=cloud&limit=10
 Authorization: Bearer YOUR_PERSONAL_API_KEY
+```
+
+```http
+POST /api/v1/account/support-requests
+Authorization: Bearer YOUR_PERSONAL_API_KEY
+Content-Type: application/json
+Idempotency-Key: YOUR_UUID
+
+{"kind":"custom_limits","message":"Need higher monthly allowance for batch renders."}
 ```
 
 CLI installation requests use the existing installation transport and credential

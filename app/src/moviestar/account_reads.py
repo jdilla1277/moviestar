@@ -5,6 +5,7 @@ import json
 import re
 from datetime import datetime
 from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
 
 import click
 
@@ -13,20 +14,30 @@ from moviestar.account_plan import public_entitlement
 _COUNT_MAX = 2**53 - 1
 _UUID = re.compile(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$", re.I)
 _CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+_RETRY_KEY = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_EMAIL = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
+_REQUEST_KINDS = ("design_partner", "custom_limits", "plus_upgrade", "other")
 _ERRORS = {
     "credential_invalid": "Run 'moviestar account status' and reconnect this installation if needed.",
     "account_required": "Complete your account setup on the service website.",
     "account_setup_required": "Complete your account setup on the service website.",
     "account_consent_required": "Run 'moviestar account terms' and review the current terms, then retry.",
-    "invalid_request": "Use the command help for supported pagination and filters.",
+    "invalid_request": "Use the command help for supported pagination, filters, and request fields.",
+    "idempotency_conflict": "This idempotency key already belongs to a different request. Retry the original request or pass a new --idempotency-key.",
+    "rate_limited": "Daily support request limit reached (5 per 24 hours). Retry later or email support directly.",
+    "unsupported_operation": "The connected service does not support agentic support requests yet. Email support or update the service.",
+    "support_unavailable": "Support requests are temporarily unavailable. Preserve your --idempotency-key and retry later.",
     "account_unavailable": "Account data is unavailable. Retry later; missing usage is not zero. Your connection has not been removed.",
     "invalid_response": "The service returned unsupported or incomplete account data. Update compatible client/service versions and retry; no balance was inferred.",
 }
 
 
-def _fail(code: str) -> None:
-    click.echo(json.dumps({"error": {"code": code, "message": _ERRORS[code],
-                                    "retryable": code == "account_unavailable"}}, indent=2))
+def _fail(code: str, *, error_extra=None, **extra) -> None:
+    err = {"code": code, "message": _ERRORS[code],
+           "retryable": code in ("account_unavailable", "support_unavailable", "rate_limited")}
+    if error_extra:
+        err.update(error_extra)
+    click.echo(json.dumps({"error": err, **extra}, indent=2))
     raise click.exceptions.Exit(1)
 
 
@@ -191,11 +202,21 @@ def _public_response(body, origin, *, activity):
                 "manage_assets_url": origin + "/account/assets"}
     if not isinstance(links, dict) or any(links.get(k) != v for k, v in expected.items()):
         return None
-    support = _fields(body.get("support"), {"email": lambda v: isinstance(v, str) and re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+", v) is not None,
-                                            "url": lambda v: isinstance(v, str) and len(v) <= 4096})
+    public_links = dict(expected)
+    if "billing_url" in links:
+        if links["billing_url"] not in (origin + "/account#billing", origin + "/account"):
+            return None
+        public_links["billing_url"] = links["billing_url"]
+    raw_support = body.get("support")
+    support = _fields(raw_support, {"email": lambda v: isinstance(v, str) and _EMAIL.fullmatch(v) is not None,
+                                    "url": lambda v: isinstance(v, str) and len(v) <= 4096})
     if support is None or not support["url"].startswith("mailto:" + support["email"] + "?"):
         return None
-    result = {"links": expected, "support": support, "local_execution_free": True, "automatic_overage_charges": False}
+    if "request_endpoint" in raw_support:
+        if raw_support["request_endpoint"] != origin + "/api/v1/account/support-requests":
+            return None
+        support["request_endpoint"] = raw_support["request_endpoint"]
+    result = {"links": public_links, "support": support, "local_execution_free": True, "automatic_overage_charges": False}
     if not activity:
         usage = _usage(body.get("usage"))
         return None if usage is None else {"usage": usage, **result}
@@ -274,3 +295,103 @@ def register_account_reads(account):
         if cursor is not None and not _CURSOR.fullmatch(cursor):
             _fail("invalid_request")
         _read("account activity", activity=True, limit=limit, cursor=cursor, cloud_only=cloud_only)
+
+    @account.command("request-upgrade")
+    @click.option("--kind", type=click.Choice(_REQUEST_KINDS), default="custom_limits", show_default=True,
+                  help="Request category for the Moviestar team.")
+    @click.option("--message", required=True, help="Use case and context (1-4000 chars; never include payment details or secrets).")
+    @click.option("--requested-limits", default=None, help="Optional target monthly processing, output, storage, or concurrency limits (1-500 chars).")
+    @click.option("--follow-up-email", default=None, help="Optional reply email if different from your account email.")
+    @click.option("--idempotency-key", default=None, help="Stable retry key (UUID generated automatically if omitted).")
+    def request_upgrade(kind, message, requested_limits, follow_up_email, idempotency_key):
+        """Submit an authenticated design-partner, custom-limit, or Plus upgrade request.
+
+        Returns a durable request ID and the account billing URL without
+        collecting payment details in the terminal. Retain the returned
+        idempotency_key when retrying after uncertain network replies so the
+        same request ID is recovered without duplicating notifications.
+        """
+        cleaned_message = message.strip()
+        if not cleaned_message or len(cleaned_message) > 4000:
+            _fail("invalid_request")
+        payload = {"kind": kind, "message": cleaned_message}
+        if requested_limits is not None:
+            cleaned_limits = requested_limits.strip()
+            if not cleaned_limits or len(cleaned_limits) > 500:
+                _fail("invalid_request")
+            payload["requested_limits"] = cleaned_limits
+        if follow_up_email is not None:
+            cleaned_email = follow_up_email.strip().lower()
+            if not cleaned_email or len(cleaned_email) > 254 or not _EMAIL.fullmatch(cleaned_email):
+                _fail("invalid_request")
+            payload["follow_up_email"] = cleaned_email
+        retry_key = str(uuid4()) if idempotency_key is None else idempotency_key.strip()
+        if not _RETRY_KEY.fullmatch(retry_key):
+            _fail("invalid_request")
+
+        from moviestar.cloud import _connection, _request
+        endpoint, credential = _connection("account request-upgrade")
+        parsed = urlsplit(endpoint)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        status, body = _request(
+            origin + "/api/v1/account/support-requests",
+            credential,
+            payload=payload,
+            key=retry_key,
+            method="POST",
+        )
+        if status not in (200, 201):
+            raw_error = body.get("error") if isinstance(body.get("error"), dict) else {}
+            code = raw_error.get("code")
+            if status == 401:
+                resolved = "credential_invalid"
+            elif status in (404, 405):
+                resolved = "unsupported_operation"
+            elif isinstance(code, str) and code in _ERRORS:
+                resolved = code
+            else:
+                resolved = "support_unavailable"
+            error_extra = {}
+            if resolved == "rate_limited":
+                retry_after = raw_error.get("retry_after_seconds")
+                if type(retry_after) is int and 1 <= retry_after <= _COUNT_MAX:
+                    error_extra["retry_after_seconds"] = retry_after
+            _fail(resolved, error_extra=error_extra, idempotency_key=retry_key)
+
+        result = _public_support_response(body, origin, retry_key)
+        if result is None:
+            _fail("invalid_response", idempotency_key=retry_key)
+        click.echo(json.dumps(result, indent=2))
+
+
+def _public_support_response(body, origin, expected_key):
+    if (
+        not isinstance(body, dict)
+        or body.get("status") != "received"
+        or type(body.get("replayed")) is not bool
+        or body.get("idempotency_key") != expected_key
+        or body.get("billing_url") not in (origin + "/account#billing", origin + "/account")
+        or not isinstance(body.get("support_email"), str)
+        or not _EMAIL.fullmatch(body["support_email"])
+    ):
+        return None
+    req = _fields(
+        body.get("request"),
+        {
+            "id": _id,
+            "kind": lambda v: v in _REQUEST_KINDS,
+            "created_at": _date,
+            "plan": lambda v: v in ("free", "plus"),
+            "contact_available": lambda v: type(v) is bool,
+        },
+    )
+    if req is None:
+        return None
+    return {
+        "status": "received",
+        "replayed": body["replayed"],
+        "request": req,
+        "idempotency_key": expected_key,
+        "billing_url": body["billing_url"],
+        "support_email": body["support_email"],
+    }
