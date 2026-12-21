@@ -1047,14 +1047,26 @@ The first run stores verified video clips. Later exports can skip drawing and
 encoding unchanged clips. Each run assembles a new movie and processes the
 audio again. A change in a shared style or cue can affect multiple scenes.
 
-The spatial export JSON includes `scene_cache` when you request the option.
+With the flag, every successful export and dry run includes `scene_cache`.
 Dry runs report `would_enable` or `would_bypass` without reading the cache or
 checking runtime fingerprints. Real runs report `enabled` or `bypassed`, a
 `reason` for bypass, clip counts `reused` and `rendered`, and a list of
 `rendered_scene_ids`. A scene with speed changes may span several clips.
 Review, preview, transitions, mixed layouts and encoders other than x264
-bypass reuse. Non-spatial exports have no cache receipt. Automatic encoder
-selection qualifies when it resolves to x264.
+bypass reuse. Automatic encoder selection qualifies when it resolves to x264.
+
+For example, a preset-only `scenes set` project can have hard cuts and use
+x264 while still taking the preset renderer. Its dry run reports:
+
+```json
+{"scene_cache": {"status": "would_bypass", "reason": "non_spatial_composition"}}
+```
+
+The export proceeds normally and reports `bypassed` with zero reuse. A
+single-source edit or an explicit `--source` selection reports `source_export`.
+Both clip counts are zero for those exports because they produce no intermediate
+scene clips. These routes warn on stderr unless `--quiet` is set. Without
+`--experimental-scene-cache`, the JSON omits `scene_cache`.
 
 ### Cleaning private scene video
 

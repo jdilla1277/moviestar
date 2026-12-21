@@ -54,9 +54,12 @@ time-mapping, rendering, and structured verification data.
 - Preview expensive or replacing operations with `--dry-run`. Review resolved
   ranges, durations, warnings, output paths, and FFmpeg plans before applying.
 - When asked to test incremental local export, check `export --help` for
-  `--experimental-scene-cache`. Use it on both passes of a full hard-cut
-  spatial x264 export. Check `scene_cache.status` and report the clip counts
-  `reused` and `rendered` or the bypass reason. Keep private cache files local.
+  `--experimental-scene-cache`. Try it with `--dry-run` first. If
+  `scene_cache.status` is `would_bypass`, report `scene_cache.reason` before
+  spending time on a benchmark. Preset-only and source exports cannot reuse
+  clips. For `would_enable`, use the flag on both passes in the same workspace.
+  Report actual `reused` and `rendered` clip counts or the runtime bypass reason.
+  Keep private cache files local.
 - Remember the clocks: `trim` is result-time, `find` reports both source and
   result ranges, and composition ranges are documented per command. Never
   substitute one time space for another.

@@ -28959,6 +28959,31 @@ def find_cmd(
 
 
 
+def _non_spatial_cache_report(
+    *, dry_run: bool, quiet: bool, render_plans: list[dict] | None = None,
+) -> dict:
+    """Report an explicit cache request without loading the spatial renderer."""
+    source = render_plans is None
+    if not quiet:
+        route = "a source export" if source else "a non-spatial composition"
+        click.echo(
+            f"Warning: --experimental-scene-cache requires a spatial composition "
+            f"with hard cuts. Skipping the cache for {route}.",
+            err=True,
+        )
+    receipt = {
+        "status": "would_bypass" if dry_run else "bypassed",
+        "reason": "source_export" if source else "non_spatial_composition",
+    }
+    if not dry_run:
+        # Direct source exports never render intermediate scene clips.
+        plans = render_plans or []
+        ids = (plan["scene"].get("id") for plan in plans)
+        receipt.update(reused=0, rendered=len(plans),
+                       rendered_scene_ids=list(dict.fromkeys(i for i in ids if i)))
+    return receipt
+
+
 def _export_scene_layout_composition(
     *,
     project: dict,
@@ -28977,6 +29002,7 @@ def _export_scene_layout_composition(
     quiet: bool = False,
     video_encoder: str = "auto",
     review: bool = False,
+    experimental_scene_cache: bool = False,
 ) -> None:
     plan, render_plans = _scene_render_plans_for_range(
         project=project,
@@ -29089,6 +29115,10 @@ def _export_scene_layout_composition(
             for transition in artifacts["transition_render_plan"]
         ],
     }
+    if experimental_scene_cache:
+        base_result["scene_cache"] = _non_spatial_cache_report(
+            dry_run=dry_run, quiet=quiet, render_plans=render_plans,
+        )
     if artifacts["audio_dropped_note"] is not None:
         base_result["audio_dropped_note"] = artifacts["audio_dropped_note"]
     _add_audio_join_fade_result(base_result, audio_join_fade)
@@ -29347,6 +29377,7 @@ def _export_composition(
     quiet: bool = False,
     video_encoder: str = "auto",
     review: bool = False,
+    experimental_scene_cache: bool = False,
 ) -> None:
     """Render a populated composition to one MP4.
 
@@ -29367,6 +29398,7 @@ def _export_composition(
     if _is_layout_composition(composition):
         if _is_scene_layout_composition(composition):
             _export_scene_layout_composition(
+                experimental_scene_cache=experimental_scene_cache,
                 project=project,
                 spec=spec,
                 composition=composition,
@@ -29502,7 +29534,8 @@ def _export_composition(
     "--experimental-scene-cache", is_flag=True,
     help="Reuse verified video clips across local full x264 spatial exports with hard cuts. "
     "Stores private media under moviestar/.cache/ (2 GiB by default). "
-    "Use --dry-run to check eligibility and clean --scene-cache to inspect or remove clips.",
+    "Check scene_cache.status and reason with --dry-run. Preset and source exports "
+    "bypass reuse. Use clean --scene-cache to inspect or remove clips.",
 )
 def export_cmd(
     output: str | None,
@@ -29645,6 +29678,7 @@ def export_cmd(
     #     both `--source <id>` and `concat` as paths forward.
     if source_arg is None and composition is not None:
         _export_composition(
+            experimental_scene_cache=experimental_scene_cache,
             project=project,
             spec=spec,
             composition=composition,
@@ -29793,6 +29827,9 @@ def export_cmd(
     # where the real call would invoke ffmpeg + read the file back;
     # dry-run instead builds the ffmpeg command via the pure builder
     # and emits the would-be envelope.
+    cache_fields = {}
+    if experimental_scene_cache:
+        cache_fields["scene_cache"] = _non_spatial_cache_report(dry_run=dry_run, quiet=quiet)
     if dry_run:
         ffmpeg_cmd = build_render_segments_command(
             render_inputs,
@@ -29809,6 +29846,7 @@ def export_cmd(
             highlight_ass=_highlight_ass_arg(planned_overlays),
         )
         result: dict = {
+            **cache_fields,
             "dry_run": True,
             "status": "would_render",
             "would_render_to": abs_output,
@@ -29953,6 +29991,7 @@ def export_cmd(
         actual_duration = 0.0
 
     result: dict = {
+        **cache_fields,
         "status": "exported",
         "out": abs_output,
         "source": {"id": source_id, "path": os.path.realpath(source_path)},

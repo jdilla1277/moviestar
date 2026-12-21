@@ -136,3 +136,46 @@ def test_gain_edit_refreshes_audio_without_repainting(video_project, browser_ses
     assert export("quieter")["reused"] == 1
     assert not browser_sessions
     assert _rms("quieter.mp4") == pytest.approx(_rms("original.mp4") * 10 ** (-12 / 20), rel=.06)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("route", ["preset", "source", "implicit_source"])
+def test_non_spatial_export_explains_cache_bypass(timeline, monkeypatch, route, dry_run):
+    def unexpected(*args, **kwargs):
+        pytest.fail("cache bypass touched the store or fingerprinted the environment")
+
+    monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", unexpected)
+    monkeypatch.setattr(ClipStore, "__init__", unexpected)
+    args = ["export", "--video-encoder", "x264", "--out", "test.mp4"]
+    if route == "source":
+        args.extend(["--source", "camera"])
+    else:
+        timeline.pop("spatial")
+        if route == "implicit_source":
+            timeline.pop("composition")
+        save_spec(timeline)
+    if dry_run:
+        args.append("--dry-run")
+    runner = CliRunner()
+    result = runner.invoke(command.cli, [*args, FLAG], env={"MOVIESTAR_QUIET": None})
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    if route == "preset":
+        assert data["mode"] == "scene_composition"
+    assert Path("test.mp4").exists() == (not dry_run)
+    expected = dict(status="would_bypass" if dry_run else "bypassed",
+                    reason="non_spatial_composition" if route == "preset" else "source_export")
+    if not dry_run:
+        ids = ["interview", "middle", "end"] if route == "preset" else []
+        expected.update(reused=0, rendered=len(ids), rendered_scene_ids=ids)
+    assert data["scene_cache"] == expected
+    assert FLAG in result.stderr and "spatial composition" in result.stderr
+    if dry_run:
+        quiet = runner.invoke(command.cli, [*args, FLAG, "--quiet"])
+        assert quiet.exit_code == 0 and quiet.stderr == ""
+        assert json.loads(quiet.stdout) == data
+        ordinary = runner.invoke(command.cli, args)
+        assert ordinary.exit_code == 0 and FLAG not in ordinary.stderr
+        del data["scene_cache"]
+        assert json.loads(ordinary.stdout) == data
+    assert not Path("moviestar/.cache").exists()
