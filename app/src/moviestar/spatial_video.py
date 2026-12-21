@@ -272,13 +272,14 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
             }
             cache = None
             if local_cache_requested and command == 'export':
-                from moviestar.spatial_export_cache import plan_cache
+                from moviestar.spatial_export_cache import SpatialInputsChanged, plan_cache
                 cache, result['scene_cache'] = plan_cache(
                     artifacts, project_root=root, timeline=timeline, from_s=from_s, to_s=to_s,
                     preview=preview, review=review, render_size=render_size,
                     needs_finish=bool(needs_finish), dry_run=dry_run,
                 )
                 artifacts['export_cache'] = cache
+                c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
             if artifacts['audio_dropped_note']:
                 result['audio_dropped_note'] = artifacts['audio_dropped_note']
             if fast:
@@ -325,7 +326,14 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 )
                 result['actual_duration'] = format_timecode(float(c.run_ffprobe(str(staged))['format']['duration']))
                 if cache is not None:
-                    result['scene_cache'] = cache.finish()
+                    try:
+                        result['scene_cache'] = cache.finish()
+                    except SpatialInputsChanged as exc:
+                        c._error_exit_with_hint(
+                            command, str(exc),
+                            "Retry the export once the renderer and referenced media, images and fonts are stable.",
+                        )
+                    c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
                 os.replace(staged, destination)
                 result['out'] = str(destination)
             c._echo_render_result(result)

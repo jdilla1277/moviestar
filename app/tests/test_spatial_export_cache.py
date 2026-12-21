@@ -10,6 +10,7 @@ import pytest
 
 from moviestar import cli as command, spatial_clip_keys, spatial_ffmpeg_health
 from moviestar.spatial_clip_store import ClipStore
+from moviestar.spatial_export_cache import ExportCache, plan_cache
 from moviestar.spec import save_spec
 from tests.test_spatial_render import project
 from tests.test_spatial_video import _invoke, browser_sessions, video_project
@@ -61,7 +62,15 @@ def test_revision_reuses_pixels_and_preserves_audio(timeline, browser_sessions, 
     assert len(encodes) == 3
     encodes.clear()
     browser_sessions.clear()
-    assert export("warm") == dict(status="enabled", reason=None, reused=3, rendered=0, rendered_scene_ids=[])
+    probes = []
+    with monkeypatch.context() as patch:
+        def fingerprint(root):
+            probes.append(root)
+            return "consistent" if len(probes) == 1 else None
+
+        patch.setattr(spatial_clip_keys, "renderer_fingerprint", fingerprint)
+        assert export("warm") == dict(status="enabled", reason=None, reused=3, rendered=0, rendered_scene_ids=[])
+        assert len(probes) == 1
     assert not encodes and not browser_sessions and checks == ["x264", "x264"]
     assert streams("cold", decode=True) == streams("warm", decode=True)
 
@@ -95,9 +104,65 @@ def test_cache_is_explicit_and_dry_run_is_read_only(timeline, monkeypatch):
 
 def test_unverified_environment_falls_back(video_project, monkeypatch):
     monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: None)
-    assert export("fallback") == dict(status="bypassed", reason="unverified_environment",
-                                      reused=0, rendered=1, rendered_scene_ids=["interview"])
+    result = CliRunner().invoke(command.cli, ["export", FLAG, "--video-encoder", "x264",
+                                              "--out", "fallback.mp4"], env={"MOVIESTAR_QUIET": None})
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["scene_cache"] == dict(
+        status="bypassed", reason="unverified_environment", reused=0, rendered=1,
+        rendered_scene_ids=["interview"])
+    assert FLAG in result.stderr and "verify" in result.stderr
     assert not Path("moviestar/.cache").exists()
+
+
+def test_mixed_export_rechecks_renderer_before_publishing(tmp_path, monkeypatch):
+    store = ClipStore(tmp_path)
+    cache = ExportCache(store, spatial_clip_keys.ExportInputs(environment="before"),
+                        [object(), object()], ["first", "second"], misses=[1])
+    monkeypatch.setattr(store, "publish", lambda clip: pytest.fail("published unverified clip"))
+    monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: None)
+    report = cache.finish()
+    assert report["reused"] == report["rendered"] == 1
+    assert report["write_skipped_reason"] == "unverified_environment"
+    monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: "after")
+    with pytest.raises(ValueError, match="changed"):
+        cache.finish()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_preset_only_render_plan_uses_active_scenes(tmp_path, dry_run):
+    artifacts = dict(render_plans=[{"scene": {}}, {"scene": {"id": "title"}}],
+                     video_encoder="x264", stream_copy_scenes=False)
+    cache, receipt = plan_cache(artifacts, project_root=tmp_path, timeline=None, from_s=0,
+                                to_s=None, preview=False, review=False, render_size=None,
+                                needs_finish=False, dry_run=dry_run)
+    assert cache is None and receipt["reason"] == "non_spatial_composition"
+    if not dry_run:
+        assert receipt["rendered"] == 2 and receipt["rendered_scene_ids"] == ["title"]
+
+
+@pytest.mark.parametrize("encoder,options,reason", [
+    ("x264", ["--preview"], "unsupported_mode"),
+    ("videotoolbox", [], "unsupported_encoder"),
+])
+def test_spatial_bypass_warns_unless_quiet(video_project, monkeypatch, encoder, options, reason):
+    monkeypatch.setattr(command, "resolve_video_encoder", lambda requested, **kwargs: encoder)
+    runner = CliRunner()
+    args = ["export", FLAG, "--dry-run", "--video-encoder", "auto", *options]
+    for extra, quiet in [([], None), (["--quiet"], None), ([], "1")]:
+        result = runner.invoke(command.cli, [*args, *extra], env={"MOVIESTAR_QUIET": quiet})
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["scene_cache"]["reason"] == reason
+        assert (FLAG in result.stderr) == (not extra and not quiet)
+
+
+def test_failed_cache_publication_warns_once_and_keeps_movie(video_project, monkeypatch):
+    monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: "consistent")
+    monkeypatch.setattr(ClipStore, "publish", lambda self, clip: False)
+    result = CliRunner().invoke(command.cli, ["export", FLAG, "--video-encoder", "x264",
+                                              "--out", "finished.mp4"], env={"MOVIESTAR_QUIET": None})
+    assert result.exit_code == 0 and Path("finished.mp4").is_file(), result.output
+    assert json.loads(result.stdout)["scene_cache"]["reason"] == "store_unavailable"
+    assert result.stderr.count(FLAG) == 1
 
 
 @pytest.mark.parametrize("retarget", [False, True])
@@ -124,7 +189,10 @@ def test_changed_input_during_warm_export_preserves_final(video_project, monkeyp
     monkeypatch.setattr(ClipStore, "stage", change)
     result = CliRunner().invoke(command.cli, ["export", FLAG, "--out", "previous.mp4", "--video-encoder", "x264"])
     assert result.exit_code == 1 and "changed" in json.loads(result.stdout)["error"]
+    hint = json.loads(result.stdout)["hint"]
+    assert "Retry" in hint and "media" in hint and "doctor" not in hint
     assert Path("previous.mp4").read_bytes() == old
+
 
 def test_gain_edit_refreshes_audio_without_repainting(video_project, browser_sessions, monkeypatch):
     from tests.test_spatial_video import _rms
@@ -140,12 +208,15 @@ def test_gain_edit_refreshes_audio_without_repainting(video_project, browser_ses
 
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("route", ["preset", "source", "implicit_source"])
-def test_non_spatial_export_explains_cache_bypass(timeline, monkeypatch, route, dry_run):
+@pytest.mark.parametrize("disabled", [False, True])
+def test_non_spatial_export_explains_cache_bypass(timeline, monkeypatch, route, dry_run, disabled):
     def unexpected(*args, **kwargs):
         pytest.fail("cache bypass touched the store or fingerprinted the environment")
 
     monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", unexpected)
     monkeypatch.setattr(ClipStore, "__init__", unexpected)
+    if disabled:
+        monkeypatch.setenv("MOVIESTAR_SCENE_CACHE_BYTES", "0")
     args = ["export", "--video-encoder", "x264", "--out", "test.mp4"]
     if route == "source":
         args.extend(["--source", "camera"])
@@ -165,11 +236,17 @@ def test_non_spatial_export_explains_cache_bypass(timeline, monkeypatch, route, 
     assert Path("test.mp4").exists() == (not dry_run)
     expected = dict(status="would_bypass" if dry_run else "bypassed",
                     reason="non_spatial_composition" if route == "preset" else "source_export")
+    if disabled:
+        expected["reason"] = "disabled"
     if not dry_run:
         ids = ["interview", "middle", "end"] if route == "preset" else []
         expected.update(reused=0, rendered=len(ids), rendered_scene_ids=ids)
     assert data["scene_cache"] == expected
-    assert FLAG in result.stderr and "spatial composition" in result.stderr
+    assert FLAG in result.stderr
+    if disabled:
+        assert "disabled" in result.stderr and "spatial composition" not in result.stderr
+    else:
+        assert "spatial composition" in result.stderr
     if dry_run:
         quiet = runner.invoke(command.cli, [*args, FLAG, "--quiet"])
         assert quiet.exit_code == 0 and quiet.stderr == ""

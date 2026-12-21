@@ -28959,22 +28959,38 @@ def find_cmd(
 
 
 
+def _warn_scene_cache_bypass(receipt: dict | None, *, quiet: bool) -> None:
+    if quiet or not receipt:
+        return
+    reason = receipt.get("write_skipped_reason") or receipt["reason"]
+    if not reason:
+        return
+    messages = {
+        "disabled": "Caching is disabled by MOVIESTAR_SCENE_CACHE_BYTES.",
+        "non_spatial_composition": "Caching requires a spatial composition with hard cuts.",
+        "source_export": "Source exports have no scene clips to reuse. Caching requires a spatial composition.",
+        "unsupported_mode": "Caching requires a full-length, full-size export.",
+        "unsupported_encoder": "Use --video-encoder x264 to enable scene reuse.",
+        "unsupported_plan": "Caching requires only spatial scenes with hard cuts and no finishing pass.",
+        "unverified_environment": "Could not verify the renderer or input files.",
+        "store_unavailable": "Could not save clips to the local cache.",
+    }
+    action = "skipped cache writes" if receipt.get("write_skipped_reason") else "bypassed"
+    click.echo(f"Warning: --experimental-scene-cache {action}. {messages[reason]}", err=True)
+
+
 def _non_spatial_cache_report(
     *, dry_run: bool, quiet: bool, render_plans: list[dict] | None = None,
 ) -> dict:
     """Report an explicit cache request without loading the spatial renderer."""
-    source = render_plans is None
-    if not quiet:
-        route = "a source export" if source else "a non-spatial composition"
-        click.echo(
-            f"Warning: --experimental-scene-cache requires a spatial composition "
-            f"with hard cuts. Skipping the cache for {route}.",
-            err=True,
-        )
+    from moviestar.spatial_clip_store import cache_budget
+
+    reason = "source_export" if render_plans is None else "non_spatial_composition"
     receipt = {
         "status": "would_bypass" if dry_run else "bypassed",
-        "reason": "source_export" if source else "non_spatial_composition",
+        "reason": reason if cache_budget() else "disabled",
     }
+    _warn_scene_cache_bypass(receipt, quiet=quiet)
     if not dry_run:
         # Direct source exports never render intermediate scene clips.
         plans = render_plans or []

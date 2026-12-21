@@ -43,11 +43,9 @@ class ExportInputs:
     environment: str | None = None
     stamps: dict[Path, list] = field(default_factory=dict)
 
-    def unchanged(self, project: Path) -> bool:
+    def files_unchanged(self) -> bool:
         try:
-            return (self.environment is not None
-                    and self.environment == renderer_fingerprint(project)
-                    and all(file_stamp(path) == stamp for path, stamp in self.stamps.items()))
+            return all(file_stamp(path) == stamp for path, stamp in self.stamps.items())
         except OSError:
             return False
 

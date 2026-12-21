@@ -1065,8 +1065,16 @@ x264 while still taking the preset renderer. Its dry run reports:
 The export proceeds normally and reports `bypassed` with zero reuse. A
 single-source edit or an explicit `--source` selection reports `source_export`.
 Both clip counts are zero for those exports because they produce no intermediate
-scene clips. These routes warn on stderr unless `--quiet` is set. Without
-`--experimental-scene-cache`, the JSON omits `scene_cache`.
+scene clips. Setting `MOVIESTAR_SCENE_CACHE_BYTES=0` takes precedence and
+reports `disabled` on every route. All bypasses warn on stderr unless you
+use `--quiet` or set `MOVIESTAR_QUIET=1`. Without `--experimental-scene-cache`,
+the JSON omits `scene_cache`.
+
+Moviestar checks referenced files again before replacing the output, even
+when every clip was reused. It rechecks the renderer only when saving new
+clips. If that check times out after a mix of hits and misses, the export
+keeps the reuse counts and reports `write_skipped_reason` as
+`unverified_environment`. The new clips are left out of the cache.
 
 ### Cleaning private scene video
 
