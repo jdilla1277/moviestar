@@ -6,8 +6,8 @@ cuts is one logical clip with several retained source spans. Repeating the same
 source makes another appearance; referring to a clip ID keeps its saved footage
 rather than selecting again from that source's latest edits.
 
-This is local functionality. The equivalent Cloud mutation/worker integration
-is a later checkpoint; no remote availability is implied by these examples.
+These examples run locally. For [Cloud joins](cloud-edits.md#assemble-clips-from-multiple-sources),
+check whether the service advertises `join` before applying an edit.
 
 ## One review journey
 
@@ -43,7 +43,7 @@ moviestar export --preview --out baseline.mp4
 ```
 
 Expect four logical clips and 20 seconds. `opening` contains original-source
-15–20s and25–30s; the removed interval stays absent. The two A appearances have
+15–20s and 25–30s; the removed interval stays absent. The two A appearances have
 different IDs. Dry-run changes no files or undo entries. Status reopens the saved
 IDs, source-edit fingerprints, source spans and composition-result ranges.
 Automatically generated IDs in a dry run are provisional/unreserved and may
@@ -69,8 +69,8 @@ moviestar undo
 moviestar status
 ```
 
-Expect B → A → C → A; `opening` moves to result4–14s with both original spans
-and the same ID. Check the picture/audio at joins4s,14s and17s, plus the cut seam9s.
+Expect B → A → C → A; `opening` moves to result 4–14s with both original spans
+and the same ID. Check the picture/audio at joins 4s, 14s and 17s, plus the cut seam 9s.
 Undo restores the previous complete command state, including any coupled fields.
 After a verified save, suggested checks name affected joins/internal cut seams
 and bind them to the saved document fingerprint. Reuse a matching output via
@@ -116,18 +116,17 @@ supported and preserve their prior semantics.
 
 ## Current boundary
 
-This slice supports concat appearances without authored motion/layout changes.
-Projects with active spatial visual trees continue through composition model
-commands; this writer rejects them rather than modifying or dropping their visuals.
-The simple clip timing projection is omitted for spatial/motion-authored states;
-existing scene/motion status remains authoritative for their result timing.
-It preserves the existing mix controls and per-clip audio. An existing continuous
-route may be reordered only when its resolved audio timing/coverage stays
-identical; otherwise the operation rejects with a concrete explanation. New
-preserve/re-anchor/per-clip dialogue decisions, exact retained dialogue snapshots
-and their full routing lifecycle remain a later slice from the reviewed design.
-They are not silently approximated here. Scene layout authoring continues through
-existing scene commands, not this concat file interface.
+Use `concat --file` for single-picture clips. Edit layouts and motion through
+scene commands. For those projects, use scene and motion timing in `status`
+instead of simple clip ranges.
+
+Joins preserve the mix controls and support per-clip audio or
+[continuous dialogue](continuous-dialogue.md) from an exact saved source edit.
+Use `keep` when changing the anchor picture, `preserve` when removing it,
+`reanchor` to select a new anchor and source edit, or `per_clip` to return to
+each clip's own audio. Clear a pinned route with a `per_clip` join before using
+`concat --segment`. A legacy continuous route requires an explicit `reanchor`
+or `per_clip` decision if the join would change its timing or coverage.
 
 `source_edit_state_id` is a local fingerprint of the selected source edit (or
 stored legacy snapshot), not a media checksum, Cloud authority or asset grant.

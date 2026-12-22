@@ -383,6 +383,7 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             if source['path'] != source_by_id[source['id']]['path']:
                 raise EditValidationError('invalid_edit', 'Saved source/asset mapping changed.', 'spec.sources')
         project = {'sources': [dict(s, duration={'seconds':s['duration_ms'] / 1000}) for s in sources if s['id'] in active_ids]}
+        from moviestar.logical_clips import clip_summary, supports_clip_projection
         def summarize(value):
             # normalize_audio_document resolves paths before invoking its probe;
             # only the opaque symbolic filename is accepted by this callback.
@@ -405,13 +406,12 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                                         base_dir=Path('/'),probe_audio=probe,timeline=state_timeline)
             for track in mix['tracks']:
                 track['path'] = 'asset:' + _asset(Path(track['path']).name)
-            from moviestar.logical_clips import clip_summary
             spans=state_timeline.spans if state_timeline else []
             active_sources={slot.source_id for span in spans for slot in span.slots}
             active_sources.update(span.audio.source_id for span in spans if span.audio.source_id)
-            clips=clip_summary(value) if value.get('composition_authored_as')=='concat' else []
-            from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
-            return dict(dialogue=dialogue_summary(value),available_source_edit_states=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(value).items()],audio_mix=mix, track_count=len(mix['tracks']),
+            clips=clip_summary(value) if supports_clip_projection(value) else []
+            from moviestar.continuous_dialogue import dialogue_summary,available_source_edit_states
+            return dict(dialogue=dialogue_summary(value),available_source_edit_states=available_source_edit_states(value),audio_mix=mix, track_count=len(mix['tracks']),
                         composition=value.get('composition'),canvas=value.get('composition_canvas'),clips=clips,
                         active_source_ids=sorted(active_sources),
                         routing=[dict(scene_id=span.scene_id, result_range_ms=[round(span.start_s*1000),round(span.end_s*1000)],
@@ -611,7 +611,9 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
         result.update(changes=changes, changed_fields=[f for f in REVISION_FIELDS if spec.get(f) != candidate.get(f)],
                       current_undo_remaining=len(spec['revisions']), candidate_spec=candidate,
                       projected_resolved=summarize(candidate), warnings=[])
-        if kind in {'join','adopt_clip_ids','undo'} and (spec.get('composition') or candidate.get('composition')):
+        if (kind in {'join', 'adopt_clip_ids', 'undo'}
+                and (spec.get('composition') or candidate.get('composition'))
+                and supports_clip_projection(spec) and supports_clip_projection(candidate)):
             from moviestar.logical_clips import clip_change_plan
             result['plan']=clip_change_plan(spec,candidate)
             result['warnings']=result['plan']['warnings']

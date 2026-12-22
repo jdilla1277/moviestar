@@ -111,7 +111,7 @@ def test_saved_cloud_projection_reanchor_preserve_has_no_io_and_whole_undo(tmp_p
     monkeypatch.chdir(tmp_path)
     sources=[dict(source_id=s,asset_id=f'00000000-0000-4000-8000-{i+1:012d}',media=dict(duration_ms=60000,width=320,height=180,audio_codec='aac'))for i,s in enumerate('abc')]
     baseline=prepare_initial_edit(sources)
-    pin=next(x['source_edit_state_id'] for x in baseline['resolved']['available_source_edit_states'] if x['source_id']=='a')
+    pin=next(x['source_edit_state_id'] for x in baseline['resolved']['available_source_edit_states'] if x['source_id']=='a' and x['is_current'])
     operation=dict(type='join',clips=[dict(clip_id=cid,selection=dict(source_id=sid,time_space='source_result',from_ms=0,to_ms=end))for cid,sid,end in [('opening','a',10000),('broll','b',4000),('detail','c',3000),('closing','a',3000)]],dialogue=dict(decision='reanchor',anchor_clip_id='opening',source_edit_state_id=pin))
     prepared=prepare_initial_edit(sources,operation);spec=prepared['candidate_spec']
     read=prepare_saved_edit(sources,spec)
@@ -147,7 +147,7 @@ def test_render_detached_pinned_cuts_ignore_new_source_edits(tmp_path,monkeypatc
         return json.loads(result.stdout)
     command(['load',*sum(([p,'--as',s] for p,s in zip(paths,'abc')),[]),'--no-transcribe','--no-frames'])
     command(['cut','--source','a','--from','0.4','--to','0.8'])
-    pin=next(v['source_edit_state_id'] for v in command(['status'])['available_source_edit_states'] if v['source_id']=='a')
+    pin=next(v['source_edit_state_id'] for v in command(['status'])['available_source_edit_states'] if v['source_id']=='a' and v['is_current'])
     operation=dict(type='join',clips=[dict(clip_id=s,selection=dict(source_id=s,time_space='source_result',from_ms=0,to_ms=400)) for s in 'abc'],dialogue=dict(decision='reanchor',anchor_clip_id='a',source_edit_state_id=pin))
     operation['clips'].append(dict(clip_id='closing',selection=dict(source_id='a',time_space='source_result',from_ms=800,to_ms=1200)))
     request=tmp_path/'join.json';request.write_text(json.dumps(operation))

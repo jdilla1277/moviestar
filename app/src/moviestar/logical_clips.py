@@ -21,8 +21,24 @@ def _id(value):
     return value
 
 
+def supports_clip_projection(spec):
+    """Only unpaced, single-picture concats have simple clip result ranges."""
+    if (spec.get('spatial') or {}).get('scenes') or (spec.get('motion') or {}).get('scenes'):
+        return False
+    return all(
+        'slots' not in scene or (
+            spec.get('composition_authored_as') == 'concat'
+            and scene.get('layout', {}).get('preset') == 'single'
+            and len(scene['slots']) == 1
+        )
+        for scene in spec.get('composition') or []
+    )
+
+
 def _flat(record):
     if 'slots' not in record:return record
+    if not record['slots']:
+        raise SpecValidationError('Clip metadata requires a picture slot')
     slot=record['slots'][0]
     return dict(source=slot['source'],source_from=slot['source_from'],source_to=slot['source_to'],
                 **({'framing':slot['framing']} if 'framing' in slot else {}))
@@ -140,22 +156,25 @@ def _assign_new_owners(candidate, previous):
 def prepare_clips(spec,project,operation):
     """Prepare one concat/adoption draft using the existing source-time engine.
 
-    New continuous-dialogue decisions, authored motion and layout operations are
-    later journeys. Never silently change/drop them through this narrow surface.
+    Joins accept explicit dialogue decisions. Layouts and authored motion
+    remain under scene editing so clip changes cannot discard them.
     """
     if not isinstance(operation,dict) or not isinstance(operation.get('type'),str) or operation['type'] not in {'join','adopt_clip_ids'}:
         raise SpecValidationError('Use a join operation or adopt_clip_ids; no Cloud request wrapper in the local file')
     if (spec.get('spatial') or {}).get('scenes'):
         raise SpecValidationError('This concat file cannot author spatial visuals; use composition model commands and keep the existing layout intact')
-    old=spec.get('composition') or []
-    if any('slots' in r for r in old) and spec.get('composition_authored_as')!='concat':
-        raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')
     if (spec.get('motion') or {}).get('scenes'):
         raise SpecValidationError('This clip operation cannot revise authored motion yet; keep the current edit or use scenes commands')
+    if not supports_clip_projection(spec):
+        raise SpecValidationError('This clip operation supports concat projects; use scenes commands for authored layouts')
     if 'dialogue' in operation and operation['dialogue'] is None:raise SpecValidationError('dialogue must be an explicit decision object, not null')
+    dimensions={s['id']:(s['width'],s['height']) for s in project['sources'] if s.get('width') and s.get('height')}
     groups=_groups(spec);candidate=copy.deepcopy(spec)
     if operation['type']=='adopt_clip_ids':
         if set(operation)!={'type'}:raise SpecValidationError('adopt_clip_ids accepts only type')
+        if not groups:
+            raise SpecValidationError('There are no composition segments to adopt. Create a composition first.')
+        candidate = normalize_composition_storage(candidate, dimensions)
         for group in _groups(candidate):
             if group[0].get('clip_id') is not None:continue
             cid=_new_id();pin=digest(dict(legacy_source_snapshot=[_flat(r) for r in group]))
@@ -171,7 +190,6 @@ def prepare_clips(spec,project,operation):
     for revision in spec.get('revisions',[]):
         reserved.update(r['clip_id'] for r in (revision['changed'].get('composition') or []) if r.get('clip_id'))
     durations={s['id']:float(s['duration']['seconds']) for s in project['sources']}
-    dimensions={s['id']:(s['width'],s['height']) for s in project['sources'] if s.get('width') and s.get('height')}
     records=[];used=set();reselected={}
     for entry in operation['clips']:
         if not isinstance(entry,dict) or not entry or set(entry)-{'clip_id','selection','duplicate_of'}:

@@ -23,6 +23,16 @@ def source_edit_catalog(spec):
     return out
 
 
+def available_source_edit_states(spec):
+    """Mark current source edits independently of any retained dialogue pin."""
+    from moviestar.logical_clips import digest
+    current = {digest(source) for source in spec['sources']}
+    return [
+        dict(source_id=source['id'], source_edit_state_id=pin, is_current=pin in current)
+        for pin, source in source_edit_catalog(spec).items()
+    ]
+
+
 def validate_dialogue(spec):
     route=spec.get('composition_dialogue')
     if route is None:return

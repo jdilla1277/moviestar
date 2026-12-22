@@ -27395,11 +27395,13 @@ def undo(
                 {
                     "composition",
                     "composition_audio_from",
+                    "composition_dialogue",
                     "composition_canvas",
                     "composition_authored_as",
                     "opening_transition",
                     "closing_transition",
                     "motion",
+                    "spatial",
                 },
                 "--composition",
             ),
@@ -27432,6 +27434,16 @@ def undo(
         except SpecValidationError as exc:
             _error_exit("undo", str(exc))
         try:
+            verify_clips = not dry_run and any(
+                scene.get("clip_id")
+                for state in (spec, new_spec)
+                for scene in state.get("composition") or []
+            )
+            restored_clips = None
+            if verify_clips:
+                from moviestar.logical_clips import clip_summary, supports_clip_projection
+                if supports_clip_projection(new_spec):
+                    restored_clips = clip_summary(new_spec)
             if not dry_run:
                 save_spec(new_spec, record=False)
         except SpecValidationError as exc:
@@ -27447,11 +27459,13 @@ def undo(
             "undone": undone,
             "revisions_remaining": len(new_spec.get("revisions") or []),
         }
-        if not dry_run and (any(r.get("clip_id") for r in (spec.get("composition") or [])) or any(r.get("clip_id") for r in (new_spec.get("composition") or []))):
+        if verify_clips:
             from moviestar.local_clips import verify_saved
-            from moviestar.logical_clips import digest, clip_summary
+            from moviestar.logical_clips import digest
             result.update(save={"status":"committed", "document_sha256":digest(new_spec)},
-                          verification=verify_saved(new_spec), clips=clip_summary(new_spec))
+                          verification=verify_saved(new_spec))
+            if restored_clips is not None:
+                result["clips"] = restored_clips
         if source_op is not None:
             sid, operation = source_op
             source = _get_project_source(project, sid)
@@ -28144,11 +28158,8 @@ def status() -> None:
                 for rule in caption_rules_state
             ],
         }
-    if (spec.get("composition")
-        and not (spec.get("motion") or {}).get("scenes")
-        and not (spec.get("spatial") or {}).get("scenes")
-        and (spec.get("composition_authored_as") == "concat" or not _is_layout_composition(spec["composition"]))):
-        from moviestar.logical_clips import clip_summary
+    from moviestar.logical_clips import clip_summary, supports_clip_projection
+    if spec.get("composition") and supports_clip_projection(spec):
         result["clips"] = clip_summary(spec)
 
     # M14 step 1.4: surface composition_audio_from when set so the agent
@@ -28210,9 +28221,9 @@ def status() -> None:
                     )
                     if audio_from_range is not None:
                         result["audio_from_range"] = audio_from_range
-    from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
+    from moviestar.continuous_dialogue import dialogue_summary,available_source_edit_states
     result['dialogue']=dialogue_summary(spec)
-    result['available_source_edit_states']=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(spec).items()]
+    result['available_source_edit_states']=available_source_edit_states(spec)
     if spec.get('composition_dialogue') is not None:result['audio_from_anchor']=format_timecode(spec['composition_dialogue']['anchor_ms']/1000)
     # M21 schema/resolver: audio intent is always present after migration.
     # Resolve it against the same finished-video duration status reports.

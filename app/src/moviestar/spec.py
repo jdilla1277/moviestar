@@ -2877,6 +2877,12 @@ def set_composition(
     Raises :class:`SpecValidationError` on empty input or any of the
     above. Other sources' per-source edit stacks are untouched.
     """
+    if spec.get("composition_dialogue") is not None:
+        raise SpecValidationError(
+            'concat --segment cannot replace a composition with pinned dialogue. '
+            'Use concat --file to edit the clips or include "dialogue": {"decision": "per_clip"} '
+            'in a join to clear the pin first.'
+        )
     if not segments:
         raise SpecValidationError(
             "concat: at least one segment required (--segment <id> --from X --to Y)"

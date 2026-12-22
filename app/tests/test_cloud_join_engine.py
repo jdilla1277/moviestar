@@ -83,3 +83,61 @@ def test_remove_six_seconds_from_one_video_and_undo():
     assert [span['result_range_ms'] for span in reopened['routing']] == [[0, 3000], [3000, 46000]]
     assert [span['source_slices_ms'] for span in reopened['routing']] == [[[0, 3000]], [[9000, 52000]]]
     assert prepare_saved_edit(sources, edit['candidate_spec'], {'type': 'undo'})['candidate_spec'] == baseline['spec']
+
+
+def test_flat_adoption_agrees_with_plan_reopen_and_undo():
+    legacy = prepare_initial_edit(SOURCES)['spec']
+    legacy.pop('composition_authored_as')
+    legacy['composition'] = [dict(source='a', source_from='0:00:01.000', source_to='0:00:04.000')]
+    result = prepare_saved_edit(SOURCES, legacy, {'type': 'adopt_clip_ids'})
+    saved = result['candidate_spec']
+    clips = result['projected_resolved']['clips']
+    assert clips == result['plan']['after'] == prepare_saved_edit(SOURCES, saved)['resolved']['clips']
+    assert clips[0]['clip_id'] and clips[0]['source_spans_ms'] == [[1000, 4000]]
+    assert saved['composition_authored_as'] == 'concat'
+    assert saved['composition'][0]['slots'][0]['source'] == 'a'
+    assert prepare_saved_edit(SOURCES, saved, {'type': 'undo'})['candidate_spec'] == legacy
+
+
+def test_adoption_requires_a_composition():
+    with pytest.raises(EditValidationError, match='no .*segments'):
+        prepare_saved_edit(SOURCES, prepare_initial_edit(SOURCES)['spec'], {'type': 'adopt_clip_ids'})
+
+
+def test_cloud_marks_current_source_edit_across_trim_and_undo():
+    from moviestar.logical_clips import digest
+    sources = SOURCES[:1]
+    result = prepare_initial_edit(sources, dict(type='trim', time_space='source_result',
+                                                source_id='a', from_ms=1000, to_ms=4000))
+    original = digest(result['spec']['sources'][0])
+    current = digest(result['candidate_spec']['sources'][0])
+    def states(resolved):
+        return {s['source_edit_state_id']: s['is_current'] for s in resolved['available_source_edit_states']}
+    assert states(result['resolved']) == {original: True}
+    assert states(result['projected_resolved']) == {original: False, current: True}
+    undo = prepare_saved_edit(sources, result['candidate_spec'], {'type': 'undo'})
+    assert states(undo['resolved']) == {original: False, current: True}
+    assert states(undo['projected_resolved']) == {original: True}
+
+
+def title_state(spec):
+    title = copy.deepcopy(spec)
+    title['composition_authored_as'] = None
+    title['composition'] = [dict(id='title', name='Title', layout={'preset': 'single'}, duration=2, slots=[])]
+    title['spatial'] = dict(definitions={}, assets={}, scenes={
+        'title': {'layout': {'children': [dict(id='headline', type='text', content={'text': 'Hello'},
+                                              layout={'width': 120, 'height': 40})]}}})
+    return title
+
+
+@pytest.mark.parametrize('restore_title', [True, False])
+def test_undo_between_clip_and_slot_free_title_omits_clip_plan(restore_title):
+    from moviestar.spec import append_revision
+    clips = prepare_initial_edit(SOURCES, join())['candidate_spec']
+    clips['revisions'] = []
+    title = title_state(clips)
+    before, after = (title, clips) if restore_title else (clips, title)
+    result = prepare_saved_edit(SOURCES, append_revision(before, after, 'spec'), {'type': 'undo'})
+    assert result['candidate_spec'] == before and 'plan' not in result
+    assert result['projected_resolved']['result_duration_ms'] == (2000 if restore_title else 20000)
+    assert bool(result['projected_resolved']['clips']) != restore_title

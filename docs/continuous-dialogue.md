@@ -10,8 +10,9 @@ Cloud availability depends on the connected service and qualified worker.
 Local: run `moviestar status`. Cloud: run `moviestar cloud edits show PROJECT`.
 Read `available_source_edit_states` locally, or under `baseline.resolved` /
 `revision.resolved` in Cloud. Each entry names a source ID and a retained
-`source_edit_state_id`. Use the actual returned pin; never invent `latest` or
-copy a snapshot body into a mutation request.
+`source_edit_state_id`. Choose the entry with `is_current: true` for that
+source's current edit. A retained dialogue pin can still refer to an earlier
+edit marked `is_current: false`. Pass the returned ID in the mutation request.
 
 Local `concat --file operation.json` accepts an operation like:
 

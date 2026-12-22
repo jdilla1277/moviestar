@@ -382,3 +382,84 @@ def test_cli_removal_copy_reports_inactive_attachments_and_undo_restores_them(tm
     undo=runner.invoke(cli,['undo']);assert undo.exit_code==0,undo.output
     assert json.loads(undo.output)['verification']['saved_instructions']=='passed'
     assert load_spec()==prior
+
+
+def _write_project(tmp_path, monkeypatch, p, spec):
+    from moviestar.cli import cli
+    from moviestar.project import MOVIESTAR_DIR
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / MOVIESTAR_DIR
+    folder.mkdir()
+    (folder / 'project.json').write_text(json.dumps(p))
+    save_spec(spec, record=False)
+    return lambda *args: CliRunner().invoke(cli, list(args), catch_exceptions=False)
+
+
+def test_cli_undo_to_title_reports_committed_restore_without_clips(tmp_path, monkeypatch):
+    from tests.test_cloud_join_engine import title_state
+    p, s = baseline()
+    clips = prepare_clips(s, p, assemble())
+    title = title_state(clips)
+    run = _write_project(tmp_path, monkeypatch, p, append_revision(title, clips, 'spec'))
+    restored = run('undo', '--composition')
+    assert restored.exit_code == 0, restored.output
+    data = json.loads(restored.stdout)
+    assert data['verification']['saved_instructions'] == 'passed' and 'clips' not in data
+    assert load_spec() == title
+
+
+@pytest.mark.parametrize('mode', ['motion', 'spatial', 'layout', 'multiple_slots'])
+def test_clip_projection_excludes_authored_scenes(mode):
+    from moviestar.logical_clips import supports_clip_projection
+    p, s = baseline()
+    clips = prepare_clips(s, p, assemble())
+    if mode in ('motion', 'spatial'):
+        clips[mode] = {'scenes': {'opening': {}}}
+    elif mode == 'layout':
+        clips['composition_authored_as'] = 'layout'
+    else:
+        scene = clips['composition'][0]
+        scene['slots'].append(dict(scene['slots'][0], slot='second'))
+    assert not supports_clip_projection(clips)
+
+
+def test_cli_undo_spatial_only_revision(tmp_path, monkeypatch):
+    from tests.test_cloud_join_engine import title_state
+    p, s = baseline()
+    title = title_state(prepare_clips(s, p, assemble()))
+    changed = copy.deepcopy(title)
+    changed['spatial']['scenes']['title']['layout']['children'][0]['content']['text'] = 'Changed'
+    run = _write_project(tmp_path, monkeypatch, p, append_revision(title, changed, 'spec'))
+    result = run('undo', '--composition')
+    assert result.exit_code == 0, result.output
+    assert load_spec() == title
+
+
+def test_cli_undo_dialogue_only_and_identify_current_pin(tmp_path, monkeypatch):
+    from tests.test_continuous_dialogue import fixture, refs
+    from moviestar.logical_clips import digest
+    p, _, pinned, pin = fixture()
+    prior = append_revision(pinned, append_cut(pinned, 'a', 30, 31, 60), 'cut')
+    current = digest(prior['sources'][0])
+    run = _write_project(tmp_path, monkeypatch, p, prior)
+    operation = refs(['opening','broll','detail','closing'], dialogue=dict(
+        decision='reanchor', anchor_clip_id='opening', source_edit_state_id=current))
+    (tmp_path / 'join.json').write_text(json.dumps(operation))
+    saved = run('concat', '--file', 'join.json')
+    assert saved.exit_code == 0, saved.output
+    assert set(load_spec()['revisions'][-1]['changed']) == {'composition_dialogue'}
+    undone = run('undo', '--composition')
+    assert undone.exit_code == 0, undone.output
+    assert load_spec() == prior
+    states = json.loads(run('status').stdout)['available_source_edit_states']
+    assert {s['source_edit_state_id']: s['is_current'] for s in states if s['source_id']=='a'} == {pin: False, current: True}
+
+
+def test_cli_legacy_concat_explains_active_dialogue(tmp_path, monkeypatch):
+    from tests.test_continuous_dialogue import fixture
+    p, _, pinned, _ = fixture()
+    run = _write_project(tmp_path, monkeypatch, p, pinned)
+    result = run('concat', '--segment', 'a', '--from', '0', '--to', '5')
+    assert result.exit_code != 0
+    assert 'concat --file' in result.output and 'per_clip' in result.output
+    assert load_spec() == pinned
