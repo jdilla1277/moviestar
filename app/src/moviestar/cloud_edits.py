@@ -1,4 +1,4 @@
-"""Remote initial-edit reads and engine-backed trim dry runs; never save."""
+"""Remote edit reads, engine-backed validation, retained saves and atomic undo."""
 from __future__ import annotations
 
 import json
@@ -472,7 +472,7 @@ def register_edits(cloud):
         layered track edits. Separately enabled source controls, mastering
         settings (audio_mastering), and layered tracks (audio_track_add,
         audio_track_update, audio_track_remove) save via apply, alongside
-        trim/undo. Use show --revision for exact older state.
+        trim/undo and clip joins when advertised. Use show --revision for exact older state.
         Saved instructions are verified by read-back; rendering is separate.
         These commands do not select or modify a local project.
         """
@@ -523,7 +523,7 @@ def register_edits(cloud):
     @click.argument('project_id')
     @click.option('--request','request_file',required=True,type=click.Path(path_type=Path),help='JSON body, at most 4096 bytes; use source IDs from edits show.')
     def validate(project_id,request_file):
-        """Check a proposed trim, source audio patch or layered track edit without saving.
+        """Check a trim, clip join, source audio patch or layered track edit without saving.
 
         Body: {"contract_version":"cloud-editing-v1",
         "expected_base_revision":null,"operation":{"type":"trim",
@@ -555,12 +555,34 @@ def register_edits(cloud):
         Source controls affect routed dialogue, not camera selection; omitted
         controls, tracks, fades and timing are preserved. Inspect candidate
         audio_mix and routing, then show again to confirm unchanged saved state.
+
+        Join operation: {"type":"join","clips":[{"clip_id":"opening",
+        "selection":{"source_id":"ID_FROM_SHOW","time_space":"source_result",
+        "from_ms":0,"to_ms":10000}}]}. Add selections from other sources or
+        another appearance of the same source with a distinct clip_id.
+        Reorder using references {"clip_id":"opening"}; these keep the saved
+        source spans, even after source edits. Duplicate using a fresh clip_id
+        plus duplicate_of. Read projected_resolved.clips for source/result
+        ranges and editing_plan for changed joins and preserved settings.
+        Generated candidate IDs are provisional. No frames or media are created.
+
+        To keep one dialogue source across picture cuts, add join.dialogue:
+        {"decision":"reanchor","anchor_clip_id":"opening",
+        "source_edit_state_id":"EXACT_PIN_FROM_AVAILABLE_SOURCE_EDIT_STATES"}.
+        show returns baseline.resolved or revision.resolved.available_source_edit_states.
+        That exact source edit starts at result zero. Reorders keep it. Changing
+        the anchor start/source/edit requires keep, reanchor or per_clip;
+        removing it requires preserve, reanchor or per_clip. Preserve detaches
+        the visual association, retaining audio even without that source's
+        picture. Coverage never loops, pads or selects latest. Undo restores
+        the full route and pictures. Read projected_resolved.dialogue and
+        editing_plan.dialogue before saving.
         """
         run(project_id,_read_request(request_file))
 
     @edits.command('apply')
     @click.argument('project_id')
-    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, audio_source, audio_mastering, audio_track_add/update/remove, or undo.')
+    @click.option('--request','request_file',type=click.Path(path_type=Path),help='Exact cloud-editing-v1 body; trim, join, audio_source, audio_mastering, audio_track_add/update/remove, or undo.')
     @click.option('--recover',is_flag=True,help='Resend the exact pending request and retained key after an uncertain response.')
     @click.option('--idempotency-key',help='Optional explicit retained key; normally generated and saved before sending.')
     @click.option('--abandon-pending',is_flag=True,help='Archive the pending key/body and stop automatic retry locally. Does not undo/cancel a possible server commit.')
@@ -585,7 +607,10 @@ def register_edits(cloud):
         run apply PROJECT_ID --recover; do not refresh the base or invent a key.
         A confirmed command reports saved ranges and exact revision. Its
         verification.output remains not_checked until a separate render check.
-        Another normal invocation after success is a NEW command.
+        Join saves return exact clip identities and an editing_plan. next_actions
+        suggest exact reopen, output reuse and optional changed-join inspection;
+        they create no jobs or charges. Another normal invocation after success
+        is a NEW command.
         If a rejected request cannot be corrected while pending, explicitly run
         apply PROJECT_ID --abandon-pending. This archives its exact body/key and
         stops local retries only; a previous server save is NOT cancelled or

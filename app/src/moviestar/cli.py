@@ -10531,6 +10531,7 @@ def _format_composition_segments(composition: list[dict]) -> tuple[list[dict], f
                 framing=seg.get("framing"),
             )
         )
+        out[-1].update({key: seg[key] for key in ("clip_id", "source_edit_state_id") if key in seg})
         cursor += src_to - src_from
     return out, round(cursor, 3)
 
@@ -10561,6 +10562,7 @@ def _segments_view(composition: list[dict]) -> list[dict]:
         }
         if slot.get("framing") is not None:
             seg["framing"] = slot["framing"]
+        seg.update({key: scene[key] for key in ("clip_id", "source_edit_state_id") if key in scene})
         out.append(seg)
     return out
 
@@ -10806,6 +10808,9 @@ def _scene_global_audio_route(
     per-scene audio_from: one continuous track anchored at the routed
     source's first slot appearance, linear at 1x in result time.
     """
+    from moviestar.continuous_dialogue import pinned_audio
+    pin=pinned_audio(project,spec)
+    if pin is not None:return pin
     audio_from = spec.get("composition_audio_from")
     if audio_from is None:
         return None
@@ -11532,6 +11537,14 @@ def _audio_from_range_envelope(
         - parse_timecode_string(seg["source_from"], "composition.source_from")
         for seg in composition
     )
+    route=spec.get('composition_dialogue')
+    if route is not None:
+        from moviestar.continuous_dialogue import pinned_audio
+        project={'sources':[{'id':sid,'path':next(s['path'] for s in spec['sources'] if s['id']==sid),'duration':{'seconds':duration}} for sid,duration in source_durations.items()]}
+        _sid,_path,anchor,segments=pinned_audio(project,spec)
+        slices=slice_audio_from_anchor(segments,anchor,composition_duration)
+        return {'from':format_timecode(anchor),'to':format_timecode(slices[-1][1])} if slices else None
+
     anchor = next(
         (
             parse_timecode_string(seg["source_from"], "composition.source_from")
@@ -26711,6 +26724,9 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
 
 @cli.command()
 @project_workspace_option
+@click.option("--file", "clip_file", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Join/reorder logical clips from a local operation JSON file. Read IDs with status; selections use source_result milliseconds. No Cloud wrapper.")
+@click.option("--adopt-clip-ids", is_flag=True, help="Assign IDs to existing legacy spans in one undoable command; does not infer grouping or alter footage.")
 @click.option(
     "--segment",
     "segment_args",
@@ -26801,6 +26817,8 @@ def overlays_set(overlay_file: str, dry_run: bool) -> None:
     ),
 )
 def concat(
+    clip_file: str | None,
+    adopt_clip_ids: bool,
     segment_args: tuple[str, ...],
     from_tcs: tuple[str, ...],
     to_tcs: tuple[str, ...],
@@ -26825,6 +26843,27 @@ def concat(
         --segment holden --from 0:00 --to 0:30 \\
         --segment jdilla --from 0:00 --to 0:15 \\
         --segment holden --from 0:30 --to 1:00
+
+    Logical clips: `--file operation.json` joins/reorders saved appearances.
+    The file contains {"type":"join","clips":[...]} (no Cloud wrapper).
+    A new selection has optional clip_id plus selection with source_id,
+    time_space:source_result, from_ms and to_ms. Multiple retained spans
+    share that appearance's ID. Read IDs using `status`; reorder with
+    {"clip_id":"..."}, duplicate with {"duplicate_of":"..."} (new ID).
+    --adopt-clip-ids explicitly assigns each legacy span its own ID.
+    Both modes support --dry-run and whole-command undo. Save responses
+    independently reread spec.json; verification may pass, fail or remain
+    pending separately from save success. No media is rendered by concat.
+    Optional dialogue: {"decision":"reanchor","anchor_clip_id":"opening",
+    "source_edit_state_id":"EXACT_PIN_FROM_STATUS"} chooses a retained source
+    edit and starts its audio at result time zero. References/reorders preserve
+    that pin. Changing the anchor clip's start/source/edit needs an explicit
+    keep/reanchor/per_clip choice; removing it needs preserve/reanchor/per_clip.
+    preserve detaches the visual anchor and keeps its audio, even with no picture
+    from that source. Coverage may shorten/extend inside the saved surviving
+    spans; it never loops, pads or silently switches to the latest source edit.
+    Undo restores the entire route and pictures together. Authored layouts/motion
+    remain on their existing editing surfaces and are not dropped here.
 
     Each call REPLACES any existing composition. The prior composition
     is pushed onto an undo stack — `moviestar undo` (no --source)
@@ -26892,6 +26931,19 @@ def concat(
     """
     if not is_loaded():
         _no_project_error_exit("concat")
+
+    if clip_file is not None or adopt_clip_ids:
+        if (clip_file is not None and adopt_clip_ids) or any((segment_args, from_tcs, to_tcs, audio_from, layout_arg, slot_args, canvas_arg, framing_args)):
+            _error_exit("concat", "Use --file or --adopt-clip-ids alone, optionally with --dry-run. Do not mix legacy authoring flags.")
+        try:
+            from moviestar.local_clips import run
+            operation = {"type": "adopt_clip_ids"} if adopt_clip_ids else json.loads(Path(clip_file).read_text())
+            project = load_project()
+            result = run(project, _load_or_init_spec(project), operation, dry_run)
+        except (ValueError, OSError) as exc:
+            _error_exit("concat", str(exc))
+        click.echo(json.dumps(result, indent=2))
+        return
 
     layout_requested = layout_arg is not None or bool(slot_args)
     if layout_requested:
@@ -27395,6 +27447,11 @@ def undo(
             "undone": undone,
             "revisions_remaining": len(new_spec.get("revisions") or []),
         }
+        if not dry_run and (any(r.get("clip_id") for r in (spec.get("composition") or [])) or any(r.get("clip_id") for r in (new_spec.get("composition") or []))):
+            from moviestar.local_clips import verify_saved
+            from moviestar.logical_clips import digest, clip_summary
+            result.update(save={"status":"committed", "document_sha256":digest(new_spec)},
+                          verification=verify_saved(new_spec), clips=clip_summary(new_spec))
         if source_op is not None:
             sid, operation = source_op
             source = _get_project_source(project, sid)
@@ -28087,6 +28144,13 @@ def status() -> None:
                 for rule in caption_rules_state
             ],
         }
+    if (spec.get("composition")
+        and not (spec.get("motion") or {}).get("scenes")
+        and not (spec.get("spatial") or {}).get("scenes")
+        and (spec.get("composition_authored_as") == "concat" or not _is_layout_composition(spec["composition"]))):
+        from moviestar.logical_clips import clip_summary
+        result["clips"] = clip_summary(spec)
+
     # M14 step 1.4: surface composition_audio_from when set so the agent
     # can see the audio routing decision at a glance without re-reading
     # the last concat envelope.
@@ -28146,6 +28210,10 @@ def status() -> None:
                     )
                     if audio_from_range is not None:
                         result["audio_from_range"] = audio_from_range
+    from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
+    result['dialogue']=dialogue_summary(spec)
+    result['available_source_edit_states']=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(spec).items()]
+    if spec.get('composition_dialogue') is not None:result['audio_from_anchor']=format_timecode(spec['composition_dialogue']['anchor_ms']/1000)
     # M21 schema/resolver: audio intent is always present after migration.
     # Resolve it against the same finished-video duration status reports.
     audio_intent = spec["audio_mix"]
@@ -29181,14 +29249,20 @@ def _export_scene_layout_composition(
             base_result["audio_from"] = audio_from
             base_result["audio_from_source"] = "composition"
             flat_view = _segments_view(composition)
-            anchor_seg = next(
-                (seg for seg in flat_view if seg["source"] == audio_from),
-                None,
-            )
-            if anchor_seg is not None:
+            dialogue = spec.get("composition_dialogue")
+            if dialogue is not None:
                 base_result["audio_from_anchor"] = format_timecode(
-                    parse_timecode(anchor_seg["source_from"])
+                    dialogue["anchor_ms"] / 1000
                 )
+            else:
+                anchor_seg = next(
+                    (seg for seg in flat_view if seg["source"] == audio_from),
+                    None,
+                )
+                if anchor_seg is not None:
+                    base_result["audio_from_anchor"] = format_timecode(
+                        parse_timecode(anchor_seg["source_from"])
+                    )
             audio_from_range = _audio_from_range_envelope(
                 spec=spec,
                 composition=flat_view,

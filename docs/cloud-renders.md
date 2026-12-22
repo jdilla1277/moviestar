@@ -40,6 +40,9 @@ combined `acceptance_met`) on the succeeded job and verified artifact across
 CLI, API, and MCP; an unreachable target or peak overshoot publishes
 `acceptance_met: false` honestly without failing the render. Layouts, captions,
 and scene-attached audio tracks remain unsupported.
+
+When the service advertises clip joins, both qualities render the same saved
+revision under account allowances. Each active source is pinned and staged.
 Read `moviestar cloud edits capabilities`: `environment` identifies the connected
 service; `readiness` distinguishes current-account saving and rendering gates.
 Registered runtimes do not establish worker liveness or reserve allowance.

@@ -40,6 +40,10 @@ Repository = "https://github.com/jdilla1277/moviestar"
 Issues = "https://github.com/jdilla1277/moviestar/issues"
 
 [project.optional-dependencies]
+test = [
+    "pytest>=7",
+    "jsonschema>=4.23,<5",  # MIT; test-only Draft 2020-12 validation of portable specs
+]
 spatial = [
     # 16.1.0 is the tested Python 3.10-compatible floor for frame selection.
     # faster-whisper 1.2.1 passes av.open(metadata_errors=...), removed in av 19.

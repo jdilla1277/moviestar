@@ -383,8 +383,6 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
             if source['path'] != source_by_id[source['id']]['path']:
                 raise EditValidationError('invalid_edit', 'Saved source/asset mapping changed.', 'spec.sources')
         project = {'sources': [dict(s, duration={'seconds':s['duration_ms'] / 1000}) for s in sources if s['id'] in active_ids]}
-        timeline = resolve_project(project, spec)
-        result_duration_ms = round(timeline.duration_s * 1000)
         def summarize(value):
             # normalize_audio_document resolves paths before invoking its probe;
             # only the opaque symbolic filename is accepted by this callback.
@@ -395,17 +393,32 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                 return copy.deepcopy(assets[asset])
             active = {s['id'] for s in value['sources']}
             state_project = {'sources': [dict(s, duration={'seconds':s['duration_ms']/1000}) for s in sources if s['id'] in active]}
-            state_timeline = resolve_project(state_project, value)
-            mix = resolve_audio_mix(value['audio_mix'], result_duration=state_timeline.duration_s,
-                                    base_dir=Path('/'), probe_audio=probe, timeline=state_timeline)
+            unassembled=value.get('composition') is None and len(active)>1
+            state_timeline=None if unassembled else resolve_project(state_project,value)
+            if unassembled:
+                controls=value['audio_mix']['source_audio']
+                if value['audio_mix']['tracks'] or controls['fade_in'] or controls['fade_out']:
+                    raise ValueError('Assemble a composition before validating timed audio settings.')
+                mix=copy.deepcopy(value['audio_mix'])
+            else:
+                mix = resolve_audio_mix(value['audio_mix'],result_duration=state_timeline.duration_s,
+                                        base_dir=Path('/'),probe_audio=probe,timeline=state_timeline)
             for track in mix['tracks']:
                 track['path'] = 'asset:' + _asset(Path(track['path']).name)
-            return dict(audio_mix=mix, track_count=len(mix['tracks']),
+            from moviestar.logical_clips import clip_summary
+            spans=state_timeline.spans if state_timeline else []
+            active_sources={slot.source_id for span in spans for slot in span.slots}
+            active_sources.update(span.audio.source_id for span in spans if span.audio.source_id)
+            clips=clip_summary(value) if value.get('composition_authored_as')=='concat' else []
+            from moviestar.continuous_dialogue import dialogue_summary,source_edit_catalog
+            return dict(dialogue=dialogue_summary(value),available_source_edit_states=[dict(source_id=v['id'],source_edit_state_id=k) for k,v in source_edit_catalog(value).items()],audio_mix=mix, track_count=len(mix['tracks']),
+                        composition=value.get('composition'),canvas=value.get('composition_canvas'),clips=clips,
+                        active_source_ids=sorted(active_sources),
                         routing=[dict(scene_id=span.scene_id, result_range_ms=[round(span.start_s*1000),round(span.end_s*1000)],
                                       source_id=span.audio.source_id, routing=span.audio.routing,
-                                      source_slices_ms=[[round(a*1000),round(b*1000)] for a,b in span.audio.slices]) for span in state_timeline.spans],
+                                      source_slices_ms=[[round(a*1000),round(b*1000)] for a,b in span.audio.slices]) for span in spans],
                         sources=_resolved(value,[s for s in sources if s['id'] in active])['sources'],
-                        result_duration_ms=round(state_timeline.duration_s*1000), undo_remaining=len(value['revisions']),
+                        result_duration_ms=None if state_timeline is None else round(state_timeline.duration_s*1000), undo_remaining=len(value['revisions']),
                         source_audio_availability={s['id']:('unreported' if 'audio_codec' not in s else 'stream_reported' if s['audio_codec'] else 'no_stream_in_metadata') for s in sources if s['id'] in active_ids},
                         loudness=None, loudness_status='not_measured')
         prior = spec
@@ -418,6 +431,9 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
         if not isinstance(operation, dict):
             raise EditValidationError('invalid_edit', 'Supply an operation object.')
         kind = operation.get('type')
+        result_duration_ms = result['resolved']['result_duration_ms']
+        if result_duration_ms is None and kind in ('audio_source', 'audio_mastering', 'audio_track_add', 'audio_track_update', 'audio_track_remove'):
+            raise EditValidationError('invalid_edit', 'Assemble clips before editing audio.', 'operation.type')
         if kind == 'trim':
             if set(operation) != {'type','source_id','time_space','from_ms','to_ms'} or operation['time_space'] != 'source_result':
                 raise EditValidationError('invalid_edit', 'Trim requires source_id, source_result time_space and integer from_ms/to_ms.')
@@ -452,6 +468,10 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                                 )
                             except EditValidationError as exc:
                                 raise EditValidationError(exc.code, str(exc), 'operation.to_ms') from None
+        elif kind == 'join' or kind == 'adopt_clip_ids':
+            from moviestar.logical_clips import prepare_clips
+            candidate=prepare_clips(spec,project,operation)
+            candidate=append_revision(spec,candidate,'concat')
         elif kind == 'undo':
             if set(operation) != {'type'}:
                 raise EditValidationError('invalid_edit', 'Undo accepts type only.')
@@ -585,12 +605,16 @@ def prepare_saved_edit(sources, spec, operation=None, *, audio_assets=None):
                 candidate = set_audio_mix(spec, mix)
                 candidate = append_revision(spec, candidate, 'audio mastering')
         else:
-            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, audio_source, audio_mastering, audio_track_add, audio_track_update, audio_track_remove.')
+            raise EditValidationError('unsupported_feature','Supported operations: trim, undo, join, adopt_clip_ids, audio_source, audio_mastering, audio_track_add, audio_track_update, audio_track_remove.')
         changes = candidate != spec
         validate_spec(candidate)
         result.update(changes=changes, changed_fields=[f for f in REVISION_FIELDS if spec.get(f) != candidate.get(f)],
                       current_undo_remaining=len(spec['revisions']), candidate_spec=candidate,
                       projected_resolved=summarize(candidate), warnings=[])
+        if kind in {'join','adopt_clip_ids','undo'} and (spec.get('composition') or candidate.get('composition')):
+            from moviestar.logical_clips import clip_change_plan
+            result['plan']=clip_change_plan(spec,candidate)
+            result['warnings']=result['plan']['warnings']
         return result
     except EditValidationError:
         raise

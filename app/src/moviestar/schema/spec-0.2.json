@@ -81,6 +81,13 @@
         { "type": "string", "minLength": 1 }
       ]
     },
+    "composition_dialogue": {
+      "description": "Optional versioned continuous dialogue pin. Starts at composition result zero using an exact retained source edit and original-source anchor, independently of picture order. Null or absent preserves legacy routing. The engine verifies the snapshot hash, source binding, retained-span ordering and audio coverage.",
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/composition_dialogue" }
+      ]
+    },
     "composition_canvas": {
       "description": "Final output canvas for the composition. Null when no canvas has been set. Preset canvases resolve to concrete dimensions so renderers never need preset lookup.",
       "oneOf": [
@@ -138,6 +145,7 @@
                 "composition",
                 "spatial",
                 "composition_audio_from",
+                "composition_dialogue",
                 "composition_canvas",
                 "composition_authored_as",
                 "opening_transition",
@@ -147,13 +155,79 @@
                 "audio_mix",
                 "captions"
               ]
+            },
+            "properties": {
+              "composition_dialogue": { "$ref": "#/properties/composition_dialogue" }
             }
+          },
+          "absent_fields": {
+            "description": "Optional prior-absence metadata for atomic undo to older specs. Each name must also appear in changed with a null prior value; the engine checks this relation and removes those fields on undo instead of inserting null keys.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "$ref": "#/properties/revisions/items/properties/changed/propertyNames" }
           }
         }
       }
     }
   },
   "$defs": {
+    "dialogue_clip_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$"
+    },
+    "composition_dialogue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version", "source_id", "source_edit_state_id", "source_snapshot",
+        "anchor_ms", "retained_source_spans_ms", "anchor_binding",
+        "anchor_clip_id", "anchor_origin_clip_id"
+      ],
+      "properties": {
+        "version": { "type": "integer", "const": 1 },
+        "source_id": { "$ref": "#/$defs/source/properties/id" },
+        "source_edit_state_id": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "source_snapshot": { "$ref": "#/$defs/source" },
+        "anchor_ms": { "type": "integer", "minimum": 0 },
+        "retained_source_spans_ms": {
+          "description": "Ordered surviving original-source intervals in integer milliseconds. The engine checks increasing endpoints, ordering, anchor membership and sufficient coverage; it never loops or pads.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              { "type": "integer", "minimum": 0 },
+              { "type": "integer", "minimum": 1 }
+            ]
+          }
+        },
+        "anchor_binding": { "enum": ["clip", "source_snapshot"] },
+        "anchor_clip_id": {
+          "description": "Live picture association, or null after explicit preservation. Moving the picture does not move the dialogue start.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/dialogue_clip_id" }]
+        },
+        "anchor_origin_clip_id": {
+          "description": "Original clip identity retained as provenance when the picture association is detached; not a required live picture or an access grant.",
+          "$ref": "#/$defs/dialogue_clip_id"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "anchor_binding": { "const": "clip" },
+            "anchor_clip_id": { "type": "string" }
+          }
+        },
+        {
+          "properties": {
+            "anchor_binding": { "const": "source_snapshot" },
+            "anchor_clip_id": { "type": "null" }
+          }
+        }
+      ]
+    },
     "spatial_document": {
       "type": "object",
       "properties": {
@@ -445,7 +519,10 @@
       "type": "object",
       "description": "One entry in a populated composition. `source` references a source id; `source_from`/`source_to` are SOURCE-TIME ranges snapshotted at concat time, not result-time, so future per-source edits don't shift the composition.",
       "required": ["source", "source_from", "source_to"],
+      "dependentRequired": {"clip_id": ["source_edit_state_id"], "source_edit_state_id": ["clip_id"]},
       "properties": {
+        "clip_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "description": "One logical appearance; contiguous spans of one selection share this ID. Optional for older projects." },
+        "source_edit_state_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "Exact source edit snapshot fingerprint at selection, retained by clip references." },
         "source": { "type": "string", "minLength": 1 },
         "source_from": { "$ref": "#/$defs/timecode" },
         "source_to": { "$ref": "#/$defs/timecode" },
@@ -456,7 +533,10 @@
       "type": "object",
       "description": "One layout scene. A single unnamed scene represents the legacy global-layout shape; named scenes support scene-by-scene layout changes.",
       "required": ["layout", "slots"],
+      "dependentRequired": {"clip_id": ["source_edit_state_id"], "source_edit_state_id": ["clip_id"]},
       "properties": {
+        "clip_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "description": "One logical appearance; contiguous spans of one selection share this ID. Optional for older projects." },
+        "source_edit_state_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "Exact source edit snapshot fingerprint at selection, retained by clip references." },
         "id": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
         "layout": { "$ref": "#/$defs/layout" },
