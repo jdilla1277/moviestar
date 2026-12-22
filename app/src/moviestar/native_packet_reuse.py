@@ -61,22 +61,26 @@ def candidates(paths,folder,needed):
     return result
 
 
-def prepare_indexes(packets,assets,folder,paths,*,optional=False):
+def prepare_indexes(packets, assets, folder, paths, *, optional_singles=()):
+    """Share one cache and picture budget across required groups and optional singles."""
     from moviestar.native_decode import packet_index
     from moviestar.native_preview import asset_identity
     runtime=runtime_key();rows=[]
-    for child in packets:
+    for position, child in enumerate([*packets, *optional_singles]):
+        optional = position >= len(packets)
         for item in child['media']:
             if item['kind']!='video':continue
             asset=assets[item['asset']];path=asset['path']
             if asset_identity(path)!=tuple(asset['identity']):raise ValueError('Native source changed')
             identity=stamp(path)
             key=digest([runtime,identity,item['source_start'],item['source_end'],child['fps']])
-            rows.append((item,asset,identity,key,child['fps']))
+            rows.append((item, asset, identity, key, child, optional))
     if len(rows)>6:raise ValueError('Native packet preparation exceeds six pictures')
     known=candidates(paths,folder,{r[3] for r in rows}) if runtime is not None else {}
     current={};stats={'indexed':0,'reused':0}
-    for item,asset,identity,key,fps in rows:
+    prepared = []
+    for item, asset, identity, key, child, optional in rows:
+        fps = child['fps']
         index=current.get(key,known.get(key))
         if (index is not None and (index.get('start'),index.get('end'),index.get('fps'))
                 !=(item['source_start'],item['source_end'],fps)):index=None
@@ -85,20 +89,23 @@ def prepare_indexes(packets,assets,folder,paths,*,optional=False):
                 index=packet_index(asset['path'],item['source_start'],item['source_end'],fps)
             except ValueError:
                 if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
-                if optional:return None
+                if optional:
+                    continue
                 raise
             stats['indexed']+=1
         else:stats['reused']+=1
         if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
         current[key]=index
-    for _,asset,identity,_,_ in rows:
+        prepared.append((child,item,key))
+    for _,asset,identity,_,_,_ in rows:
         if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
     if runtime is not None and runtime_key()!=runtime:raise ValueError('Native packet indexer changed during preparation')
-    # Publish together so optional indexing can fall back to the media element
-    # without leaving a partially decoded group.
-    for child in packets:
+    # A failed optional probe leaves its media element intact. Required
+    # groups always publish together, after all identities are rechecked.
+    if not prepared:
+        return None
+    for child,item,key in prepared:
         child['decoded_transport']=True
-    for item,_,_,key,_ in rows:
         # The index is source metadata. The last authored image belongs to the
         # freshly compiled occurrence, never to a previous request or alias.
         item['video_decode']={**current[key],'last':item['source_last']}

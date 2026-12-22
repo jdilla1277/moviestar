@@ -362,15 +362,17 @@ def _build(request_file,request,timing):
     # A paused HTML video can skip the second frame when first revealed
     # after a title. Use the prepared PCM clock to choose each picture, as
     # for three-picture cuts. Other codecs retain their native player.
-    optional = not decoded_packets
-    if optional and packet.get('audio_plane'):
-        decoded_packets = [child for prior, child in zip(packets, packets[1:])
-                           if prior.get('clock') == 'scene'
-                           and sum(m['kind'] == 'video' for m in child['media']) == 1]
-    if decoded_packets:
-        with phase(timing,'packet_index'):
-            reuse=prepare_indexes(decoded_packets,assets,folder,request.get('packet_candidates',[]),optional=optional)
-    if decoded_packets and reuse is not None:
+    handoffs = []
+    if packet.get('audio_plane'):
+        handoffs = [child for prior, child in zip(packets, packets[1:])
+                    if prior.get('clock') == 'scene'
+                    and sum(m['kind'] == 'video' for m in child['media']) == 1]
+    reuse = None
+    if decoded_packets or handoffs:
+        with phase(timing, 'packet_index'):
+            reuse = prepare_indexes(decoded_packets, assets, folder,
+                                    request.get('packet_candidates', []), optional_singles=handoffs)
+    if reuse is not None:
         try:
             (folder/'packet-reuse.json').write_text(json.dumps(reuse))
         except OSError:
