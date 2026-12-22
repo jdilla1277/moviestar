@@ -138,6 +138,12 @@ def run_case(folder, depth, chrome, canvas, mode):
             report['image_parity'] = []
             expected_cues = {'silent': 0, 'audio': 5, 'mixed': 2, 'single': 5}[mode]
             for playback in report.get('playbacks', []):
+                if mode == 'mixed':
+                    # The title hands off to [1s, 3s) of the 30 fps barcode fixture.
+                    middle = playback['child_metrics'][1]
+                    numbers = [middle['initial_barcode']] + [f['number'] for f in middle['frames']]
+                    if numbers != list(range(30, 90)):
+                        report['problems'].append(f"{playback['label']}: expected pictures 30–89, saw {numbers}")
                 cues = len(playback['metrics'].get('beeps', []))
                 if cues != expected_cues:
                     report['problems'].append(f'Expected {expected_cues} output audio cues, observed {cues}')

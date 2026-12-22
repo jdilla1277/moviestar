@@ -61,12 +61,11 @@ def candidates(paths,folder,needed):
     return result
 
 
-def prepare_indexes(packets,assets,folder,paths):
+def prepare_indexes(packets,assets,folder,paths,*,optional=False):
     from moviestar.native_decode import packet_index
     from moviestar.native_preview import asset_identity
     runtime=runtime_key();rows=[]
     for child in packets:
-        child['decoded_transport']=True
         for item in child['media']:
             if item['kind']!='video':continue
             asset=assets[item['asset']];path=asset['path']
@@ -82,16 +81,27 @@ def prepare_indexes(packets,assets,folder,paths):
         if (index is not None and (index.get('start'),index.get('end'),index.get('fps'))
                 !=(item['source_start'],item['source_end'],fps)):index=None
         if index is None:
-            index=packet_index(asset['path'],item['source_start'],item['source_end'],fps);stats['indexed']+=1
+            try:
+                index=packet_index(asset['path'],item['source_start'],item['source_end'],fps)
+            except ValueError:
+                if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
+                if optional:return None
+                raise
+            stats['indexed']+=1
         else:stats['reused']+=1
         if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
         current[key]=index
-        # The index is source metadata. The last authored image belongs to the
-        # freshly compiled occurrence, never to a previous request or alias.
-        item['video_decode']={**index,'last':item['source_last']}
     for _,asset,identity,_,_ in rows:
         if stamp(asset['path'])!=identity:raise ValueError('Native source changed')
     if runtime is not None and runtime_key()!=runtime:raise ValueError('Native packet indexer changed during preparation')
+    # Publish together so optional indexing can fall back to the media element
+    # without leaving a partially decoded group.
+    for child in packets:
+        child['decoded_transport']=True
+    for item,_,_,key,_ in rows:
+        # The index is source metadata. The last authored image belongs to the
+        # freshly compiled occurrence, never to a previous request or alias.
+        item['video_decode']={**current[key],'last':item['source_last']}
     if runtime is not None:
         records={key:{'value':value,'sha256':digest(value)} for key,value in current.items() if len(encoded(value))<=MAX_INDEX_BYTES}
         # Hash canonically, but retain descriptor field order on disk: the

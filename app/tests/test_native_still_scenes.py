@@ -109,6 +109,8 @@ def test_mixed_title_and_footage_use_one_prepared_audio_timeline(live_project):
         {'source_id': None, 'source_start': 0, 'duration': 1, 'result_from': 0},
         {'source_id': 'camera', 'source_start': 1, 'duration': 2, 'result_from': 1}]
     assert all(s['packet']['prepared_audio'] for s in packet['segments'])
+    video = next(m for m in packet["segments"][1]["packet"]["media"] if m["kind"] == "video")
+    assert abs(video["source_last"] - (3 - 1 / packet["fps"])) < 0.001
     assert any(a['kind'] == 'audio_job' for a in assets.values())
 
 

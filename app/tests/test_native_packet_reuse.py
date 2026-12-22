@@ -183,3 +183,22 @@ def test_completed_requests_retain_and_pass_metadata_to_fresh_workers(interview_
     assert session.queue.state()['displayed']['packet_reuse']=={'indexed':0,'reused':3}
     assert 'packet_candidates' not in json.dumps(session.queue.state())
     assert (second.parent/CACHE_NAME).is_file()
+
+
+def test_optional_picture_falls_back_only_for_unsuitable_media(inputs, monkeypatch):
+    packets, assets, _, session = inputs
+    packet = packets[0]
+    packet['media'] = packet['media'][:1]
+    original = deepcopy(packet)
+
+    def unsupported(*args):
+        raise ValueError('Native decoded pictures require H.264')
+
+    monkeypatch.setattr('moviestar.native_decode.packet_index', unsupported)
+    assert prepare_indexes([packet], assets, folder(session, 1), [], optional=True) is None
+    assert packet == original
+    with pytest.raises(ValueError, match='require H.264'):
+        prepare_indexes([packet], assets, folder(session, 2), [])
+    assets['a']['path'].write_bytes(b'changed')
+    with pytest.raises(ValueError, match='source changed'):
+        prepare_indexes([packet], assets, folder(session, 3), [], optional=True)
