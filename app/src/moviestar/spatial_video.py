@@ -151,7 +151,8 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                           loudness_target=None, loudness_true_peak=None,
                           loudness_mode="linear", loudness_settings_source=None,
                           audio_join_fade=None,
-                          loudness_report=False, video_encoder='auto', review=False, render_size=None):
+                          loudness_report=False, video_encoder='auto', review=False, render_size=None,
+                          local_cache_requested=False):
     # Import command adapters lazily: this module also serves the clip worker.
     from moviestar import cli as c
 
@@ -269,6 +270,16 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 'temporary_artifacts': True,
                 'hint': 'Spatial frames use the same scene tree and clock as composition model preview.',
             }
+            cache = None
+            if local_cache_requested and command == 'export':
+                from moviestar.spatial_export_cache import SpatialInputsChanged, plan_cache
+                cache, result['scene_cache'] = plan_cache(
+                    artifacts, project_root=root, timeline=timeline, from_s=from_s, to_s=to_s,
+                    preview=preview, review=review, render_size=render_size,
+                    needs_finish=bool(needs_finish), dry_run=dry_run,
+                )
+                artifacts['export_cache'] = cache
+                c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
             if artifacts['audio_dropped_note']:
                 result['audio_dropped_note'] = artifacts['audio_dropped_note']
             if fast:
@@ -314,6 +325,15 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                     mode=loudness_mode,
                 )
                 result['actual_duration'] = format_timecode(float(c.run_ffprobe(str(staged))['format']['duration']))
+                if cache is not None:
+                    try:
+                        result['scene_cache'] = cache.finish()
+                    except SpatialInputsChanged as exc:
+                        c._error_exit_with_hint(
+                            command, str(exc),
+                            "Retry the export once the renderer and referenced media, images and fonts are stable.",
+                        )
+                    c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
                 os.replace(staged, destination)
                 result['out'] = str(destination)
             c._echo_render_result(result)

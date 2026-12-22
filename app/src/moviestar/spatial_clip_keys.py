@@ -6,7 +6,7 @@ and validation, with the same resolved timeline used for frame selection.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
@@ -16,7 +16,6 @@ from moviestar.resolved import ResolvedProject, resolve_overlays
 from moviestar.spatial_clip_environment import renderer_fingerprint
 from moviestar.spatial_layout import prepare_layout_frame
 from moviestar.spatial_model import compile_spatial_scene_frame, expand_spatial_scene
-from moviestar.spatial_render import _asset_path
 from moviestar.spatial_video import _frame_window, _walk
 from moviestar.spec import parse_timecode_string
 from moviestar.timecodes import TIMING_EPSILON_S
@@ -37,11 +36,26 @@ def eligible_for_reuse(
     )
 
 
+@dataclass
+class ExportInputs:
+    """Recheck the observed inputs without hashing large recordings twice."""
+
+    environment: str | None = None
+    stamps: dict[Path, list] = field(default_factory=dict)
+
+    def files_unchanged(self) -> bool:
+        try:
+            return all(file_stamp(path) == stamp for path, stamp in self.stamps.items())
+        except OSError:
+            return False
+
+
 def plan_export_keys(
     *, artifacts: dict, project_root: Path, timeline: ResolvedProject,
     local_cache_requested: bool, budget_bytes: int, command: str,
     from_s: float, to_s: float | None, preview: bool, review: bool,
     render_size: tuple[int, int] | None, needs_finish: bool, dry_run: bool,
+    inputs: ExportInputs | None = None,
 ) -> tuple[str, ...] | None:
     """Build candidate identities only after the ordinary export preflight."""
     if dry_run or not eligible_for_reuse(
@@ -57,7 +71,7 @@ def plan_export_keys(
         return None
     return clip_keys(
         artifacts["spatial_spec"], artifacts["spatial_project"], timeline,
-        artifacts["render_plans"], project_root=project_root, environment=environment,
+        artifacts["render_plans"], project_root=project_root, environment=environment, inputs=inputs,
     )
 
 
@@ -122,7 +136,9 @@ def _scene_inputs(spec, span, timeline, sources, durations, project_root, files)
             continue
         name = content["asset_id"]
         value = sources[name] if kind == "video" else spec["spatial"]["assets"][name]["path"]
-        path = _asset_path(value, project_root)
+        # Keep the authored path so file_stamp can also detect retargeted
+        # symlinks between planning and publication.
+        path = project_root / Path(value).expanduser()
         assets[(kind, name)] = (_track_file(path, files), durations[name] if kind == "video" else None)
 
     # Named faces are resolved after style inheritance. Use the same data
@@ -148,7 +164,7 @@ def _scene_inputs(spec, span, timeline, sources, durations, project_root, files)
 
 def clip_keys(
     spec: dict, project: dict, timeline: ResolvedProject, plans: list[dict],
-    *, project_root: Path, environment: str | None,
+    *, project_root: Path, environment: str | None, inputs: ExportInputs | None = None,
 ) -> tuple[str, ...] | None:
     """Return keys in render order, or None if any identity is uncertain.
 
@@ -197,4 +213,7 @@ def clip_keys(
             return None
     except (KeyError, OSError, ValueError):
         return None
+    if inputs is not None:
+        inputs.environment = environment
+        inputs.stamps = {path: stamp for path, (stamp, _) in files.items()}
     return tuple(keys)

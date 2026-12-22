@@ -191,6 +191,18 @@ def run_case(root, folder, timeout, *, parity=False, compositor='production'):
     return report
 
 
+def require_no_swap(limits, meminfo=Path('/proc/meminfo')):
+    """An unlimited cgroup can only qualify on a host with no swap."""
+    assert limits.get('memory.swap.current', '0') == '0', limits
+    limit = limits.get('memory.swap.max')
+    if limit == '0':
+        return
+    assert limit in ('max', None), limits
+    swap = next((line.split() for line in meminfo.read_text().splitlines()
+                 if line.startswith('SwapTotal:')), None)
+    assert swap == ['SwapTotal:', '0', 'kB'], (limits, swap)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
@@ -227,7 +239,7 @@ def main():
     limits=cgroup()
     if args.require_limit_mib:
         assert int(limits['memory.max'])<=args.require_limit_mib*1024*1024,limits
-        assert int(limits.get('memory.swap.max','0'))==0,limits
+        require_no_swap(limits)
     if args.require_cpus:
         assert len(os.sched_getaffinity(0))==args.require_cpus
     if not 1 <= args.short < args.long:
@@ -296,6 +308,8 @@ def main():
     finally:
         report['cgroup_after']=cgroup()
         (args.out/'summary.json').write_text(json.dumps(report,indent=2))
+    if args.require_limit_mib:
+        require_no_swap(report['cgroup_after'])
     if 'memory.events' in report['cgroup_after']:
         before=dict(line.split() for line in limits['memory.events'].splitlines())
         after=dict(line.split() for line in report['cgroup_after']['memory.events'].splitlines())
