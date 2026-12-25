@@ -11,7 +11,7 @@ let playbackIdentity,speedFrame,pictureStartup,pendingStageSeek,finishSettleSeek
 const affineMotion=motion=>['rotate','scale_x','scale_y'].some(key=>Object.hasOwn(motion??{},key));
 const playbackRate=()=>packet?.playback_rate??1;
 const standalonePair=()=>!packet.cut_segment&&playbackRate()===1&&videos.length===2&&packet.samples.length>1;
-const measuredPictures=()=>playbackRate()!==1||(packet?.prepared_audio&&(packet.media??[]).filter(m=>m.kind==='video').length===3);
+const measuredPictures=()=>packet?.decoded_transport===true||playbackRate()!==1||(packet?.prepared_audio&&(packet.media??[]).filter(m=>m.kind==='video').length===3);
 function animateSpeed(){
   if(disposed||!playing||playbackRate()===1)return;
   const at=reviewAudio?.outputTimeAt(performance.timeOrigin+performance.now());
@@ -442,6 +442,7 @@ async function initialize(){
     const scene=window.moviestarScene,target=scene.mediaTarget(element),camera=target!==element;
     const frame=camera?target.parentElement.parentElement:document.createElement('div');
     const media=asset.video_decode?createDecodedMedia(asset,{offset:packet.cut_segment?packet.range.from-window.parent.moviestarCutShared.rangeStart:0,clock:()=>(packet.cut_segment?window.parent.moviestarCutShared.reviewAudio:reviewAudio)?.outputTimeAt(performance.timeOrigin+performance.now()),signal:controller.signal,onFailure:fail}):document.createElement(asset.kind==='video'?'video':'img');
+    if(asset.video_decode)media.dataset.decodedVideo='';
     if(camera){
       Object.assign(media.style,{position:'absolute',display:'block',left:'0px',top:'0px',width:'100%',height:'100%',
         border:'0px',padding:'0px',objectFit:asset.object_fit,objectPosition:asset.object_position});target.append(media);

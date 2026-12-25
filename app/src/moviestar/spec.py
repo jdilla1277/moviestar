@@ -927,6 +927,8 @@ def _validate_spec_state(spec: dict) -> None:
     composition = spec.get("composition")
     if composition is not None:
         _validate_composition(composition, seen_ids, canvas=canvas)
+        from moviestar.logical_clips import validate_clip_groups
+        validate_clip_groups(composition)
 
     from moviestar.spatial_model import SpatialModelError, validate_spatial_model
     try:
@@ -963,6 +965,9 @@ def _validate_spec_state(spec: dict) -> None:
                 f"spec: 'composition_audio_from' references unknown source "
                 f"{audio_from!r}; available: {', '.join(sorted(seen_ids))}"
             )
+
+    from moviestar.continuous_dialogue import validate_dialogue
+    validate_dialogue(spec)
 
     # composition_authored_as: stage-3 normalization marker recording
     # the vocabulary the agent authored (presentation only).
@@ -2573,6 +2578,7 @@ def _flat_segments_to_scenes(segments: list[dict]) -> list[dict]:
         scenes.append(
             {
                 "name": f"segment_{i + 1}",
+                **{k: seg[k] for k in ("clip_id", "source_edit_state_id") if k in seg},
                 "layout": {"preset": "single"},
                 "slots": [slot],
             }
@@ -2663,6 +2669,7 @@ def empty_spec(sources: list[dict]) -> dict:
         ],
         "composition": None,
         "composition_audio_from": None,
+        "composition_dialogue": None,
         "composition_canvas": None,
         "opening_transition": None,
         "closing_transition": None,
@@ -2870,6 +2877,12 @@ def set_composition(
     Raises :class:`SpecValidationError` on empty input or any of the
     above. Other sources' per-source edit stacks are untouched.
     """
+    if spec.get("composition_dialogue") is not None:
+        raise SpecValidationError(
+            'concat --segment cannot replace a composition with pinned dialogue. '
+            'Use concat --file to edit the clips or include "dialogue": {"decision": "per_clip"} '
+            'in a join to clear the pin first.'
+        )
     if not segments:
         raise SpecValidationError(
             "concat: at least one segment required (--segment <id> --from X --to Y)"
@@ -3575,6 +3588,7 @@ REVISION_FIELDS = (
     "composition",
     "spatial",
     "composition_audio_from",
+    "composition_dialogue",
     "composition_canvas",
     "composition_authored_as",
     "opening_transition",
@@ -3605,7 +3619,7 @@ def append_revision(before: dict, after: dict, command: str) -> dict:
     if changed:
         new_spec["revisions"] = [
             *new_spec["revisions"],
-            {"command": command, "changed": changed},
+            {"command": command, "changed": changed, **({"absent_fields":[f for f in changed if f not in before]} if any(f not in before for f in changed) else {})},
         ][-REVISION_LIMIT:]
     return new_spec
 
@@ -3623,6 +3637,7 @@ def pop_revision(spec: dict) -> tuple[dict, dict]:
     popped = new_spec["revisions"].pop()
     for field, prior in popped["changed"].items():
         new_spec[field] = copy.deepcopy(prior)
+    for field in popped.get('absent_fields',[]):new_spec.pop(field,None)
     validate_spec(new_spec)
     return new_spec, popped
 
@@ -3647,6 +3662,9 @@ def _validate_revisions(revisions, where: str) -> None:
             raise SpecValidationError(
                 f"{r_where}.changed: must be a non-empty object"
             )
+        absent=revision.get('absent_fields',[])
+        if not isinstance(absent,list) or any(not isinstance(f,str) or f not in changed or changed[f] is not None for f in absent) or len(set(absent))!=len(absent):
+            raise SpecValidationError(f'{r_where}.absent_fields: expected unique changed fields with absent prior values')
         unknown = sorted(set(changed) - set(REVISION_FIELDS))
         if unknown:
             raise SpecValidationError(
@@ -3665,6 +3683,7 @@ def _validate_revision_chain(spec: dict) -> None:
     for index in range(len(revisions) - 1, -1, -1):
         for field, prior in revisions[index]["changed"].items():
             candidate[field] = copy.deepcopy(prior)
+        for field in revisions[index].get('absent_fields',[]):candidate.pop(field,None)
         try:
             validate_spec(candidate)
         except SpecValidationError as exc:

@@ -15,7 +15,11 @@ async function displayCadence(active,deadline){
       frame=requestAnimationFrame(stamp=>finish(stamp));check();
     });
     if(stamp===null||!active())return null;
-    if(!Number.isFinite(stamp)||(stamps.length&&stamp<=stamps.at(-1)))throw Error('Invalid native display clock');
+    const previous=stamps.at(-1);
+    if(!Number.isFinite(stamp)||stamp<previous)throw Error('Invalid native display clock: '+stamp+' after '+previous);
+    // Two callbacks can describe the same refresh. Wait for four distinct
+    // samples under the original deadline so no zero gap enters the estimate.
+    if(stamp===previous)continue;
     stamps.push(stamp);
   }
   const gaps=stamps.slice(1).map((stamp,i)=>stamp-stamps[i]),base=Math.min(...gaps);

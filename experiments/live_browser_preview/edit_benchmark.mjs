@@ -21,7 +21,7 @@ function probe(expected,at=.2){
   const wantedActive=wanted.segments?wanted.segments[snapshot.segment].packet:wanted;
   const frame=packet.segments?[...root.document.querySelectorAll('iframe')].find(f=>f.contentWindow.moviestarLiveStage?.packet.range.from===active.range.from):outer;
   const doc=frame.contentDocument;
-  snapshot.video_styles=[...doc.querySelectorAll('video')].map((v,i)=>{
+  snapshot.video_styles=[...doc.querySelectorAll('video,canvas[data-decoded-video]')].map((v,i)=>{
    const wanted=active.media.filter(m=>m.kind==='video'||m.kind===undefined)[i];
    const probe=doc.createElement('i');probe.style.position='absolute';probe.style.visibility='hidden';probe.style.objectPosition=wanted.object_position;
    v.parentElement.append(probe);const expectedPosition=doc.defaultView.getComputedStyle(probe).objectPosition;probe.remove();

@@ -1,11 +1,11 @@
-# Read, check, save and undo a Cloud trim
+# Read, validate, save and undo Cloud edits
 
 Services also advertise [saved dialogue controls and audio dry runs](cloud-saved-audio.md)
 through the same commands. Single-source trims, undo, and `audio_source` dialogue
 controls are self-serve on eligible accounts under plan allowances; saved
 `audio_mastering` and layered `audio_track_*` writes remain in private preview.
-The initial timeline journey below continues to use null saved revision and
-trim-only validation.
+For [multi-source clip assemblies](#assemble-clips-from-multiple-sources) and
+interior cuts, check that the service advertises `join` before applying edits.
 
 These commands require a service that advertises `editing` with
 `contract_version: cloud-editing-v1`. They use your existing approved personal
@@ -195,3 +195,78 @@ reading or downloading a saved spec.
 To explicitly render a saved version, use the separately enabled
 [Cloud preview workflow](cloud-renders.md). Its job/artifact status is separate
 from the saved-instruction proof above.
+
+## Assemble clips from multiple sources
+
+On a service that advertises `join`, use the stable source IDs from `cloud edits
+show`. Each appearance gets its own `clip_id`, including repeated footage from
+the same source. This example assembles A → B → C → A:
+
+```json
+{
+  "contract_version": "cloud-editing-v1",
+  "expected_base_revision": null,
+  "operation": {
+    "type": "join",
+    "clips": [
+      {"clip_id":"opening","selection":{"source_id":"SOURCE_A","time_space":"source_result","from_ms":0,"to_ms":10000}},
+      {"clip_id":"broll","selection":{"source_id":"SOURCE_B","time_space":"source_result","from_ms":0,"to_ms":4000}},
+      {"clip_id":"detail","selection":{"source_id":"SOURCE_C","time_space":"source_result","from_ms":0,"to_ms":3000}},
+      {"clip_id":"closing","selection":{"source_id":"SOURCE_A","time_space":"source_result","from_ms":30000,"to_ms":33000}}
+    ]
+  }
+}
+```
+
+Save as `join.json` after replacing the IDs and choosing ranges within the
+reported source durations. For an existing saved edit, use its current revision
+as `expected_base_revision`.
+
+```sh
+moviestar cloud edits validate "$PROJECT" --request join.json
+moviestar cloud edits apply "$PROJECT" --request join.json
+moviestar cloud edits show "$PROJECT"
+```
+
+Read `projected_resolved.clips` before saving, and `revision.resolved.clips` after
+saving. Each clip reports original-source spans and its range in the assembled
+result. A selection uses its source's current edited-result clock; crossing a
+cut retains all surviving spans without restoring removed footage. Generated
+IDs in a dry run are provisional. Use saved IDs from apply or exact reopen.
+
+To remove seconds 3 through 9 from a 52-second video, use the same source
+twice. Replace the example clips above with these two selections. Per-clip
+audio follows the cut, leaving 46 seconds of picture and sound.
+
+```json
+[
+  {"clip_id":"before","selection":{"source_id":"SOURCE_A","time_space":"source_result","from_ms":0,"to_ms":3000}},
+  {"clip_id":"after","selection":{"source_id":"SOURCE_A","time_space":"source_result","from_ms":9000,"to_ms":52000}}
+]
+```
+
+To reorder, submit `{"type":"join","clips":[{"clip_id":"broll"},
+{"clip_id":"opening"},{"clip_id":"detail"},{"clip_id":"closing"}]}` inside a new
+request with the current base. References preserve the exact saved selection,
+even after source edits. To duplicate, use a fresh `clip_id` with
+`"duplicate_of":"opening"`. To revise an appearance, give its existing clip ID
+and a new selection. Undo restores the complete preceding command. For a previously unassembled
+multi-source project, undoing the first join restores that state. The result duration is null and rendering
+requires a new composition.
+
+`editing_plan` shows before/after clip ranges, preserved settings, dialogue mode
+and suggested result-time join checks. After saving, `next_actions` names the
+exact revision for reopening, reusing output, optional rendering and inspecting
+joins. These suggestions create no jobs or charges. Saved-instruction read-back
+does not establish picture/sound quality; playback and exact-artifact inspection
+remain separate choices.
+
+This slice joins single-picture clips through the existing engine. It preserves
+per-clip audio, including audible clips next to silent footage. A join that would
+change an existing continuous dialogue route needs an explicit routing decision. Layout/camera authoring,
+new audio layers and transcript selection are separate capabilities. Read current
+service capabilities rather than assuming merged code is deployed.
+
+For one dialogue source across camera cuts, see [continuous dialogue](continuous-dialogue.md).
+The same join request supports explicit keep/preserve/reanchor/per_clip decisions,
+exact retained source-edit pins, whole-command undo and ordinary save/retry rules.

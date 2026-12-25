@@ -47,6 +47,17 @@ def semantic_packet(packet):
 def expected(root, out, painted):
     from moviestar.native_captions import paint_plane
     packet, assets = compile_snapshot(read_snapshot(root, 0, 5))
+    # Independently index the H.264 fixture for the title-to-video handoff.
+    if packet.get('audio_plane') and packet.get('segments'):
+        from moviestar.native_decode import packet_index
+        for prior, segment in zip(packet['segments'], packet['segments'][1:]):
+            child = segment['packet']
+            videos = [m for m in child['media'] if m['kind'] == 'video']
+            if prior['packet'].get('clock') == 'scene' and len(videos) == 1:
+                video = videos[0]
+                index = packet_index(assets[video['asset']]['path'], video['source_start'],
+                                     video['source_end'], child['fps'])
+                video['video_decode'] = {**index, 'last': video['source_last']}
     result = semantic_packet(packet)
     raw = [s['packet'] for s in packet['segments']] if 'segments' in packet else [packet]
     normalized = [s['packet'] for s in result['segments']] if 'segments' in result else [result]

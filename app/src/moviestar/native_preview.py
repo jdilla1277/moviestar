@@ -283,7 +283,7 @@ def _compile_span(snapshot, timeline, start, end, span, *, prepared_audio=False,
                                   'source_start': clocks[tuple(node['path'])],
                                   'source_end': clocks[tuple(node['path'])]+(end-start)*rate,
                                   **({'playback_rate':rate} if abs(rate-1)>1e-8 else {})} if kind == 'video' else {})})
-        if len(videos) == 3:
+        if len(videos) == 3 or (prepared_audio and len(videos) == 1):
             # Preserve the final canonical sample itself. Extrapolating from
             # its rounded first clock can land just before the final MP4 PTS.
             for item in media:
@@ -359,9 +359,20 @@ def _build(request_file,request,timing):
     packets = [s['packet'] for s in packet['segments']] if 'segments' in packet else [packet]
     from moviestar.native_packet_reuse import prepare_indexes
     decoded_packets=[child for child in packets if sum(m['kind']=='video' for m in child['media'])==3]
-    if decoded_packets:
-        with phase(timing,'packet_index'):
-            reuse=prepare_indexes(decoded_packets,assets,folder,request.get('packet_candidates',[]))
+    # A paused HTML video can skip the second frame when first revealed
+    # after a title. Use the prepared PCM clock to choose each picture, as
+    # for three-picture cuts. Other codecs retain their native player.
+    handoffs = []
+    if packet.get('audio_plane'):
+        handoffs = [child for prior, child in zip(packets, packets[1:])
+                    if prior.get('clock') == 'scene'
+                    and sum(m['kind'] == 'video' for m in child['media']) == 1]
+    reuse = None
+    if decoded_packets or handoffs:
+        with phase(timing, 'packet_index'):
+            reuse = prepare_indexes(decoded_packets, assets, folder,
+                                    request.get('packet_candidates', []), optional_singles=handoffs)
+    if reuse is not None:
         try:
             (folder/'packet-reuse.json').write_text(json.dumps(reuse))
         except OSError:

@@ -28,8 +28,8 @@ def _integer(value, low, high, field):
 
 
 def _sources(values):
-    if not isinstance(values, list) or not 1 <= len(values) <= 16:
-        raise EditValidationError("invalid_edit", "Use 1–16 ready video source references.", "sources")
+    if not isinstance(values, list) or not values:
+        raise EditValidationError("invalid_edit", "Use ready video source references with unique IDs.", "sources")
     seen = set()
     sources = []
     for value in values:
@@ -71,20 +71,37 @@ def _resolved(spec, sources):
 
 
 def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> dict:
-    """Read explicit unsaved state, or project one trim without persistent IO.
+    """Read explicit unsaved state, or project a trim or clip join without persistent IO.
 
     Authorization and metadata freshness belong to the service. Callers must
     not treat this function or a client-provided result as an access grant.
     """
+    supplied_sources = copy.deepcopy(sources)
     sources = _sources(copy.deepcopy(sources))
     spec = empty_spec([dict(id=s["id"], path=s["path"]) for s in sources])
+    spec["composition_authored_as"]=None
+    from moviestar.continuous_dialogue import available_source_edit_states
     result = dict(origin="unsaved_baseline", spec=spec, resolved=_resolved(spec, sources))
+    result['resolved']['available_source_edit_states']=available_source_edit_states(spec)
     if operation is None:
+        return result
+    if isinstance(operation,dict) and operation.get('type')=='join':
+        from moviestar.logical_clips import prepare_clips,clip_change_plan
+        from moviestar.saved_edit_validation import prepare_saved_edit
+        project={'sources':[dict(s,duration={'seconds':s['duration_ms']/1000}) for s in sources]}
+        try:
+            candidate=append_revision(spec,prepare_clips(spec,project,operation),'concat')
+            opened=prepare_saved_edit(supplied_sources,candidate)
+        except SpecValidationError as error:
+            raise EditValidationError('invalid_edit',str(error)) from None
+        result.update(changes=True,changed_fields=[f for f in REVISION_FIELDS if spec.get(f)!=candidate.get(f)],
+                      current_undo_remaining=0,candidate_spec=candidate,projected_resolved=opened['resolved'],warnings=[],plan=clip_change_plan(spec,candidate))
+        result['warnings']=result['plan']['warnings']
         return result
     if not isinstance(operation, dict) or set(operation) != {"type", "source_id", "time_space", "from_ms", "to_ms"}:
         raise EditValidationError("invalid_edit", "Trim requires type, source_id, time_space, from_ms and to_ms.")
     if operation["type"] != "trim" or operation["time_space"] != "source_result":
-        raise EditValidationError("unsupported_feature", "Only trim in source_result time is available.")
+        raise EditValidationError("unsupported_feature", "Use trim in source_result time or join with clip selections.")
     selected = next((s for s in sources if s["id"] == operation["source_id"]), None)
     if selected is None:
         raise EditValidationError("invalid_edit", "Select a source returned by the project edit read.", "operation.source_id")
@@ -100,4 +117,5 @@ def prepare_initial_edit(sources: list[dict], operation: dict | None = None) -> 
                   changed_fields=[f for f in REVISION_FIELDS if spec.get(f) != candidate.get(f)],
                   current_undo_remaining=0, candidate_spec=candidate,
                   projected_resolved=_resolved(candidate, sources), warnings=[])
+    result['projected_resolved']['available_source_edit_states'] = available_source_edit_states(candidate)
     return result

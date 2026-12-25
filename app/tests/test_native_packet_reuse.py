@@ -183,3 +183,49 @@ def test_completed_requests_retain_and_pass_metadata_to_fresh_workers(interview_
     assert session.queue.state()['displayed']['packet_reuse']=={'indexed':0,'reused':3}
     assert 'packet_candidates' not in json.dumps(session.queue.state())
     assert (second.parent/CACHE_NAME).is_file()
+
+
+def test_optional_picture_falls_back_only_for_unsuitable_media(inputs, monkeypatch):
+    packets, assets, _, session = inputs
+    packet = packets[0]
+    packet['media'] = packet['media'][:1]
+    original = deepcopy(packet)
+
+    def unsupported(*args):
+        raise ValueError('Native decoded pictures require H.264')
+
+    monkeypatch.setattr('moviestar.native_decode.packet_index', unsupported)
+    assert prepare_indexes([], assets, folder(session, 1), [], optional_singles=[packet]) is None
+    assert packet == original
+    with pytest.raises(ValueError, match='require H.264'):
+        prepare_indexes([packet], assets, folder(session, 2), [])
+    assets['a']['path'].write_bytes(b'changed')
+    with pytest.raises(ValueError, match='source changed'):
+        prepare_indexes([], assets, folder(session, 3), [], optional_singles=[packet])
+
+
+@pytest.mark.parametrize('supported', [True, False])
+def test_title_handoff_and_three_picture_indexing_share_one_cache(inputs, monkeypatch, supported):
+    from moviestar import native_preview, native_decode
+    packets, assets, calls, session = inputs
+    triple, single = packets
+    single['media'] = single['media'][:1]
+    packet = dict(segments=[dict(packet=p) for p in [dict(clock='scene', media=[]), single, triple]],
+                  audio_plane={'job':'mix'})
+    target = folder(session, 1)
+    audio = target/'audio.wav'
+    audio.write_bytes(b'RIFF')
+    assets['mix'] = {}
+    monkeypatch.setattr(native_preview, 'compile_snapshot', lambda _: (packet, assets))
+    monkeypatch.setattr('moviestar.native_audio.prepare_audio', lambda *_: audio)
+    index = native_decode.packet_index
+    def probe(path, start, end, fps):
+        if start == 3 and not supported:
+            raise ValueError('Native decoded pictures require H.264')
+        return index(path, start, end, fps)
+    monkeypatch.setattr(native_decode, 'packet_index', probe)
+    native_preview._build(target/'request.json', dict(request_id=target.name, requested_at=0, input_identity={}), None)
+    assert all('video_decode' in m for m in triple['media'])
+    assert ('video_decode' in single['media'][0]) == supported
+    assert bool(single.get('decoded_transport')) == supported
+    assert len(json.loads((target/CACHE_NAME).read_text())['indexes']) == 2 + int(supported)

@@ -444,3 +444,19 @@ def test_audio_mastering_set_update_noop_clear_undo_and_bounds():
     undone = prepare_saved_edit(VIDEO_20S, cleared['candidate_spec'], {'type': 'undo'})
     assert undone['candidate_spec'] == m2['candidate_spec']
     assert undone['projected_resolved']['audio_mix']['mastering'] == {'target_lufs': -16.0, 'true_peak_dbtp': 0.0, 'mode': 'dynamic'}
+
+
+def test_join_preserves_mastering_and_fixed_track_and_undo():
+    def edit(spec, op):
+        return prepare_saved_edit(VIDEO_20S, spec, op, audio_assets=AUDIO_10S)['candidate_spec']
+
+    spec = edit(saved(), _add_op())
+    spec = edit(spec, dict(type='audio_mastering', target_lufs=-14, true_peak_dbtp=-1.5, mode='dynamic'))
+    clips = [dict(clip_id=name, selection=dict(source_id='speaker', time_space='source_result',
+                                               from_ms=start, to_ms=end))
+             for name, start, end in [('a', 0, 8000), ('b', 10000, 20000)]]
+    joined = edit(spec, dict(type='join', clips=clips))
+    assert joined['audio_mix'] == spec['audio_mix']
+    assert edit(joined, dict(type='undo')) == spec
+    with pytest.raises(EditValidationError):
+        edit(joined, dict(type='join', clips=[{'clip_id': 'a'}]))

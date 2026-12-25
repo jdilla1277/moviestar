@@ -170,3 +170,37 @@ await api.play();assert.equal(calls[0].options.displayOrigin,1.015333333);assert
 await api.seek(3.5);await api.play();assert.equal(calls[1].at,3.5);
 assert.ok(Math.abs(calls[1].options.displayOrigin+calls[1].at-2.532)<1e-9,'Use selected source time, excluding the result-window origin and scene offset');api.dispose();
 ''')
+
+
+@pytest.mark.parametrize('clock', ['duplicate', 'frozen', 'backward', 'invalid'])
+def test_display_start_requires_four_distinct_refreshes_before_pcm(clock):
+    node('const CLOCK='+json.dumps(clock)+';'+r'''
+import assert from 'node:assert/strict';const {createPreparedAudio}=await import(MODULE);
+let now=1000,observations=0,started=0;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>now,timeOrigin:0}});
+globalThis.requestAnimationFrame=callback=>setImmediate(()=>{
+ now+=16;observations++;
+ if(CLOCK==='frozen')return callback(1016);
+ if(observations===2)return callback({duplicate:1016,backward:1000,invalid:NaN}[CLOCK]);
+ callback(now);
+});
+globalThis.cancelAnimationFrame=clearImmediate;
+globalThis.setTimeout=(fn,ms)=>setImmediate(()=>{now+=ms;fn();});globalThis.clearTimeout=clearImmediate;
+const context={sampleRate:48000,get currentTime(){return now/1000;},resume:async()=>{},
+ getOutputTimestamp:()=>({contextTime:now/1000,performanceTime:now}),
+ decodeAudioData:async()=>({duration:3,numberOfChannels:2,sampleRate:48000}),
+ createBufferSource:()=>({connect(){},disconnect(){},stop(){},start(at){started=at;}})};
+globalThis.fetch=async()=>({ok:true,arrayBuffer:async()=>new ArrayBuffer(1)});
+const audio=createPreparedAudio(context,{},new AbortController().signal);
+(await audio.prepare({asset:'mix',duration:3,channels:2,sample_rate:48000})).commit();
+const playing=audio.play(0,{displayFps:30});
+if(CLOCK==='duplicate'){
+ await playing;
+ assert.equal(observations,5);
+ assert.ok(Number.isFinite(started)&&started>0);
+}else{
+ await assert.rejects(playing,CLOCK==='frozen'?/display clock did not start/:/Invalid native display clock/);
+ assert.equal(started,0);assert.ok(now<=3016);
+}
+audio.dispose();
+''')
