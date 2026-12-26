@@ -82,9 +82,12 @@ def _connection(command: str) -> tuple[str, str]:
     return f"{parsed.scheme}://{parsed.netloc}/api/v1/account/cloud", credential
 
 
-def _request(url: str, credential: str, *, payload=None, key=None, method=None, max_response_bytes=1_048_576, timeout=15) -> tuple[int, dict]:
+_RESPONSE_TOO_LARGE = object()
+
+
+def _request(url: str, credential: str, *, payload=None, key=None, method=None, max_response_bytes=1_048_576, timeout=15, report_overflow=False) -> tuple[int, dict]:
     request = Request(url, method=method or ("GET" if payload is None else "POST"),
-        data=None if payload is None else json.dumps(payload).encode("utf-8"),
+        data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": f"Bearer {credential}", "x-moviestar-client": _CLIENT_MARKER,
                  "Accept": "application/json", **({"Content-Type": "application/json"} if payload is not None else {}),
                  **({"Idempotency-Key": key} if key else {})})
@@ -96,7 +99,7 @@ def _request(url: str, credential: str, *, payload=None, key=None, method=None, 
         with response:
             status, raw = response.status, response.read(max_response_bytes+1)
         if len(raw) > max_response_bytes:
-            return status, {}
+            return status, ({"_response_too_large": _RESPONSE_TOO_LARGE} if report_overflow else {})
         if status == 204:
             return status, {}
         body = json.loads(raw.decode("utf-8"))
@@ -164,6 +167,8 @@ def _capabilities(command: str, endpoint: str, credential: str) -> dict:
         "rendering",
         "audio_inspection",
         "project_transcripts",
+        "asset_transcripts",
+        "asset_find",
         "coming_soon",
     )
     return {name: body[name] for name in fields if name in body}
@@ -507,3 +512,6 @@ register_audio(cloud)
 
 from moviestar.cloud_transcripts import register_transcripts
 register_transcripts(projects)
+
+from moviestar.cloud_asset_transcripts import register_cloud_find
+register_cloud_find(cloud)
