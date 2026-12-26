@@ -272,7 +272,11 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
             }
             cache = None
             # None selects the local CLI default. Direct callers stay opted out.
-            automatic = local_cache_requested is None and not (preview or review or render_size)
+            automatic = (
+                local_cache_requested is None and bool(spatial_plan)
+                and from_s == 0 and to_s is None
+                and not preview and not review and render_size is None
+            )
             if command == 'export' and (automatic or local_cache_requested):
                 from moviestar.spatial_export_cache import SpatialInputsChanged, plan_cache
                 cache, result['scene_cache'] = plan_cache(

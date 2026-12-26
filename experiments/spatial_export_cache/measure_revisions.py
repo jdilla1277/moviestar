@@ -9,6 +9,7 @@ import sys
 import time
 
 from moviestar.captions import parse_srt
+from moviestar.frame_grid import frame_ceiling
 from moviestar.project import load_project
 from moviestar.spec import empty_spec, save_spec
 from moviestar.timecodes import format_timecode, parse_timecode
@@ -91,6 +92,8 @@ def revise(spec, seconds):
         index = int(start // seconds)
         if end <= (index + 1) * seconds and end - start >= .25:
             words = cue["text"].split()
+            if not words:
+                continue
             words[0] = "Edit" if words[0] != "Edit" else "New"
             cue["text"] = " ".join(words)
             return edited, spec["composition"][index]["id"]
@@ -180,7 +183,7 @@ def fingerprint(path, frames):
 
 def measure(args, spec, edited, scene, plan):
     root = args.out.resolve()
-    frames = round(args.seconds * args.count * plan["output_fps"])
+    frames = frame_ceiling(args.seconds * args.count, plan["output_fps"])
     runs = {}
     report = dict(layout=args.layout, scenes=args.count, seconds=args.seconds * args.count,
                   animated_captions=args.layout == "portrait" and not args.static_captions,

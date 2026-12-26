@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
+import click
 from click.testing import CliRunner
 import pytest
 
@@ -173,6 +174,31 @@ def test_preset_only_render_plan_uses_active_scenes(tmp_path, dry_run):
     assert cache is None and receipt["reason"] == "non_spatial_composition"
     if not dry_run:
         assert receipt["rendered"] == 2 and receipt["rendered_scene_ids"] == ["title"]
+
+
+@pytest.mark.parametrize("preset,window,reason", [
+    (True, {}, "non_spatial_composition"),
+    (False, {"from_s": .1}, "unsupported_mode"),
+    (False, {"to_s": .3}, "unsupported_mode"),
+])
+def test_automatic_requires_full_spatial_plan(video_project, capsys, preset, window, reason):
+    from moviestar.spatial_video import spatial_video_command
+
+    spec, project = video_project
+    if preset:
+        spec["spatial"]["scenes"].clear()
+    for requested in (None, True):
+        with click.Context(command.cli, info_name="export"):
+            spatial_video_command(project=project, spec=spec, command="export", output="test.mp4",
+                                  local_cache_requested=requested, dry_run=True, **window)
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        assert bool(result["spatial_render_plan"]) != preset
+        if requested:
+            assert result["scene_cache"] == dict(status="would_bypass", reason=reason)
+            assert FLAG in output.err
+        else:
+            assert "scene_cache" not in result and FLAG not in output.err
 
 
 @pytest.mark.parametrize("encoder,options,reason", [

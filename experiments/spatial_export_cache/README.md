@@ -77,7 +77,7 @@ at the start of each scene. All captions still follow the SRT cue times.
 Set `CAMERA_A`, `CAMERA_B` and `TRANSCRIPT` to local paths and `SCRATCH` to a
 directory outside the repository. The original windows require recordings
 at least 19 minutes 50 seconds long. Adjust the start offsets for other
-footage. Each interval needs a caption of at least 250 ms within one scene.
+footage. Each interval needs a nonblank caption of at least 250 ms within one scene.
 Leave `MOVIESTAR_SCENE_CACHE_BYTES` unset to use the default budget.
 
 ```bash
@@ -112,7 +112,9 @@ and cleanup are outside the timer.
 The harness checks encoded packets and decoded video and floating-point audio
 using FFmpeg frame hashes, including time bases and timestamps. Each movie
 must have the expected number of video frames, audio, and strictly increasing
-timestamps in each stream. Steps 1–3 must match. Steps 4 and 5 must match
+timestamps in each stream. The frame count follows the exporter's global
+frame grid, so 90 seconds at 30000/1001 fps includes 2,698 frames.
+Steps 1–3 must match. Steps 4 and 5 must match
 each other, with changed video and unchanged audio compared to step 1.
 
 Only treat `results.json` as a complete trial if `verified` is true.

@@ -42,6 +42,21 @@ def test_reject_cross_cut_only_revision(bench):
         bench.revise(spec, 2)
 
 
+@pytest.mark.parametrize("blank", ["", " \t\n "])
+def test_revision_skips_blank_midpoint_cue(bench, blank):
+    spec = dict(composition=[dict(id="a"), dict(id="b")], overlays=[
+        {"from": "0:00:02.000", "to": "0:00:02.500", "text": blank},
+        {"from": "0:00:00.200", "to": "0:00:01.000", "text": "Visible line"},
+    ])
+    edited, scene = bench.revise(spec, 2)
+    assert scene == "a"
+    assert edited["overlays"][0]["text"] == blank
+    assert edited["overlays"][1]["text"] == "Edit line"
+    spec["overlays"].pop()
+    with pytest.raises(ValueError, match="visible cue"):
+        bench.revise(spec, 2)
+
+
 def test_verify_counts_and_content(bench):
     receipt = dict(status="enabled", reused=2, rendered=1, rendered_scene_ids=["b"])
     bench.check_receipt(receipt, 3, ["b"])
@@ -71,15 +86,18 @@ def test_hashes_check_streams_and_clock(bench):
 
 
 @pytest.mark.parametrize("mismatch", [True, False])
-def test_paired_trial_restores_spec(bench, tmp_path, monkeypatch, mismatch):
+@pytest.mark.parametrize("fps,seconds,expected_frames", [
+    (24, 2, 96), (30000/1001, 45, 2698), (24000/1001, 15, 720), (60000/1001, 6, 720),
+])
+def test_paired_trial_restores_spec(bench, tmp_path, monkeypatch, mismatch, fps, seconds, expected_frames):
     import json
     from types import SimpleNamespace
 
-    args = SimpleNamespace(out=tmp_path, seconds=2, count=2, layout="speaker")
+    args = SimpleNamespace(out=tmp_path, seconds=seconds, count=2, layout="speaker")
     spec = empty_spec([{"id": "primary", "path": "/tmp/camera.mp4"}])
-    cues = [{"from_s": 2, "to_s": 3, "text": "Example line"}]
-    bench.compose(spec, cues, args.layout, 0, 2, 2)
-    edited, scene = bench.revise(spec, 2)
+    cues = [{"from_s": seconds, "to_s": seconds + 1, "text": "Example line"}]
+    bench.compose(spec, cues, args.layout, 0, 2, seconds)
+    edited, scene = bench.revise(spec, seconds)
     saves, calls = [], []
     monkeypatch.setattr(bench, "save_spec", lambda value, cwd: saves.append(value))
 
@@ -98,7 +116,7 @@ def test_paired_trial_restores_spec(bench, tmp_path, monkeypatch, mismatch):
         return result
 
     def fingerprint(path, frames):
-        assert frames == 96
+        assert frames == expected_frames
         picture = "edited" if path.stem.startswith("revision") else "original"
         if mismatch and path.stem == "revision_uncached":
             picture = "different"
@@ -106,7 +124,7 @@ def test_paired_trial_restores_spec(bench, tmp_path, monkeypatch, mismatch):
 
     monkeypatch.setattr(bench, "cli", invoke)
     monkeypatch.setattr(bench, "fingerprint", fingerprint)
-    plan = dict(output_fps=24, video_encoder="x264")
+    plan = dict(output_fps=fps, video_encoder="x264")
     if mismatch:
         with pytest.raises(ValueError, match="reference"):
             bench.measure(args, spec, edited, scene, plan)
