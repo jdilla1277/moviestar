@@ -85,10 +85,12 @@ def test_paired_trial_restores_spec(bench, tmp_path, monkeypatch, mismatch):
 
     def invoke(root, *argv):
         output = Path(argv[argv.index("--out") + 1])
-        calls.append((output.stem, bench.FLAG in argv))
+        assert "--experimental-scene-cache" not in argv
+        automatic = "--no-scene-cache" not in argv
+        calls.append((output.stem, automatic))
         output.touch()
         result = {"video_encoder": "x264"}
-        if bench.FLAG in argv:
+        if automatic:
             rendered = {"cold": ["shot-001", "shot-002"], "unchanged": [], "revision": ["shot-002"]}
             ids = rendered[output.stem]
             result["scene_cache"] = dict(status="enabled", rendered=len(ids), reused=2-len(ids),

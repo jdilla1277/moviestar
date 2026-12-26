@@ -14,7 +14,6 @@ from moviestar.spec import empty_spec, save_spec
 from moviestar.timecodes import format_timecode, parse_timecode
 
 LAYOUTS = ("portrait", "speaker", "interview", "recap")
-FLAG = "--experimental-scene-cache"
 
 
 def tc(seconds):
@@ -139,7 +138,7 @@ def prepare(args):
             args.layout, args.start, args.count, args.seconds, static_captions=args.static_captions)
     edited, scene = revise(spec, args.seconds)
     save_spec(spec, cwd=root)
-    plan = cli(root, "export", FLAG, "--dry-run", "--quiet", "--out", "plan.mp4")
+    plan = cli(root, "export", "--dry-run", "--quiet", "--out", "plan.mp4")
     if plan["scene_cache"]["status"] != "would_enable":
         raise ValueError(plan["scene_cache"])
     print(args.layout, plan["video_encoder"], plan["output_fps"], len(spec["overlays"]), scene, flush=True)
@@ -196,7 +195,7 @@ def measure(args, spec, edited, scene, plan):
         print(f"Starting {name}", flush=True)
         start = time.monotonic()
         result = cli(root, "export", "--quiet", "--out", str(path),
-                     *([] if expected is None else [FLAG]))
+                     *(["--no-scene-cache"] if expected is None else []))
         elapsed = time.monotonic() - start
         receipt = result.get("scene_cache")
         runs[name] = dict(seconds=elapsed, bytes=path.stat().st_size, scene_cache=receipt)

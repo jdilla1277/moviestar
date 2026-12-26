@@ -152,7 +152,7 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                           loudness_mode="linear", loudness_settings_source=None,
                           audio_join_fade=None,
                           loudness_report=False, video_encoder='auto', review=False, render_size=None,
-                          local_cache_requested=False):
+                          local_cache_requested: bool | None = False):
     # Import command adapters lazily: this module also serves the clip worker.
     from moviestar import cli as c
 
@@ -271,7 +271,9 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                 'hint': 'Spatial frames use the same scene tree and clock as composition model preview.',
             }
             cache = None
-            if local_cache_requested and command == 'export':
+            # None selects the local CLI default. Direct callers stay opted out.
+            automatic = local_cache_requested is None and not (preview or review or render_size)
+            if command == 'export' and (automatic or local_cache_requested):
                 from moviestar.spatial_export_cache import SpatialInputsChanged, plan_cache
                 cache, result['scene_cache'] = plan_cache(
                     artifacts, project_root=root, timeline=timeline, from_s=from_s, to_s=to_s,
@@ -279,7 +281,8 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                     needs_finish=bool(needs_finish), dry_run=dry_run,
                 )
                 artifacts['export_cache'] = cache
-                c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
+                if local_cache_requested:
+                    c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
             if artifacts['audio_dropped_note']:
                 result['audio_dropped_note'] = artifacts['audio_dropped_note']
             if fast:
@@ -333,7 +336,8 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                             command, str(exc),
                             "Retry the export once the renderer and referenced media, images and fonts are stable.",
                         )
-                    c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
+                    if local_cache_requested:
+                        c._warn_scene_cache_bypass(result['scene_cache'], quiet=quiet)
                 os.replace(staged, destination)
                 result['out'] = str(destination)
             c._echo_render_result(result)
