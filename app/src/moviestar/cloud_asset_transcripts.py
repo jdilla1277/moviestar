@@ -28,6 +28,7 @@ ASSET_BIND_MAX_BYTES = 33_554_432
 INLINE_READ_MAX_BYTES = 2_097_152
 MAX_CUES = 250_000
 MAX_JSON_READ_BYTES = 5_242_880
+FIND_MAX_RESPONSE_BYTES = 8_388_608
 
 _UUID = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", re.I)
 _KEY = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -99,7 +100,9 @@ def _valid_metadata(value: object) -> bool:
     source_kind = value.get("source_kind")
     if source_kind not in ("supplied", "asr"):
         return False
-    src_asset = value.get("source_transcript_asset_id")
+    if "source_transcript_asset_id" not in value:
+        return False
+    src_asset = value["source_transcript_asset_id"]
     if src_asset is not None and (not isinstance(src_asset, str) or not _UUID.fullmatch(src_asset)):
         return False
     if "source_transcript_asset_available" in value and type(value["source_transcript_asset_available"]) is not bool:
@@ -339,10 +342,11 @@ def register_asset_transcripts(assets) -> None:
                         body["transcript"]["sha256"] == digest
                         and body["transcript"]["size_bytes"] == len(raw)
                         and body["transcript"]["format"] == fmt
-                        and body["transcript"]["source_transcript_asset_id"] is None
+                        and body["transcript"].get("source_transcript_asset_id") is None
                     )
                 elif receipt_ok and bound_id is not None:
-                    receipt_ok = body["transcript"]["source_transcript_asset_id"].lower() == bound_id
+                    src_id = body["transcript"].get("source_transcript_asset_id")
+                    receipt_ok = isinstance(src_id, str) and src_id.lower() == bound_id
 
                 if not receipt_ok:
                     extra = {"import_outcome": "unknown", "idempotency_key": record.key}
@@ -610,20 +614,49 @@ def register_cloud_find(cloud) -> None:
         if sources:
             payload["sources"] = list(dict.fromkeys(sources))
 
-        status, body = service._request(f"{base}/find", credential, payload=payload, timeout=60)
+        status, body = service._request(
+            f"{base}/find",
+            credential,
+            payload=payload,
+            max_response_bytes=FIND_MAX_RESPONSE_BYTES,
+            timeout=60,
+            report_overflow=True,
+        )
+        if status == 200 and body.get("_response_too_large") is service._RESPONSE_TOO_LARGE:
+            _fail(
+                "response_too_large",
+                f"Cloud find response exceeded the {FIND_MAX_RESPONSE_BYTES // 1_048_576} MiB client limit. "
+                "Reduce --context/--context-cues or --limit, or narrow --from/--to, then retry.",
+            )
         if status != 200:
             _service_error(body)
 
         tx = body.get("transcript")
         ocr = body.get("ocr")
+        search_transcript = (not sources) or ("transcript" in sources)
+        tx_valid = False
+        if isinstance(tx, dict) and isinstance(tx.get("matches"), list):
+            tx_status = tx.get("status")
+            tx_ver = tx.get("transcript_version_id")
+            if not search_transcript:
+                tx_valid = tx_status == "skipped"
+            elif transcript_version_id is not None:
+                tx_valid = (
+                    tx_status == "searched"
+                    and isinstance(tx_ver, str)
+                    and tx_ver.lower() == transcript_version_id.lower()
+                )
+            elif tx_status == "searched":
+                tx_valid = isinstance(tx_ver, str) and bool(_UUID.fullmatch(tx_ver))
+            elif tx_status == "no_transcript":
+                tx_valid = tx_ver is None
+
         if (
             body.get("contract_version") != FIND_CONTRACT
             or not isinstance(body.get("asset_id"), str)
             or body["asset_id"].lower() != asset_id.lower()
             or body.get("time_basis") != "source_time"
-            or not isinstance(tx, dict)
-            or tx.get("status") not in ("searched", "no_transcript", "skipped")
-            or not isinstance(tx.get("matches"), list)
+            or not tx_valid
             or not isinstance(ocr, dict)
             or ocr.get("status") not in ("not_analyzed", "searched", "skipped")
             or not isinstance(ocr.get("matches"), list)

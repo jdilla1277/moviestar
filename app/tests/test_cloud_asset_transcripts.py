@@ -400,3 +400,234 @@ def test_download_http_error_does_not_leave_partial_file(remote, tmp_path, monke
     assert res.exit_code == 1
     assert json.loads(res.output)["error"]["code"] == "not_found"
     assert not out_file.exists()
+
+
+def _fake_http_response(payload: bytes, status: int = 200):
+    class _Resp:
+        def __init__(self):
+            self.status = status
+            self._buf = io.BytesIO(payload)
+
+        def read(self, n=-1):
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    return _Resp()
+
+
+def _capabilities_bytes() -> bytes:
+    return json.dumps(
+        {
+            "contract_version": "m33.3-personal-projects-1",
+            "project_access": "owner_only",
+            "operations": ["projects:read"],
+            "asset_transcripts": {
+                "contract_version": "asset-transcripts-v1",
+                "available": True,
+                "imports_enabled": True,
+                "asset_binding_enabled": True,
+            },
+            "asset_find": {
+                "contract_version": "asset-find-v1",
+                "available": True,
+                "metered": False,
+            },
+        }
+    ).encode("utf-8")
+
+
+def test_inline_import_serializes_non_ascii_captions_as_utf8_json(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOVIESTAR_ACCOUNT_STATE", str(tmp_path / "config/account.json"))
+    monkeypatch.setattr(
+        cloud,
+        "_connection",
+        lambda _: ("https://service.invalid/api/v1/account/cloud", "mvs_" + "a" * 43),
+    )
+    cyrillic_vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n" + ("Привет мир " * 40_000) + "\n"
+    cyrillic_raw = cyrillic_vtt.encode("utf-8")
+    assert 700_000 < len(cyrillic_raw) < 1_048_576
+    cyrillic_sha = hashlib.sha256(cyrillic_raw).hexdigest()
+    vtt_file = tmp_path / "cyrillic.vtt"
+    vtt_file.write_bytes(cyrillic_raw)
+
+    captured_requests: list = []
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            captured_requests.append(req)
+            if req.full_url.endswith("/capabilities"):
+                return _fake_http_response(_capabilities_bytes())
+            if req.full_url.endswith("/transcripts"):
+                key = req.get_header("Idempotency-key")
+                body = {
+                    "contract_version": "asset-transcripts-v1",
+                    "status": "imported",
+                    "association": {"asset_id": ASSET, "transcript_version_id": VER},
+                    "transcript": _transcript_meta(
+                        size_bytes=len(cyrillic_raw), sha256=cyrillic_sha, fmt="vtt"
+                    ),
+                    "idempotency_key": key,
+                    "replayed": False,
+                    "saved_edit_changed": False,
+                    "asr_seconds_consumed": 0,
+                    "download_path": f"/api/v1/assets/{ASSET}/transcripts/{VER}/download",
+                }
+                return _fake_http_response(json.dumps(body).encode("utf-8"), status=201)
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(cloud, "build_opener", lambda *a: FakeOpener())
+    res = invoke_tx("import", ASSET, "--captions", str(vtt_file))
+    assert res.exit_code == 0, res.output
+
+    post_req = captured_requests[-1]
+    assert post_req.data is not None
+    # Raw UTF-8 JSON stays ~800 KiB instead of inflating to >2.2 MiB with \\uXXXX escapes.
+    assert len(post_req.data) < 1_000_000
+    assert "Привет мир".encode("utf-8") in post_req.data
+    assert json.loads(post_req.data.decode("utf-8")) == {"format": "vtt", "text": cyrillic_vtt}
+
+
+def test_cloud_find_accepts_large_response_and_reports_overflow_budget(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOVIESTAR_ACCOUNT_STATE", str(tmp_path / "config/account.json"))
+    monkeypatch.setattr(
+        cloud,
+        "_connection",
+        lambda _: ("https://service.invalid/api/v1/account/cloud", "mvs_" + "a" * 43),
+    )
+
+    cue_text = "x" * 1_050
+    matches = [
+        {
+            "score": 100,
+            "contiguous_match": True,
+            "from_ms": i * 1000,
+            "to_ms": i * 1000 + 900,
+            "time_basis": "source_time",
+            "cue_text": cue_text,
+            "context_before": [{"from_ms": 0, "to_ms": 100, "text": cue_text} for _ in range(10)],
+            "context_after": [{"from_ms": 0, "to_ms": 100, "text": cue_text} for _ in range(10)],
+        }
+        for i in range(50)
+    ]
+    large_find_bytes = json.dumps(
+        {
+            "contract_version": "asset-find-v1",
+            "asset_id": ASSET,
+            "query": "x",
+            "exact": True,
+            "time_basis": "source_time",
+            "window": {"from_ms": None, "to_ms": None},
+            "sources_requested": ["transcript", "ocr"],
+            "transcript": {
+                "status": "searched",
+                "transcript_version_id": VER,
+                "matches": matches,
+            },
+            "ocr": {"status": "not_analyzed", "matches": []},
+        }
+    ).encode("utf-8")
+    assert 1_048_576 < len(large_find_bytes) < cloud_asset_transcripts.FIND_MAX_RESPONSE_BYTES
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            if req.full_url.endswith("/capabilities"):
+                return _fake_http_response(_capabilities_bytes())
+            if req.full_url.endswith("/find"):
+                return _fake_http_response(large_find_bytes)
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(cloud, "build_opener", lambda *a: FakeOpener())
+    ok = invoke_find(ASSET, "x", "--exact", "--limit", "50", "--context", "10")
+    assert ok.exit_code == 0, ok.output
+    assert len(json.loads(ok.output)["transcript"]["matches"]) == 50
+
+    # Exceeding FIND_MAX_RESPONSE_BYTES reports an explicit budget error with remediation guidance.
+    monkeypatch.setattr(cloud_asset_transcripts, "FIND_MAX_RESPONSE_BYTES", 1_048_576)
+    too_big = invoke_find(ASSET, "x", "--exact", "--limit", "50", "--context", "10")
+    assert too_big.exit_code == 1
+    err = json.loads(too_big.output)["error"]
+    assert err["code"] == "response_too_large"
+    assert "--context" in err["message"] and "--limit" in err["message"]
+
+
+def test_cloud_find_verifies_pinned_transcript_version_and_source_status(remote):
+    _, state, _, _ = remote
+    other_ver = "00000000-0000-4000-8000-000000000299"
+
+    # Pinned version mismatch must fail instead of returning another version's timestamps.
+    mismatch = invoke_find(ASSET, "budget", "--transcript-version-id", other_ver)
+    assert mismatch.exit_code == 1
+    assert json.loads(mismatch.output)["error"]["code"] == "invalid_response"
+
+    # Matching pinned version succeeds (case-insensitive UUID match).
+    matched = invoke_find(ASSET, "budget", "--transcript-version-id", VER.upper())
+    assert matched.exit_code == 0, matched.output
+
+    # Pinned version with no_transcript response must fail.
+    state["find_body"] = {
+        **state["find_body"],
+        "transcript": {"status": "no_transcript", "transcript_version_id": None, "matches": []},
+    }
+    pinned_missing = invoke_find(ASSET, "budget", "--transcript-version-id", VER)
+    assert pinned_missing.exit_code == 1
+    assert json.loads(pinned_missing.output)["error"]["code"] == "invalid_response"
+
+    # OCR-only search accepts transcript.status == "skipped" (with or without pin).
+    state["find_body"] = {
+        **state["find_body"],
+        "transcript": {"status": "skipped", "transcript_version_id": None, "matches": []},
+        "ocr": {"status": "not_analyzed", "matches": []},
+    }
+    assert invoke_find(ASSET, "budget", "--source", "ocr").exit_code == 0
+    assert invoke_find(ASSET, "budget", "--source", "ocr", "--transcript-version-id", other_ver).exit_code == 0
+
+
+def test_malformed_import_receipts_stay_on_recovery_path(remote, tmp_path):
+    calls, state, vtt_file, _ = remote
+
+    # Case 1: Inline import receipt omits source_transcript_asset_id.
+    bad_inline_meta = _transcript_meta()
+    del bad_inline_meta["source_transcript_asset_id"]
+    state["import_body"]["transcript"] = bad_inline_meta
+
+    first_inline = invoke_tx("import", ASSET, "--captions", str(vtt_file))
+    assert first_inline.exit_code == 1
+    inline_err = json.loads(first_inline.output)
+    assert inline_err["error"]["code"] == "invalid_response"
+    assert inline_err["import_outcome"] == "unknown"
+    inline_key = inline_err["idempotency_key"]
+    assert inline_key and inline_err["out"]
+
+    # Retrying with a valid receipt reuses the exact pending idempotency key.
+    state["import_body"]["transcript"] = _transcript_meta()
+    state["import_body"]["replayed"] = True
+    retry_inline = invoke_tx("import", ASSET, "--captions", str(vtt_file))
+    assert retry_inline.exit_code == 0, retry_inline.output
+    assert calls[-1][1]["key"] == inline_key
+
+    # Case 2: Bind import receipt returns source_transcript_asset_id: None.
+    state["import_body"]["replayed"] = False
+    state["import_body"]["transcript"] = _transcript_meta(
+        source_asset=None, fmt="srt", storage_mode="r2", size_bytes=3_000_000
+    )
+    first_bind = invoke_tx("import", ASSET, "--transcript-asset-id", SRT_ASSET)
+    assert first_bind.exit_code == 1
+    bind_err = json.loads(first_bind.output)
+    assert bind_err["error"]["code"] == "invalid_response"
+    assert bind_err["import_outcome"] == "unknown"
+    bind_key = bind_err["idempotency_key"]
+    assert bind_key
+
+    # Retrying bind reuses the exact pending idempotency key.
+    state["import_body"]["transcript"] = _transcript_meta(
+        source_asset=SRT_ASSET, fmt="srt", storage_mode="r2", size_bytes=3_000_000
+    )
+    state["import_body"]["replayed"] = True
+    retry_bind = invoke_tx("import", ASSET, "--transcript-asset-id", SRT_ASSET)
+    assert retry_bind.exit_code == 0, retry_bind.output
+    assert calls[-1][1]["key"] == bind_key
