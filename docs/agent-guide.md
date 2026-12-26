@@ -91,6 +91,13 @@ video covers the complete result on one output frame grid, so its video-stream
 duration can extend by less than one frame beyond the authored duration. Audio
 follows the authored duration independently of video frame rounding.
 
+Keep the workspace between revisions. Full local spatial exports with hard
+cuts automatically reuse unchanged video clips when x264 is selected.
+Look for `scene_cache.reused` and `scene_cache.rendered` in the result.
+Use `export --no-scene-cache` for an independent render. Cached clips contain
+private video. See [incremental export](spatial-model.md#incremental-export)
+for eligibility, disk limits and cleanup.
+
 ## Composition choices
 
 Local spatial rendering and preview require `moviestar[spatial]`, Node.js 22+

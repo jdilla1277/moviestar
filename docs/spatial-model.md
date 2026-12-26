@@ -1030,45 +1030,53 @@ Export throughput has not been validated against release performance budgets.
 Overlapping internal transition inspection and real-content/performance
 acceptance remain separate work before release.
 
-### Trying incremental export
+### Incremental export
 
-For a local full-length spatial composition with hard cuts, try the experimental
-cache on both the first export and each revision. Use separate output names.
-Leave the flag off to render every clip from scratch.
+Full-length local exports of spatial scenes with hard cuts reuse verified video
+clips automatically when the encoder resolves to x264. Keep the workspace
+between edits. The first export can store up to 2 GiB of private video in
+`moviestar/.cache/`. Use `--no-scene-cache` to skip cache reads and writes
+for one export, or set `MOVIESTAR_SCENE_CACHE_BYTES=0` to disable reuse
+across commands. Neither option deletes existing clips.
 
 ```sh
-moviestar export --experimental-scene-cache --video-encoder x264 --dry-run
-moviestar export --experimental-scene-cache --video-encoder x264 --out first.mp4
+moviestar export --dry-run
+moviestar export --out first.mp4
 # Change one on-screen name, then export again in the same workspace.
-moviestar export --experimental-scene-cache --video-encoder x264 --out revised.mp4
+moviestar export --out revised.mp4
+# Optional independent render of that same revision.
+moviestar export --no-scene-cache --out reference.mp4
 ```
 
 The first run stores verified video clips. Later exports can skip drawing and
 encoding unchanged clips. Each run assembles a new movie and processes the
 audio again. A change in a shared style or cue can affect multiple scenes.
+The [revision benchmark](../experiments/spatial_export_cache/README.md)
+measures first exports, unchanged repeats and one-word edits separately.
 
-With the flag, every successful export and dry run includes `scene_cache`.
+Full local spatial exports and their dry runs include `scene_cache` in JSON
+unless you specify `--no-scene-cache`.
 Dry runs report `would_enable` or `would_bypass` without reading the cache or
 checking runtime fingerprints. Real runs report `enabled` or `bypassed`, a
 `reason` for bypass, clip counts `reused` and `rendered`, and a list of
 `rendered_scene_ids`. A scene with speed changes may span several clips.
-Review, preview, transitions, mixed layouts and encoders other than x264
-bypass reuse. Automatic encoder selection qualifies when it resolves to x264.
+Transitions, mixed layouts, plans needing a finishing pass and encoders other
+than x264 bypass reuse. A zero budget takes precedence and reports `disabled`.
+Automatic reuse does not apply to preview, review, watch, source, preset
+or Cloud exports.
 
+The older `--experimental-scene-cache` flag still requests an explicit report
+on every local export route. Use it with `--dry-run` to diagnose eligibility.
 For example, a preset-only `scenes set` project can have hard cuts and use
-x264 while still taking the preset renderer. Its dry run reports:
+x264 while still taking the preset renderer. Its explicit dry run reports
 
 ```json
 {"scene_cache": {"status": "would_bypass", "reason": "non_spatial_composition"}}
 ```
 
-The export proceeds normally and reports `bypassed` with zero reuse. A
-single-source edit or an explicit `--source` selection reports `source_export`.
-Both clip counts are zero for those exports because they produce no intermediate
-scene clips. Setting `MOVIESTAR_SCENE_CACHE_BYTES=0` takes precedence and
-reports `disabled` on every route. All bypasses warn on stderr unless you
-use `--quiet` or set `MOVIESTAR_QUIET=1`. Without `--experimental-scene-cache`,
-the JSON omits `scene_cache`.
+With that flag, a source export reports `source_export` and zero intermediate
+clips. Explicit requests warn on stderr for bypasses unless you use `--quiet`
+or set `MOVIESTAR_QUIET=1`. Automatic decisions appear only in JSON.
 
 Moviestar checks referenced files again before replacing the output, even
 when every clip was reused. It rechecks the renderer only when saving new
@@ -1079,7 +1087,7 @@ keeps the reuse counts and reports `write_skipped_reason` as
 ### Cleaning private scene video
 
 Moviestar reserves `moviestar/.cache/scene-video/v1/` for disposable video-only
-intermediates. Only exports that opt in populate this store. Keep finished videos outside
+intermediates. Keep finished videos outside
 `moviestar/.cache/`. Local media and JSON output commands reject paths there,
 including symbolic links into the cache. Use original media or a finished
 export as input to `moviestar load`. Cached clips can disappear during eviction

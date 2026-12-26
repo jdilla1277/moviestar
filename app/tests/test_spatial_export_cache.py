@@ -1,10 +1,11 @@
-"""Opt-in revision exports exercise real x264 clips, joins and audio."""
+"""Local revision exports exercise real x264 clips, joins and audio."""
 
 from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
 
+import click
 from click.testing import CliRunner
 import pytest
 
@@ -42,7 +43,11 @@ def streams(name, *, decode):
     ])
 
 
-def test_revision_reuses_pixels_and_preserves_audio(timeline, browser_sessions, monkeypatch):
+@pytest.mark.parametrize("extra", [[], [FLAG]])
+def test_revision_reuses_pixels_and_preserves_audio(timeline, browser_sessions, monkeypatch, extra):
+    def render_export(name):
+        return _invoke(["export", "--quiet", "--out", name + ".mp4", *extra])["scene_cache"]
+
     monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: "consistent")
     encodes, checks = [], []
     render = command.render_layout_video
@@ -58,7 +63,7 @@ def test_revision_reuses_pixels_and_preserves_audio(timeline, browser_sessions, 
 
     monkeypatch.setattr(command, "render_layout_video", count)
     monkeypatch.setattr(spatial_ffmpeg_health, "check_spatial_encoding", probe)
-    assert export("cold")["rendered"] == 3
+    assert render_export("cold")["rendered"] == 3
     assert len(encodes) == 3
     encodes.clear()
     browser_sessions.clear()
@@ -69,25 +74,25 @@ def test_revision_reuses_pixels_and_preserves_audio(timeline, browser_sessions, 
             return "consistent" if len(probes) == 1 else None
 
         patch.setattr(spatial_clip_keys, "renderer_fingerprint", fingerprint)
-        assert export("warm") == dict(status="enabled", reason=None, reused=3, rendered=0, rendered_scene_ids=[])
+        assert render_export("warm") == dict(status="enabled", reason=None, reused=3, rendered=0, rendered_scene_ids=[])
         assert len(probes) == 1
     assert not encodes and not browser_sessions and checks == ["x264", "x264"]
     assert streams("cold", decode=True) == streams("warm", decode=True)
 
     timeline["spatial"]["scenes"]["middle"]["layout"]["children"][-1]["content"]["text"] = "Updated"
     save_spec(timeline)
-    assert export("revision") == dict(status="enabled", reason=None, reused=2, rendered=1,
-                                      rendered_scene_ids=["middle"])
+    assert render_export("revision") == dict(status="enabled", reason=None, reused=2, rendered=1,
+                                             rendered_scene_ids=["middle"])
     assert encodes == ["scene_0002.mp4"] and len(browser_sessions) == 1
     assert streams("revision", decode=True) != streams("warm", decode=True)
     monkeypatch.setenv("MOVIESTAR_SCENE_CACHE_BYTES", "0")
-    assert export("reference")["reason"] == "disabled"
+    assert render_export("reference")["reason"] == "disabled"
     assert len(encodes) == 4
     for decode in (True, False):
         assert streams("reference", decode=decode) == streams("revision", decode=decode)
 
 
-def test_cache_is_explicit_and_dry_run_is_read_only(timeline, monkeypatch):
+def test_cache_defaults_and_read_only_dry_run(timeline, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("ineligible or dry export touched cache dependencies")
 
@@ -95,11 +100,42 @@ def test_cache_is_explicit_and_dry_run_is_read_only(timeline, monkeypatch):
     monkeypatch.setattr(ClipStore, "__init__", unexpected)
     assert export("dry", "--dry-run") == dict(status="would_enable", reason=None)
     assert export("small", "--preview", "--dry-run")["status"] == "would_bypass"
-    assert "scene_cache" not in _invoke(["export", "--dry-run"])
+    assert _invoke(["export", "--dry-run"])["scene_cache"] == dict(status="would_enable", reason=None)
+    for option in ("--preview", "--review", "--no-scene-cache"):
+        assert "scene_cache" not in _invoke(["export", option, "--dry-run"])
     assert "scene_cache" not in _invoke(["watch", "--from", "0", "--to", ".4", "--dry-run"])
     monkeypatch.setenv("MOVIESTAR_SCENE_CACHE_BYTES", "0")
     assert export("off", "--dry-run") == dict(status="would_bypass", reason="disabled")
     assert not Path("moviestar/.cache").exists()
+
+
+@pytest.mark.parametrize("embedded", [True, False])
+def test_worker_and_explicit_opt_out_skip_even_a_warm_cache(video_project, monkeypatch, embedded):
+    monkeypatch.setattr(spatial_clip_keys, "renderer_fingerprint", lambda root: "consistent")
+    assert export("seed")["rendered"] == 1
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("uncached export touched cache dependencies")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spatial_clip_keys, "renderer_fingerprint", unexpected)
+        patch.setattr(ClipStore, "__init__", unexpected)
+        args = ["export", "--quiet", "--out", "independent.mp4", "--video-encoder", "x264"]
+        if not embedded:
+            args.append("--no-scene-cache")
+        result = CliRunner().invoke(command.cli, args, standalone_mode=not embedded)
+        assert result.exit_code == 0, result.output
+        assert "scene_cache" not in json.loads(result.stdout)
+    assert streams("seed", decode=True) == streams("independent", decode=True)
+    assert _invoke(["export", "--out", "automatic.mp4"])["scene_cache"]["reused"] == 1
+
+
+def test_auto_hardware_fallback_is_quiet_and_explained(video_project, monkeypatch):
+    monkeypatch.setattr(command, "resolve_video_encoder", lambda *a, **kw: "videotoolbox")
+    result = CliRunner().invoke(command.cli, ["export", "--dry-run"], env={"MOVIESTAR_QUIET": None})
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["scene_cache"] == dict(status="would_bypass", reason="unsupported_encoder")
+    assert FLAG not in result.stderr
 
 
 def test_unverified_environment_falls_back(video_project, monkeypatch):
@@ -138,6 +174,31 @@ def test_preset_only_render_plan_uses_active_scenes(tmp_path, dry_run):
     assert cache is None and receipt["reason"] == "non_spatial_composition"
     if not dry_run:
         assert receipt["rendered"] == 2 and receipt["rendered_scene_ids"] == ["title"]
+
+
+@pytest.mark.parametrize("preset,window,reason", [
+    (True, {}, "non_spatial_composition"),
+    (False, {"from_s": .1}, "unsupported_mode"),
+    (False, {"to_s": .3}, "unsupported_mode"),
+])
+def test_automatic_requires_full_spatial_plan(video_project, capsys, preset, window, reason):
+    from moviestar.spatial_video import spatial_video_command
+
+    spec, project = video_project
+    if preset:
+        spec["spatial"]["scenes"].clear()
+    for requested in (None, True):
+        with click.Context(command.cli, info_name="export"):
+            spatial_video_command(project=project, spec=spec, command="export", output="test.mp4",
+                                  local_cache_requested=requested, dry_run=True, **window)
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        assert bool(result["spatial_render_plan"]) != preset
+        if requested:
+            assert result["scene_cache"] == dict(status="would_bypass", reason=reason)
+            assert FLAG in output.err
+        else:
+            assert "scene_cache" not in result and FLAG not in output.err
 
 
 @pytest.mark.parametrize("encoder,options,reason", [

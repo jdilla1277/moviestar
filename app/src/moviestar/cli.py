@@ -1382,6 +1382,12 @@ class _UsageErrorEnvelopeGroup(click.Group):
     """
 
     def main(self, *args, **kwargs):  # type: ignore[override]
+        # Embedded render workers call cli.main(standalone_mode=False). Keep
+        # those jobs stateless before switching Click's own error handling.
+        if kwargs.get("standalone_mode") is False:
+            defaults = dict(kwargs.get("default_map") or {})
+            defaults["export"] = {"experimental_scene_cache": False, **(defaults.get("export") or {})}
+            kwargs["default_map"] = defaults
         kwargs["standalone_mode"] = False
         try:
             rv = super().main(*args, **kwargs)
@@ -29632,11 +29638,13 @@ def _export_composition(
 @_output_canvas_option
 @_video_encoder_option
 @click.option(
-    "--experimental-scene-cache", is_flag=True,
-    help="Reuse verified video clips across local full x264 spatial exports with hard cuts. "
-    "Stores private media under moviestar/.cache/ (2 GiB by default). "
-    "Check scene_cache.status and reason with --dry-run. Preset and source exports "
-    "bypass reuse. Use clean --scene-cache to inspect or remove clips.",
+    "--experimental-scene-cache/--no-scene-cache", default=None,
+    help="Full local x264 spatial exports with hard cuts reuse verified video clips by default. "
+    "Use --no-scene-cache to skip reads and writes for this export. "
+    "Set MOVIESTAR_SCENE_CACHE_BYTES=0 to disable reuse across exports. "
+    "Use --experimental-scene-cache with --dry-run to see why an export would bypass reuse. "
+    "Private clips use up to 2 GiB per workspace under moviestar/.cache/ by default. "
+    "Use clean --scene-cache to inspect or remove clips.",
 )
 def export_cmd(
     output: str | None,
@@ -29656,7 +29664,7 @@ def export_cmd(
     max_bytes: int | None = None,
     review_report: bool = False,
     canvas: str | None = None,
-    experimental_scene_cache: bool = False,
+    experimental_scene_cache: bool | None = None,
 ) -> None:
     """Render the current edit spec to a final MP4.
 
@@ -29779,7 +29787,7 @@ def export_cmd(
     #     both `--source <id>` and `concat` as paths forward.
     if source_arg is None and composition is not None:
         _export_composition(
-            experimental_scene_cache=experimental_scene_cache,
+            experimental_scene_cache=bool(experimental_scene_cache),
             project=project,
             spec=spec,
             composition=composition,

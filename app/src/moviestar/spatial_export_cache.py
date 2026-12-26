@@ -1,4 +1,4 @@
-"""Local opt-in reuse of independently verified silent spatial clips."""
+"""Reuse independently verified silent clips across local spatial exports."""
 
 from dataclasses import dataclass, field
 from pathlib import Path

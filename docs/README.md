@@ -17,6 +17,8 @@ AI agents. Start with the path that matches your task:
   — choose a local model, correct names, repair one passage, or import timed captions.
 - [Review exports](review-exports.md) — create a 720p rendition while preserving
   authored composition and typography.
+- [Incremental export](spatial-model.md#incremental-export) — reuse unchanged
+  scenes, inspect cache activity, or render from scratch.
 - [Review evidence](review-evidence.md) — keep artifact-bound technical, source,
   visual, motion, and listening judgments separate, with coverage and staleness.
 - [Caption timing audit](caption-audit.md) — inspect text visibility intervals,
