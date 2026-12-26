@@ -7,7 +7,8 @@ import re
 from tempfile import TemporaryDirectory
 
 
-_UNIFORM_MEDIA_FIELDS = {'scene_time_s', 'translate_x', 'translate_y', 'scale', 'opacity'}
+_UNIFORM_MOTION_FIELDS = {'scene_time_s', 'translate_x', 'translate_y', 'scale', 'opacity'}
+_MOTION_KEYS = ('media_motion', 'motion')
 
 
 def _walk(nodes):
@@ -24,13 +25,14 @@ def _image_token(value: str) -> dict[str, str]:
 
 
 def _visual_nodes(nodes):
-    """Copy changed branches, removing unused media clock and compacting image blobs."""
+    """Copy changed branches, removing unused motion clocks and compacting image blobs."""
     result = []
     for node in nodes:
         visual = node
-        if node.get('media_motion'):
-            visual = {**visual, 'media_motion': {
-                k: v for k, v in node['media_motion'].items() if k != 'scene_time_s'}}
+        for field in _MOTION_KEYS:
+            if node.get(field):
+                visual = {**visual, field: {
+                    k: v for k, v in node[field].items() if k != 'scene_time_s'}}
         image = node.get('image')
         if isinstance(image, str) and len(image) > 128:
             visual = {**visual, 'image': _image_token(image)}
@@ -173,16 +175,18 @@ class PaintCache:
                         or ('url' in entry and not isinstance(entry['url'], str))):
                     return None
         for node in _walk(request.get('nodes', [])):
-            media = node.get('media_motion')
-            if (node.get('motion')
+            if ((node.get('motion') and node.get('kind') != 'caption')
                     or ('image' in node and not isinstance(node['image'], str))
-                    or (media and (not isinstance(media, dict) or set(media) != _UNIFORM_MEDIA_FIELDS))
                     or any(node.get('video', {}).get(k) for k in ('raster_image', 'reference_image'))):
                 return None
+            for field in _MOTION_KEYS:
+                if field in node:
+                    motion = node[field]
+                    if not isinstance(motion, dict) or set(motion) != _UNIFORM_MOTION_FIELDS:
+                        return None
         # spatial_dom.mjs consumes resolved visual state, never these two root
-        # clocks. Uniform media motion likewise consumes resolved crop/opacity,
-        # never its nested scene_time_s. Keep every other nested value, including
-        # caption state. Affine, incomplete and future media fields fail closed.
+        # clocks. Caption transforms and media crops are already sampled. Only
+        # their clocks can be ignored, so a new cue, highlight or pose repaints.
         visual = {k: v for k, v in request.items() if k not in {
             'paint_dir', 'reference_path', 'layout_output_path', 'output_path',
             'scene_time_s', 'result_time_s'}}
@@ -214,14 +218,15 @@ class PaintCache:
         # Callers append per-frame reservation diagnostics. Never lend mutable
         # report state back to a consumer or let a hit poison the next frame.
         current = json.loads(report)
-        media = {tuple(node['path']): node['media_motion']
-                 for node in _walk(request.get('nodes', [])) if node.get('media_motion')}
-        # The browser echoes the full resolved media record into box metadata.
-        # Restore the current clock on the private returned copy, never the
-        # stored report or caller's request. Geometry is covered by the key.
+        motions = {tuple(node['path']): node for node in _walk(request.get('nodes', []))
+                   if node.get('media_motion') or node.get('motion')}
+        # The browser echoes the sampled records, including their current clocks.
         for box in current.get('boxes', []):
-            if tuple(box.get('path', [])) in media:
-                box['media_motion'] = deepcopy(media[tuple(box['path'])])
+            node = motions.get(tuple(box.get('path', [])))
+            if node:
+                for field in _MOTION_KEYS:
+                    if field in node:
+                        box[field] = deepcopy(node[field])
         return current
 
     def store(self, request, result):

@@ -145,14 +145,48 @@ def test_real_frames_reuse_paint_but_keep_fresh_video(project, tmp_path, canvas)
     assert session._paint_cache.decoded_bytes == 0
 
 
-def test_active_word_changes_repaint_and_keep_current_reports(tmp_path):
+def test_only_uniform_caption_motion_can_reuse_paint(tmp_path):
+    req = request(tmp_path)
+    leaf = req['nodes'][0]
+    leaf['motion'] = {'scene_time_s': .1, 'translate_x': '0px', 'translate_y': '20%',
+                      'scale': 1, 'opacity': .8}
+    assert PaintCache.key(req) is None  # Video motion still needs a fresh raster.
+    caption = {'kind': 'caption', 'path': ['scene', 'group', 'words'], 'children': [],
+               'motion_transform': True, 'motion': leaf.pop('motion')}
+    req['nodes'].append({'kind': 'component', 'path': ['scene', 'group'], 'children': [caption]})
+    key = PaintCache.key(req)
+    assert key is not None
+    caption['motion']['scene_time_s'] = .2
+    assert PaintCache.key(req) == key
+    for field, value in [('translate_x', '2px'), ('translate_y', '21%'), ('scale', 2), ('opacity', 1)]:
+        original = caption['motion'][field]
+        caption['motion'][field] = value
+        assert PaintCache.key(req) != key
+        caption['motion'][field] = original
+    for extra in ('rotate', 'scale_x', 'scale_y', 'future'):
+        caption['motion'][extra] = 1
+        assert PaintCache.key(req) is None
+        del caption['motion'][extra]
+    del caption['motion']['opacity']
+    assert PaintCache.key(req) is None
+
+
+@pytest.mark.parametrize('animated,expected_requests', [
+    (False, [1, 1, 1, 1, 2, 2, 2]),
+    (True,  [1, 2, 3, 3, 4, 4, 5]),
+])
+def test_active_word_changes_repaint_and_keep_current_reports(tmp_path, animated, expected_requests):
     from moviestar.spatial_layout import browser_available
+    from moviestar.spatial_motion import sample_motion
     from moviestar.spatial_session import BrowserSession
     if not browser_available():
         pytest.skip('Chrome and Node required')
     with BrowserSession() as session, BrowserSession() as reference:
         reference._paint_cache.max_bytes = 0
-        for index, active in enumerate([0, 0, 1]):
+        # Slide in, hold across a word change, then slide out.
+        motion = {'translate_y': [{'at': 0, 'value': 24}, {'at': 2/24, 'value': 0},
+                                  {'at': 5/24, 'value': 0}, {'at': 6/24, 'value': -24}]}
+        for index, active in enumerate([0, 0, 0, 0, 1, 1, 1]):
             folder = tmp_path/f'cached-{index}';folder.mkdir()
             req = {'scene_id': 'caption', 'canvas': {'width': 320, 'height': 180},
                 'root_style': {'background-color': '#000000'}, 'scene_layout': {},
@@ -163,13 +197,21 @@ def test_active_word_changes_repaint_and_keep_current_reports(tmp_path):
                         'id': 'cue', 'text': 'two words', 'highlight_mode': 'spoken-word',
                         'word_spans': [{'start': 0, 'end': 3}, {'start': 4, 'end': 9}],
                         'active_word': active, 'highlight_color': '#ff0000'}]}}]}
+            if animated:
+                node = req['nodes'][0]
+                node['style']['position'] = 'absolute'
+                node['motion_transform'] = True
+                node['motion'] = sample_motion(motion, index/24, 'words')
             actual = session.run(req)
             before = tmp_path/f'uncached-{index}';before.mkdir()
             expected = reference.run({**req, 'paint_dir': str(before)})
             assert actual == expected
             assert (folder/'base.png').read_bytes() == (before/'base.png').read_bytes()
             assert [w['active'] for w in actual['boxes'][0]['caption_words']] == [active==0,active==1]
-        assert session._counter == 2 and reference._counter == 3
+            if animated:
+                assert actual['boxes'][0]['motion']['scene_time_s'] == index/24
+            assert session._counter == expected_requests[index]
+        assert reference._counter == len(expected_requests)
 
 
 def test_large_image_data_uri_uses_compact_digest_in_paint_key(tmp_path, monkeypatch):
