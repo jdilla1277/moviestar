@@ -164,6 +164,8 @@ def _capabilities(command: str, endpoint: str, credential: str) -> dict:
         "rendering",
         "audio_inspection",
         "project_transcripts",
+        "asset_transcripts",
+        "asset_find",
         "coming_soon",
     )
     return {name: body[name] for name in fields if name in body}
@@ -507,3 +509,6 @@ register_audio(cloud)
 
 from moviestar.cloud_transcripts import register_transcripts
 register_transcripts(projects)
+
+from moviestar.cloud_asset_transcripts import register_cloud_find
+register_cloud_find(cloud)
