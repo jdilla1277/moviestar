@@ -555,10 +555,14 @@ The Python session may skip a worker request when its last successful paint has
 an identical resolved visual input. `spatial_paint.py` retains one base/mask set
 and serialized report, at most 64 MiB in total. It preserves CSS declaration
 order and all node data, including caption word state, intrinsic media size,
-images, crop and styles. Only unused root result/scene clocks and output paths
-are excluded. Unknown request fields, motion, raster video and auxiliary views
-force a miss. The compositor still uses fresh decoded source frames. A fresh
-report copy prevents per-frame diagnostics from mutating the retained entry.
+images, crop and styles. The key excludes output paths and unused root clocks.
+For captions and media crops, it also excludes the sample clock when the
+resolved motion contains only translation, uniform scale and opacity. Each
+change to those values, cue text or word highlighting requires another paint.
+Once a caption holds its position, the compositor can reuse the graphics over
+fresh video frames. The returned report gets the current motion clocks on a
+private copy. Other node motion, rotation, nonuniform scale, unknown request
+fields, raster video and auxiliary views still force a miss.
 Errors, a dead worker, close and cancellation discard reusable paint; new jobs
 start empty. This adds no rendered-video, clip, or cross-job cache.
 

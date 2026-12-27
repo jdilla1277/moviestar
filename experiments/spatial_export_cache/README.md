@@ -33,6 +33,30 @@ The current harness exercises the default and explicitly disables reuse
 for both references. Small positive and negative first-export differences
 can reflect system load. These observations cover neither 4K input nor Linux.
 
+## Animated caption follow-up · December 26, 2026
+
+We repeated the 30-second portrait with the same footage and 350 ms caption
+entrance at each cut. Both full exports used `--no-scene-cache` to isolate
+paint reuse within a render. We counted browser paint requests on misses
+in `PaintCache.restore` and timed each export once on the same Mac.
+
+| Renderer | Moving frames painted | Held frames painted | Export |
+| --- | ---: | ---: | ---: |
+| Before (`439751f`) | 45 | 675 | 153.89 s |
+| Reuse unchanged caption poses | 45 | 18 | 32.39 s |
+
+The two MP4 files were byte-identical. All 720 video frames still reached
+the encoder. The renderer skipped 657 browser paints while the captions
+held still. This benefit depends on how often captions and other layers
+change. Continuous motion still needs a new paint for every distinct pose.
+
+In a separate five-export portrait trial, the first export with an empty scene
+cache took 34.47 s. An unchanged repeat took 2.16 s. The one-word edit reused
+four of five clips and took 10.66 s versus 45.82 s for a clean render of the
+edit. All five outputs matched the corresponding December 25 packet, decoded
+video, audio and timing hashes. These are single runs, so expect variation
+with system load.
+
 ## Run with local media
 
 Use two synchronized recordings and an SRT transcript on their shared source clock.
