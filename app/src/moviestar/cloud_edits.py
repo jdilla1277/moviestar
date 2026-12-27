@@ -21,7 +21,7 @@ from moviestar.audio_surface import (
 _CONTRACT = 'cloud-editing-v1'
 _HINTS = {
     'invalid_request': 'Use a project UUID and a JSON request with contract_version, expected_base_revision and operation only (at most 4096 bytes).',
-    'edits_unavailable': 'Inspect cloud capabilities for the connected environment and operation readiness. Single-source trims, undo, and dialogue controls are self-serve under account allowances; mastering, layered audio tracks, and audio-only inspection remain in private preview (email hello@jdilla.xyz with subject "moviestar agentic preview access", or see /docs/cloud/roadmap). Unavailable saving does not imply validation is unavailable.',
+    'edits_unavailable': 'Inspect cloud capabilities for the connected environment and operation readiness. Single-source trims, undo, dialogue controls, mastering, layered audio tracks, and audio-only inspection are self-serve on eligible accounts under plan allowances (see /docs/cloud/roadmap for current boundaries). Unavailable saving does not imply validation is unavailable.',
     'invalid_response': 'The service returned an incompatible edit response. Update the CLI or retry later.',
     'cloud_unavailable': 'The read or dry run could not be confirmed. No save was requested; retry the same read or validation.',
 }
@@ -469,7 +469,7 @@ def register_edits(cloud):
         ready owned audio references). An unsaved baseline is labelled
         explicitly; it is not a saved revision. Saved audio mixes support
         gain/mute/fade dry runs, mastering settings (audio_mastering), and
-        layered track edits. Separately enabled source controls, mastering
+        layered track edits. Source dialogue controls (audio_source), mastering
         settings (audio_mastering), and layered tracks (audio_track_add,
         audio_track_update, audio_track_remove) save via apply, alongside
         trim/undo and clip joins when advertised. Use show --revision for exact older state.
@@ -591,15 +591,15 @@ def register_edits(cloud):
 
         Read and validate first. Use the current revision as expected_base_revision,
         or null before the first save. Undo body operation is {"type":"undo"}.
-        Single-source trims, undo, and dialogue source controls
+        Single-source trims, undo, dialogue source controls
         ({"type":"audio_source","gain_db":-6,"fade_in_ms":250,"fade_out_ms":250}
-        or muted:true/false) are self-serve on eligible accounts under plan
-        allowances. Saved mastering ({"type":"audio_mastering","target_lufs":-14,
-        "true_peak_dbtp":-1.5,"mode":"dynamic"} or {"type":"audio_mastering",
-        "clear":true}) and layered track saves (audio_track_add,
-        audio_track_update, audio_track_remove with up to 32 tracks, repeated
-        assets, looping and speech ducking) remain in private preview (email
-        hello@jdilla.xyz with subject "moviestar agentic preview access", or see
+        or muted:true/false), saved mastering
+        ({"type":"audio_mastering","target_lufs":-14,"true_peak_dbtp":-1.5,
+        "mode":"dynamic"} or {"type":"audio_mastering","clear":true}), and
+        layered track saves (audio_track_add, audio_track_update,
+        audio_track_remove with up to 32 fixed-time tracks, repeated assets,
+        looping and speech ducking) are self-serve on eligible accounts under
+        plan allowances (inspect cloud edits capabilities or see
         /docs/cloud/roadmap); scene attachment requires Cloud scene compositions
         and is not supported yet.
         Omitted settings and source routing stay unchanged.

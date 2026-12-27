@@ -350,3 +350,33 @@ def test_sharing_walkthrough_distinguishes_public_links_from_received_access():
     assert "account-assets.md" in guide
     assert "Anyone with the link" in guide
     assert "accepted invitations" in guide
+
+
+def test_cloud_audio_edit_and_render_guides_describe_self_serve_availability():
+    cloud_guides = (
+        ROOT / "docs" / "cloud-edits.md",
+        ROOT / "docs" / "cloud-renders.md",
+        ROOT / "docs" / "cloud-saved-audio.md",
+        ROOT / "docs" / "audio-inspection.md",
+    )
+    stale_phrases = (
+        "private preview",
+        "private-preview",
+        "hello@jdilla.xyz",
+        "moviestar agentic preview access",
+        "separately enrolled",
+        "require account enrollment",
+    )
+    private_markers = ("prd/", ".context/", "moviestar-internal", "/Users/jamesdillard")
+
+    for path in cloud_guides:
+        assert path.is_file(), path
+        for target in _relative_markdown_links(path):
+            assert target.exists(), f"broken link from {path}: {target}"
+        text = path.read_text()
+        lowered = " ".join(text.lower().split())
+        assert "self-serve" in lowered, f"{path} should document self-serve availability"
+        for phrase in stale_phrases:
+            assert phrase not in lowered, f"{path} still contains stale preview copy {phrase!r}"
+        for marker in private_markers:
+            assert marker not in text, f"{path} contains private marker {marker!r}"

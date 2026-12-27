@@ -1025,10 +1025,12 @@ def test_cloud_audio_inspect_preview_access_required_clears_fresh_pending_and_pr
         runner = CliRunner()
         env = {**_env(tmp_path, base), 'MOVIESTAR_ACCOUNT_STATE': str(tmp_path / 'account.json')}
 
-        # Help text documents private preview access without operator jargon.
+        # Help text documents self-serve availability under plan allowances without preview enrollment copy.
         help_text = ' '.join(runner.invoke(cli, ['cloud', 'audio', 'inspect', '--help']).output.split())
-        assert 'hello@jdilla.xyz' in help_text and 'moviestar agentic preview access' in help_text
-        assert '/docs/cloud/roadmap' in help_text
+        assert 'self-serve' in help_text.lower() and '/docs/cloud/roadmap' in help_text
+        assert 'private preview' not in help_text.lower()
+        assert 'hello@jdilla.xyz' not in help_text and 'moviestar agentic preview access' not in help_text
+        assert 'enrollment' not in help_text.lower()
 
         # Fresh call: 403 preview_access_required resolves local pending state and omits retry fields.
         first = runner.invoke(

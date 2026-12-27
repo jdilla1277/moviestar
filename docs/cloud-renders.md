@@ -25,13 +25,12 @@ original settings and URLs. Saving/undoing remains unmetered, while each
 deliberately new render uses the existing allowance. Retried original render
 keys recover the same job/output.
 
-The self-serve Cloud profiles support one owned ready MP4 with trim instructions
-and saved source-audio dialogue controls (`gain_db`, `muted`, `fade_in`,
-`fade_out`) under account allowances. Private-preview rendering also applies
-saved `audio_mix.mastering` (`linear` or `dynamic` loudness normalization with
-`-c:v copy` video-packet parity) and up to 32 fixed-time layered audio tracks
-(including repeated audio assets, source trims, fades, looping, and acyclic
-speech ducking). When saved
+The self-serve Cloud profiles support one owned ready MP4 with trim instructions,
+saved source-audio dialogue controls (`gain_db`, `muted`, `fade_in`,
+`fade_out`), saved `audio_mix.mastering` (`linear` or `dynamic` loudness
+normalization with `-c:v copy` video-packet parity), and up to 32 fixed-time
+layered audio tracks (including repeated audio assets, source trims, fades,
+looping, and acyclic speech ducking) under account allowances. When saved
 `audio_mix.mastering` is applied, the independent verifier probes the delivered
 AAC stream of the finished MP4 (`stage: "final_encoded_aac"`) and publishes
 `loudness_normalization` (`measured`, `delta_lu`, `target_met`,

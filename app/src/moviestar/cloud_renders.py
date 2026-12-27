@@ -235,7 +235,7 @@ def register_renders(cloud):
 
         Both render this exact revision without changing its spec or undo journal.
         Final matches local export with x264; no preview approval is inferred.
-        Cloud preview workers honor saved source gain/mute/fades, saved
+        Cloud render workers honor saved source gain/mute/fades, saved
         audio_mix.mastering (linear or dynamic loudness normalization, with
         independent final_encoded_aac loudness_normalization verification on the
         finished MP4), and up to 32 fixed-time layered audio tracks (repeated
@@ -243,10 +243,10 @@ def register_renders(cloud):
         mix or mastering override is accepted here; change and save the edit
         before rendering.
         Inspect cloud capabilities for this environment, account allowances, and
-        resource profile. Single-source trims and source dialogue controls are
-        self-serve on eligible accounts; mastering and layered audio tracks
-        remain in private preview (email hello@jdilla.xyz with subject
-        "moviestar agentic preview access", or see /docs/cloud/roadmap). Qualified version-2 profiles have no separate
+        resource profile. Single-source trims, source dialogue controls, saved
+        mastering, and fixed-time layered audio tracks are self-serve on
+        eligible accounts under plan allowances (see /docs/cloud/roadmap for
+        current boundaries). Qualified version-2 profiles have no separate
         thirty-second cutoff; processing/output ceilings scale with duration.
         Qualified version-3 profiles use remaining account processing/output
         allowance without extra editing size or duration ceilings. Actual output

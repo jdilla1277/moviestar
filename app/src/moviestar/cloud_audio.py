@@ -396,11 +396,11 @@ def register_audio(cloud):
 
         Use --dry-run to validate the exact revision, window, optional --solo
         layer, and mastering options with zero bytes, jobs or usage
-        reservations. Real submissions are in private preview (email
-        hello@jdilla.xyz with subject "moviestar agentic preview access", or
-        see /docs/cloud/roadmap) and return a durable job; poll and download
-        with 'moviestar cloud audio inspect-show PROJECT JOB'. After an
-        uncertain reply, repeat the identical command/key.
+        reservations. Real submissions are self-serve on eligible accounts under
+        plan allowances (inspect cloud edits capabilities or see
+        /docs/cloud/roadmap for current boundaries) and return a durable job;
+        poll and download with 'moviestar cloud audio inspect-show PROJECT JOB'.
+        After an uncertain reply, repeat the identical command/key.
         """
         project_id, revision = ids(project_id, revision)
         from_ms = parse_result_ms(from_tc, '--from')
