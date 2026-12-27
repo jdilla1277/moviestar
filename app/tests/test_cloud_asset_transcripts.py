@@ -341,11 +341,15 @@ def test_cloud_find_forwards_local_parity_flags_and_validates_bounds(remote):
     assert res_alias.exit_code == 0, res_alias.output
     assert calls[-1][1]["payload"]["context_cues"] == 1
 
-    # Invalid window (--to <= --from) or empty query rejected locally before HTTP
+    # Invalid window (--to <= --from), overflow timecodes, or empty query rejected locally before HTTP
     calls.clear()
     assert invoke_find(ASSET, "   ").exit_code == 1
     assert invoke_find(ASSET, "budget", "--from", "10", "--to", "5").exit_code == 1
     assert invoke_find(ASSET, "budget", "--transcript-version-id", "not-a-uuid").exit_code == 1
+    for flag in ("--from", "--to"):
+        overflow = invoke_find(ASSET, "budget", flag, "1e308")
+        assert overflow.exit_code == 1
+        assert json.loads(overflow.output)["error"]["code"] == "invalid_request"
     assert calls == []
 
     # Honest no_transcript exits 0 with structured envelope
@@ -631,3 +635,86 @@ def test_malformed_import_receipts_stay_on_recovery_path(remote, tmp_path):
     retry_bind = invoke_tx("import", ASSET, "--transcript-asset-id", SRT_ASSET)
     assert retry_bind.exit_code == 0, retry_bind.output
     assert calls[-1][1]["key"] == bind_key
+
+
+def test_cloud_request_keeps_lone_surrogates_on_structured_error_path_fresh_and_recover(monkeypatch, tmp_path):
+    from moviestar import account, cloud_creation_state
+
+    project_id = "00000000-0000-4000-8000-000000000010"
+    monkeypatch.setattr(account, "_account_state_path", lambda: tmp_path / "account.json")
+    monkeypatch.setattr(cloud_creation_state, "_account_state_path", lambda: tmp_path / "account.json")
+    monkeypatch.setattr(
+        cloud,
+        "_connection",
+        lambda _: ("https://service.invalid/api/v1/account/cloud", "mvs_" + "a" * 43),
+    )
+
+    # Verify mixed valid UTF-8 + lone surrogate escapes only the surrogate while preserving ordinary UTF-8.
+    mixed_bytes = cloud._encode_json_payload({"label": "Привет \ud800 мир"})
+    assert "Привет".encode("utf-8") in mixed_bytes
+    assert b"\\ud800" in mixed_bytes
+    assert json.loads(mixed_bytes.decode("utf-8")) == {"label": "Привет \ud800 мир"}
+
+    edit_caps = json.dumps(
+        {
+            "contract_version": "m33.3-personal-projects-1",
+            "project_access": "owner_only",
+            "operations": ["projects:read"],
+            "editing": {
+                "contract_version": "cloud-editing-v1",
+                "read_available": True,
+                "validation_available": True,
+                "writes_available": True,
+                "state_scope": "saved_revisions",
+            },
+        }
+    ).encode("utf-8")
+    reject_body = json.dumps(
+        {
+            "error": {
+                "code": "invalid_request",
+                "message": "Invalid source_id.",
+                "details": {},
+                "retryable": False,
+            }
+        }
+    ).encode("utf-8")
+
+    posted: list[bytes] = []
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            if req.full_url.endswith("/capabilities"):
+                return _fake_http_response(edit_caps)
+            if req.full_url.endswith("/edit/mutations"):
+                assert req.data is not None
+                posted.append(req.data)
+                return _fake_http_response(reject_body, status=400)
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(cloud, "build_opener", lambda *a: FakeOpener())
+
+    surrogate_file = tmp_path / "trim-surrogate.json"
+    surrogate_file.write_text(
+        '{"contract_version":"cloud-editing-v1","expected_base_revision":null,'
+        '"operation":{"type":"trim","source_id":"speaker\\ud800","time_space":"source_result","from_ms":1000,"to_ms":4000}}',
+        encoding="utf-8",
+    )
+
+    # Fresh apply stays on the structured error path instead of raising UnicodeEncodeError.
+    fresh = CliRunner().invoke(cli, ["cloud", "edits", "apply", project_id, "--request", str(surrogate_file)])
+    assert fresh.exit_code == 1
+    fresh_out = json.loads(fresh.output)
+    assert fresh_out["error"]["code"] == "invalid_request"
+    assert fresh_out["recovery"]["request_retained"] is True
+    assert len(posted) == 1
+    assert b"speaker\\ud800" in posted[0]
+
+    # Recovering the already-pending surrogate request also stays on the structured error path.
+    recovered = CliRunner().invoke(cli, ["cloud", "edits", "apply", project_id, "--recover"])
+    assert recovered.exit_code == 1
+    rec_out = json.loads(recovered.output)
+    assert rec_out["error"]["code"] == "invalid_request"
+    assert rec_out["recovery"]["idempotency_key"] == fresh_out["recovery"]["idempotency_key"]
+    assert len(posted) == 2
+    assert posted[1] == posted[0]

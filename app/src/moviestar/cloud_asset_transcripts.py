@@ -591,7 +591,7 @@ def register_cloud_find(cloud) -> None:
                     raise ValueError()
             if from_ms is not None and to_ms is not None and to_ms <= from_ms:
                 raise ValueError()
-        except ValueError:
+        except (ValueError, OverflowError):
             _fail(
                 "invalid_request",
                 "Use valid, increasing source timecodes for --from and --to (seconds, M:SS, or H:MM:SS.mmm).",

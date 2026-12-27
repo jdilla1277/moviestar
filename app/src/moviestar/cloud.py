@@ -83,11 +83,20 @@ def _connection(command: str) -> tuple[str, str]:
 
 
 _RESPONSE_TOO_LARGE = object()
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def _encode_json_payload(payload) -> bytes:
+    serialized = json.dumps(payload, ensure_ascii=False)
+    try:
+        return serialized.encode("utf-8")
+    except UnicodeEncodeError:
+        return _LONE_SURROGATE.sub(lambda match: f"\\u{ord(match.group(0)):04x}", serialized).encode("utf-8")
 
 
 def _request(url: str, credential: str, *, payload=None, key=None, method=None, max_response_bytes=1_048_576, timeout=15, report_overflow=False) -> tuple[int, dict]:
     request = Request(url, method=method or ("GET" if payload is None else "POST"),
-        data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        data=None if payload is None else _encode_json_payload(payload),
         headers={"Authorization": f"Bearer {credential}", "x-moviestar-client": _CLIENT_MARKER,
                  "Accept": "application/json", **({"Content-Type": "application/json"} if payload is not None else {}),
                  **({"Idempotency-Key": key} if key else {})})
