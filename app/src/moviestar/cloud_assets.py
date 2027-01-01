@@ -141,6 +141,8 @@ def register_asset_commands(cloud, projects):
     register_asset_sharing(assets)
     from moviestar.cloud_asset_download import register_asset_download
     register_asset_download(assets)
+    from moviestar.cloud_asset_transcripts import register_asset_transcripts
+    register_asset_transcripts(assets)
 
     @assets.command("get")
     @click.argument("asset_id")
