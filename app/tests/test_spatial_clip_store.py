@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -439,3 +440,71 @@ def test_cache_error_command_is_independent_of_launcher(workspace):
                                 prog_name="python -m moviestar.cli")
     assert result.exit_code == 1
     assert json.loads(result.stdout)["command"] == "audio dump"
+
+
+def test_cross_project_expiration_respects_hits_and_pins(workspace, clip, tmp_path):
+    from moviestar import scene_expiry
+
+    other = tmp_path / "another" / "moviestar"
+    other.mkdir(parents=True)
+    store = ClipStore(workspace)
+    for key in (A, B, C):
+        assert store.publish(replace(clip, key=key))
+    # Simulate an old cache, including an unused version of an active scene.
+    for key in (A, B, C):
+        os.utime(store.root / key, (100, 100))
+    assert store.stage(replace(clip, key=B, path=tmp_path / "hit.mp4"))
+    movie = workspace / "finished.mp4"
+    movie.write_bytes(b"keep")
+    scene_expiry.maintain(workspace, now=100 + 14 * 86400 - 1)
+    assert (store.root / A).exists()
+    with store.pin([C]):
+        scene_expiry.maintain(other, now=100 + 14 * 86400)
+        assert not (store.root / A).exists()
+        assert (store.root / C).exists()
+    scene_expiry.maintain(other, now=100 + 14 * 86400 + 1)
+    assert not (store.root / C).exists()
+    assert (store.root / B / "video.bin").read_bytes() == clip.path.read_bytes()
+    assert movie.read_bytes() == b"keep"
+
+
+def test_expiry_refuses_replaced_store_and_unsafe_entries(workspace, clip, tmp_path):
+    from moviestar import scene_expiry
+
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    assert store.publish(replace(clip, key=B))
+    extra = store.root / A / "mine.mp4"
+    extra.write_bytes(b"keep")
+    video = store.root / B / "video.bin"
+    video.unlink()
+    video.symlink_to(clip.path)
+    scene_expiry.maintain(workspace, now=1e10)
+    assert extra.exists() and video.is_symlink() and clip.path.exists()
+    assert store.publish(replace(clip, key=C)) is False  # unsafe siblings
+    extra.unlink()
+    video.unlink()
+    assert store.publish(replace(clip, key=C))
+    scene_expiry.maintain(workspace)
+    old = store.root.with_name("moved")
+    store.root.rename(old)
+    store.root.symlink_to(old)
+    scene_expiry.maintain(tmp_path / "other", now=1e10)
+    assert (old / C / "video.bin").exists()
+    store.root.unlink()
+    shutil.copytree(old, store.root)
+    scene_expiry.maintain(tmp_path / "other", now=1e10)
+    assert (store.root / C / "video.bin").exists()
+
+
+def test_expiry_rejects_unrecognized_manifest(workspace, clip, tmp_path, monkeypatch):
+    from moviestar import scene_expiry
+
+    monkeypatch.setenv("MOVIESTAR_CACHE_HOME", str(tmp_path / "private"))
+    store = ClipStore(workspace)
+    assert store.publish(clip)
+    entry = store.root / A
+    (entry / "manifest.json").write_text('{"key":"not-my-clip"}')
+    os.utime(entry, (10, 10))
+    scene_expiry.maintain(workspace, now=1e9)
+    assert (entry / "video.bin").exists()

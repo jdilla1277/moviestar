@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 from click.testing import CliRunner
@@ -36,11 +37,12 @@ def export(name, *extra):
                     "--out", name + ".mp4", *extra])
 
 
-def test_opt_in_only(preset):
-    ordinary = export("normal", "--dry-run")
+def test_default_reuse_and_explicit_opt_out(preset):
+    ordinary = export("normal", "--dry-run", "--no-scene-cache")
     assert "scene_cache" not in ordinary
-    assert export("normal", "--dry-run", "--no-scene-cache") == ordinary
-    planned = export("test", FLAG, "--dry-run")
+    assert ordinary["ffmpeg_command"][ordinary["ffmpeg_command"].index("-c:v") + 1] == "libx264"
+    planned = export("test", "--dry-run")
+    assert planned == export("test", FLAG, "--dry-run")
     assert planned["scene_cache"]["status"] == "would_enable"
     cmd = planned["ffmpeg_command"]
     assert cmd[cmd.index("-c:v") + 1] == "copy"
@@ -51,11 +53,11 @@ def test_opt_in_only(preset):
 
 
 def test_preset_revision(preset):
-    assert export("cold", FLAG)["scene_cache"]["rendered"] == 3
-    assert export("warm", FLAG)["scene_cache"]["reused"] == 3
+    assert export("cold")["scene_cache"]["rendered"] == 3
+    assert export("warm")["scene_cache"]["reused"] == 3
     preset["overlays"][0]["text"] = "After"
     save_spec(preset)
-    result = export("edit", FLAG)
+    result = export("edit")
     assert result["scene_cache"] == dict(status="enabled", reason=None, reused=2, rendered=1,
                                          rendered_scene_ids=["middle"])
     assert Path("cold.mp4").read_bytes() != Path("edit.mp4").read_bytes()
@@ -91,10 +93,10 @@ def test_picture_in_picture_title_spans_two_clips(preset):
     title["timing"]["from"] = "0:00:00.200"
     title["timing"]["to"] = "0:00:00.500"
     save_spec(preset)
-    export("before", FLAG)
+    export("before")
     title["text"] = "New"
     save_spec(preset)
-    result = export("after", FLAG)
+    result = export("after")
     assert result["scene_cache"]["rendered_scene_ids"] == ["interview", "middle"]
     assert result["scene_cache"]["reused"] == 1
 
@@ -110,11 +112,14 @@ def test_bypasses_keep_original_plan(preset, monkeypatch, option):
         monkeypatch.setenv("MOVIESTAR_SCENE_CACHE_BYTES", "0")
     else:
         args.append(option)
-    ordinary = export("normal", *args)
+    ordinary = export("normal", "--no-scene-cache", *args)
+    automatic = export("normal", *args)
     requested = export("normal", FLAG, *args)
     reason = {"off-grid": "unsupported_plan", "disabled": "disabled"}.get(option, "unsupported_mode")
     assert requested.pop("scene_cache") == {"status": "would_bypass", "reason": reason}
-    assert ordinary == requested
+    if option in {"off-grid", "disabled"}:
+        assert automatic.pop("scene_cache") == {"status": "would_bypass", "reason": reason}
+    assert ordinary == requested == automatic
 
 
 def test_no_fingerprint_keeps_regular_encoder(preset, monkeypatch):
@@ -249,3 +254,81 @@ def test_reordered_grid_rejects_bad_packets(pts, dts):
     clip = Clip("key", Path("video"), 320, 180, 30, 4, b_frames=True)
     with pytest.raises(ValueError):
         _verify_packet_grid(media, SimpleNamespace(time_base=1 / 30), [clip])
+
+
+def test_failed_verification_retries_ordinary_encode(preset, monkeypatch):
+    from moviestar import spatial_clip_store
+
+    export("first")
+    expected = export("reference", "--no-scene-cache")
+
+    def reject(path, clips):
+        raise ValueError("bad grid")
+
+    monkeypatch.setattr(spatial_clip_store, "verify_assembled_video", reject)
+    result = export("fallback")
+    assert result["scene_cache"] == dict(status="bypassed", reason="verification_failed",
+        rendered=3, reused=0, rendered_scene_ids=["interview", "middle", "end"])
+    assert Path("fallback.mp4").read_bytes() == Path("reference.mp4").read_bytes()
+    assert "scene_cache" not in expected
+
+
+def test_housekeeping_only_on_real_local_exports(preset, monkeypatch, tmp_path):
+    from moviestar import scene_expiry
+
+    index = tmp_path / "cache-home"
+    monkeypatch.setenv("MOVIESTAR_CACHE_HOME", str(index))
+    export("one")
+    entries = list(Path("moviestar/.cache/scene-video/v1").iterdir())
+    assert entries and len(list((index / "scene-stores-v1").iterdir())) == 1
+    later = max(p.stat().st_mtime for p in entries) + 15 * 86400
+    monkeypatch.setattr(scene_expiry, "time", lambda: later)
+    export("plan", "--dry-run")
+    export("off", "--no-scene-cache")
+    with monkeypatch.context() as m:
+        m.setenv("MOVIESTAR_SCENE_CACHE_BYTES", "0")
+        export("disabled")
+    result = CliRunner().invoke(command.cli, ["export", "--out", "cloud.mp4"], standalone_mode=False)
+    assert result.exit_code == 0
+    assert all(p.exists() for p in entries)
+    # Even a source export in another project can retire abandoned clips.
+    other = tmp_path / "another"
+    (other / "moviestar").mkdir(parents=True)
+    for name in ("project.json", "spec.json"):
+        shutil.copyfile(Path("moviestar") / name, other / "moviestar" / name)
+    with monkeypatch.context() as m:
+        m.chdir(other)
+        export("source", "--source", "camera")
+    assert not any(p.exists() for p in entries)
+    assert Path("one.mp4").exists()
+    assert export("expired")["scene_cache"]["rendered"] == 3
+
+
+@pytest.mark.parametrize("change_during_retry", [False, True])
+def test_verification_retry_requires_stable_media(preset, monkeypatch, change_during_retry):
+    from moviestar import spatial_clip_store
+
+    export("previous")
+    original = Path("previous.mp4").read_bytes()
+    source = Path(preset["sources"][0]["path"])
+    render = command._render_scene_video_artifacts
+    attempts = []
+
+    def reject(path, clips):
+        if not change_during_retry:
+            source.touch()
+        raise ValueError("bad grid")
+
+    def record(**kwargs):
+        attempts.append(kwargs["artifacts"]["preset_copy"])
+        result = render(**kwargs)
+        if len(attempts) == 2:
+            source.touch()
+        return result
+
+    monkeypatch.setattr(spatial_clip_store, "verify_assembled_video", reject)
+    monkeypatch.setattr(command, "_render_scene_video_artifacts", record)
+    result = CliRunner().invoke(command.cli, ["export", "--out", "previous.mp4"])
+    assert result.exit_code == 1 and "changed" in json.loads(result.stdout)["error"]
+    assert attempts == ([True, False] if change_during_retry else [True])
+    assert Path("previous.mp4").read_bytes() == original

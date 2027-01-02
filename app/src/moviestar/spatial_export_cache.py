@@ -30,6 +30,12 @@ class ExportCache:
         self.misses.append(index)
         return False
 
+    def check_retry_inputs(self):
+        """A failed preset join may retry only against the original inputs."""
+        environment = spatial_clip_keys.renderer_fingerprint(self.store.project, preset=True)
+        if environment != self.inputs.environment or not self.inputs.files_unchanged():
+            raise SpatialInputsChanged("Scene inputs changed or could not be verified during export.")
+
     def finish(self) -> dict:
         # Wait until the entire movie has been assembled and checked. All
         # planned hits are now independent copies, so eviction is safe.
@@ -58,6 +64,9 @@ class ExportCache:
         for index in self.misses:
             if self.store.publish(self.clips[index]):
                 published += 1
+        if published:
+            from moviestar.scene_expiry import register
+            register(self.store.project)
         if not reused and not published:
             return _bypassed("store_unavailable", self.scenes)
         return receipt

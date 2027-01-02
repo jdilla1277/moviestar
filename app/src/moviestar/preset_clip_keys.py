@@ -1,4 +1,4 @@
-"""Opt-in reuse for frame-aligned multi-video presets rendered by FFmpeg."""
+"""Local reuse for frame-aligned multi-video presets rendered by FFmpeg."""
 
 from pathlib import Path
 

@@ -68,16 +68,16 @@ def protect_output(project: Path, output: Path) -> None:
 
 
 @contextmanager
-def _lock(directory: Path, *, exclusive: bool):
+def _lock(directory: Path, *, exclusive: bool, dir_fd: int | None = None):
     if os.name != "posix":
         raise OSError("Directory locking unavailable")
     import fcntl
 
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -206,10 +206,14 @@ class _Pins:
             self.locks.pop(key).close()
 
 
+def store_root(project: Path) -> Path:
+    return project.absolute() / ".cache" / "scene-video" / "v1"
+
+
 class ClipStore:
     def __init__(self, project: Path, *, budget: int | None = None):
         self.project = project.absolute()
-        self.root = self.project / ".cache" / "scene-video" / "v1"
+        self.root = store_root(self.project)
         self._pins = ContextVar("spatial_clip_pins", default=None)
         self.budget = cache_budget() if budget is None else budget
 

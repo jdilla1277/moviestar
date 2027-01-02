@@ -29095,6 +29095,7 @@ def _warn_scene_cache_bypass(receipt: dict | None, *, quiet: bool) -> None:
         "unsupported_plan": "Use hard cuts and no finishing pass. Preset clips must also be frame-aligned with static cameras and no spoken-word highlighting.",
         "unverified_environment": "Could not verify the renderer or input files.",
         "store_unavailable": "Could not save clips to the local cache.",
+        "verification_failed": "Could not verify joined video. Rebuilt with the ordinary encoder.",
     }
     action = "skipped cache writes" if receipt.get("write_skipped_reason") else "bypassed"
     click.echo(f"Warning: --experimental-scene-cache {action}. {messages[reason]}", err=True)
@@ -29139,7 +29140,7 @@ def _export_scene_layout_composition(
     quiet: bool = False,
     video_encoder: str = "auto",
     review: bool = False,
-    experimental_scene_cache: bool = False,
+    experimental_scene_cache: bool | None = False,
 ) -> None:
     plan, render_plans = _scene_render_plans_for_range(
         project=project,
@@ -29193,9 +29194,12 @@ def _export_scene_layout_composition(
         review=review,
         audio_join_fade=audio_join_fade,
     )
+    from moviestar.preset_clip_keys import supported_layouts
+    automatic = (experimental_scene_cache is None and not preview and not review
+                 and not fast and supported_layouts(render_plans))
     artifacts = _scene_video_render_artifacts(
         **render_options, dry_run=dry_run,
-        preset_cache=(experimental_scene_cache and not fast and loudness_target is None
+        preset_cache=((automatic or experimental_scene_cache is True) and not fast and loudness_target is None
                       and not _audio_mix_is_edited(spec)),
     )
     cache_receipt = None
@@ -29212,9 +29216,9 @@ def _export_scene_layout_composition(
             # An unverified environment (including missing PyAV) should
             # keep the ordinary encoding and audio path, too.
             artifacts = _scene_video_render_artifacts(**render_options)
-        _warn_scene_cache_bypass(cache_receipt, quiet=quiet)
-    elif experimental_scene_cache:
-        from moviestar.preset_clip_keys import supported_layouts
+        if experimental_scene_cache:
+            _warn_scene_cache_bypass(cache_receipt, quiet=quiet)
+    elif automatic or experimental_scene_cache:
         if not supported_layouts(render_plans):
             reason = "non_spatial_composition"
         elif preview or review or fast:
@@ -29224,7 +29228,7 @@ def _export_scene_layout_composition(
         else:
             reason = "unsupported_plan"
         cache_receipt = _non_spatial_cache_report(
-            dry_run=dry_run, quiet=quiet, render_plans=render_plans, reason=reason,
+            dry_run=dry_run, quiet=quiet or automatic, render_plans=render_plans, reason=reason,
         )
     if (
         loudness_target is not None
@@ -29475,15 +29479,34 @@ def _export_scene_layout_composition(
             if cache is not None:
                 from moviestar.spatial_clip_store import verify_assembled_video
                 from moviestar.spatial_export_cache import SpatialInputsChanged
-                verify_assembled_video(destination, cache.clips)
                 try:
-                    base_result["scene_cache"] = cache.finish()
+                    try:
+                        verify_assembled_video(destination, cache.clips)
+                    except ValueError:
+                        # Only a rejected join merits a retry. Keep the old movie
+                        # intact until a complete independent render succeeds.
+                        cache.check_retry_inputs()
+                        artifacts = _scene_video_render_artifacts(**{
+                            **render_options, "work_dir": artifacts["work_dir"],
+                        })
+                        ffmpeg_cmd = _render_scene_video_artifacts(
+                            artifacts=artifacts, abs_output=destination, preview=preview,
+                            audio_join_fade=audio_join_fade, quiet=quiet,
+                        )
+                        cache.check_retry_inputs()
+                        base_result["scene_cache"] = _non_spatial_cache_report(
+                            dry_run=False, quiet=True, render_plans=render_plans,
+                            reason="verification_failed",
+                        )
+                    else:
+                        base_result["scene_cache"] = cache.finish()
                 except SpatialInputsChanged as exc:
                     _error_exit_with_hint(
                         "export", str(exc),
                         "Retry the export once the renderer and referenced media, images and fonts are stable.",
                     )
-                _warn_scene_cache_bypass(base_result["scene_cache"], quiet=quiet)
+                if experimental_scene_cache:
+                    _warn_scene_cache_bypass(base_result["scene_cache"], quiet=quiet)
                 os.replace(destination, abs_output)
                 ffmpeg_cmd = [*ffmpeg_cmd[:-1], abs_output]
     except FFmpegNotFoundError as exc:
@@ -29572,7 +29595,7 @@ def _export_composition(
     quiet: bool = False,
     video_encoder: str = "auto",
     review: bool = False,
-    experimental_scene_cache: bool = False,
+    experimental_scene_cache: bool | None = False,
 ) -> None:
     """Render a populated composition to one MP4.
 
@@ -29730,7 +29753,8 @@ def _export_composition(
     help="Full local x264 spatial exports with hard cuts reuse verified video clips by default. "
     "Use --no-scene-cache to skip reads and writes for this export. "
     "Set MOVIESTAR_SCENE_CACHE_BYTES=0 to disable reuse across exports. "
-    "Opt into preset reuse on aligned two-up and picture-in-picture scenes with --experimental-scene-cache. "
+    "Eligible frame-aligned two-up and picture-in-picture presets also reuse clips by default. "
+    "Local exports expire clips unused for 14 days across indexed projects. "
     "Use --experimental-scene-cache with --dry-run to see why an export would bypass reuse. "
     "Private clips use up to 2 GiB per workspace under moviestar/.cache/ by default. "
     "Use clean --scene-cache to inspect or remove clips.",
@@ -29855,6 +29879,10 @@ def export_cmd(
 
     composition = spec.get("composition")
 
+    if experimental_scene_cache is not False and not (dry_run or preview or review or fast):
+        from moviestar.scene_expiry import maintain
+        maintain(get_project_dir())
+
     if source_arg is None and (spec.get("spatial") or {}).get("scenes"):
         from moviestar.spatial_video import spatial_video_command
         spatial_video_command(project=project, spec=spec, command='export', output=output,
@@ -29876,7 +29904,7 @@ def export_cmd(
     #     both `--source <id>` and `concat` as paths forward.
     if source_arg is None and composition is not None:
         _export_composition(
-            experimental_scene_cache=bool(experimental_scene_cache),
+            experimental_scene_cache=experimental_scene_cache,
             project=project,
             spec=spec,
             composition=composition,
