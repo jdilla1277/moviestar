@@ -121,7 +121,8 @@ def renderer_fingerprint(project_dir: Path, *, preset: bool = False) -> str | No
             "platform": tuple(os.uname()),
             "python": sys.version,
             "media": (av.__version__, av.library_versions, numpy_version),
-            "encoder": [*_h264_video_args(False, "x264"), "-bf", "0"],
+            # Preset keys already include the exact per-scene FFmpeg command.
+            "encoder": "preset" if preset else [*_h264_video_args(False, "x264"), "-bf", "0"],
             "tools": {name: file_stamp(path) for name, path in tools.items()},
             "versions": versions,
             "files": [file_stamp(path) for path in sorted(files)],

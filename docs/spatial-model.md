@@ -1088,8 +1088,17 @@ The next export can reuse unchanged clips, including after a title edit.
 A title spanning a cut affects both clips. Audio is assembled from the
 original sources every time. The encoding and audio paths differ from an
 ordinary export, so the files can differ in size, pixels and audio samples.
-Omit the flag to keep the ordinary preset path. Unsupported preset plans
-report `non_spatial_composition` when explicitly requested.
+For better compression, preset exports allow B-frames when every clip has
+at least three frames. A one- or two-frame clip changes the decoder's timing,
+so its presence disables B-frames across the whole export. Crossing that
+threshold can invalidate all previously cached clips. Moviestar checks
+decode order and presentation timestamps at every join before replacing
+the output.
+
+Omit the flag to keep the ordinary preset path. Other layouts and single
+clips report `non_spatial_composition`. For supported layouts, check for
+`unsupported_mode`, `unsupported_encoder` or `unsupported_plan` to see
+why the requested export bypassed reuse.
 
 With that flag, a source export reports `source_export` and zero intermediate
 clips. Explicit requests warn on stderr for bypasses unless you use `--quiet`

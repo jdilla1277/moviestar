@@ -113,7 +113,8 @@ def plan_cache(artifacts, *, project_root: Path, timeline, from_s, to_s, preview
         keys = None
     if not keys:
         return None, _bypassed("unverified_environment", scenes)
-    clips = [Clip(key, path, *plan["canvas_tuple"], plan["output_fps"], _frame_count(plan))
+    clips = [Clip(key, path, *plan["canvas_tuple"], plan["output_fps"], _frame_count(plan),
+                  b_frames=artifacts.get("preset_b_frames", False))
              for key, path, plan in zip(keys, artifacts["scene_clip_paths"], plans, strict=True)]
     store = ClipStore(project_root / "moviestar", budget=budget)
     return ExportCache(store, inputs, clips, scenes, preset=preset), None
