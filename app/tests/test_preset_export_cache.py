@@ -44,6 +44,9 @@ def test_opt_in_only(preset):
     assert planned["scene_cache"]["status"] == "would_enable"
     cmd = planned["ffmpeg_command"]
     assert cmd[cmd.index("-c:v") + 1] == "copy"
+    for row in planned["scene_render_commands"]:
+        clip = row["command"]
+        assert clip[clip.index("-frames:v") + 1] == "4"
     assert not Path("moviestar/.cache").exists()
 
 
@@ -68,11 +71,22 @@ def test_preset_revision(preset):
 
 def test_picture_in_picture_title_spans_two_clips(preset):
     for scene in preset["composition"]:
-        scene["layout"]["preset"] = "picture-in-picture"
+        scene["layout"] = {
+            "preset": "picture-in-picture", "orientation": "horizontal",
+            "geometry": {"inset": {
+                "anchor": "bottom-left", "size": 0.46,
+                "shape": {"kind": "rounded", "radius": 0.065,
+                          "border": {"width": 2, "color": "white"}},
+            }},
+        }
         for slot, name in zip(scene["slots"], ("main", "inset")):
             slot["slot"] = name
+            # Mask and source streams run at different rates. Keep the
+            # trailing mask frame out of the next scene.
+            slot["source_to"] = "0:00:00.300"
     title = preset["overlays"][0]
     title["timing"]["from"] = "0:00:00.200"
+    title["timing"]["to"] = "0:00:00.500"
     save_spec(preset)
     export("before", FLAG)
     title["text"] = "New"

@@ -4114,6 +4114,11 @@ def build_render_layout_video_command(
         # offsets so `-f concat -c:v copy` preserves exact CFR across cuts,
         # including 1-frame scenes.
         cmd += ["-bf", "0"]
+        if not external_frames and output_fps and audio_label is None:
+            # A preset overlay graph can emit a trailing frame at the cut.
+            # Direct concat cannot trim it. The preset planner admits only
+            # frame-aligned clips and supplies an exact whole-frame duration.
+            cmd += ["-frames:v", str(round(duration * output_fps))]
     if audio_label is not None:
         cmd += ["-c:a", "aac"]
     # The video filter limits the finite PNG sequence independently. An
