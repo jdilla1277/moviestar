@@ -358,8 +358,14 @@ def measure_spatial_layout(frame: dict, canvas: dict, *, output_path: Path | Non
             "artifact": str(output_path.resolve()) if output_path else None}
 
 
-def _run_browser(request: dict) -> dict:
+def default_own_process_group() -> bool:
+    """Return False when a supervisor owns the shared process group for atomic reaping."""
+    return os.environ.get("MOVIESTAR_SHARED_PROCESS_GROUP") != "1"
+
+
+def _run_browser(request: dict, *, own_process_group: bool | None = None) -> dict:
     """Run the shared page used by measurement and rendered frame preparation."""
+    own_pg = default_own_process_group() if own_process_group is None else bool(own_process_group)
     chrome = _chrome_path()
     node = shutil.which("node")
     if chrome is None:
@@ -369,12 +375,12 @@ def _run_browser(request: dict) -> dict:
     script = files("moviestar").joinpath("spatial_browser.mjs")
     def kill_owned_browser(process):
         try:
-            if os.name == 'posix':
+            if os.name == 'posix' and own_pg:
                 os.killpg(process.pid, signal.SIGKILL)
-            else:
+            elif process.poll() is None:
                 process.kill()
         except (ProcessLookupError, PermissionError):
-            # Darwin can report EPERM for an already reaped group.
+            # Darwin may report EPERM for an already reaped group.
             if process.poll() is None:
                 process.kill()
 
@@ -387,7 +393,7 @@ def _run_browser(request: dict) -> dict:
             with TemporaryDirectory(prefix='moviestar-layout-', ignore_cleanup_errors=True) as profile:
                 process = subprocess.Popen([node, str(script), chrome, profile, startup.argument], stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    start_new_session=os.name == 'posix')
+                    start_new_session=os.name == 'posix' and own_pg)
                 try:
                     stdout, stderr = process.communicate(input=json.dumps(request), timeout=60)
                 except BaseException:

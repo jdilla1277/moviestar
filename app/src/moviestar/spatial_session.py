@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 
-from moviestar.spatial_layout import SpatialLayoutError, _chrome_path
+from moviestar.spatial_layout import SpatialLayoutError, _chrome_path, default_own_process_group
 from moviestar.spatial_startup import StartupDiagnostics
 from moviestar.spatial_paint import PaintCache
 
@@ -27,8 +27,10 @@ class BrowserSession:
     request permanently closes the session: a frame is never silently replayed.
     """
 
-    def __init__(self, *, own_process_group=True):
-        self._own_process_group = own_process_group
+    def __init__(self, *, own_process_group=None):
+        self._own_process_group = (
+            default_own_process_group() if own_process_group is None else bool(own_process_group)
+        )
         self._process = None
         self._profile = None
         self._closed = False

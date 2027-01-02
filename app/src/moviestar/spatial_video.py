@@ -14,6 +14,7 @@ from time import monotonic
 
 import click
 
+from moviestar.render_profiles import preview_direct_raster_size, review_direct_raster_size
 from moviestar.resolved import ResolvedProjectError, resolve_project
 from moviestar.frame_grid import frame_ceiling, frame_floor
 from moviestar.spatial_layout import SpatialLayoutError, prepare_layout_frame
@@ -120,7 +121,7 @@ def _context_range(spec, timeline, start, end):
     return max(0, start), min(timeline.duration_s, end)
 
 
-def _finish_command(spec, timeline, source, output, *, render_start, start, end, has_audio, video_encoder, review=False):
+def _finish_command(spec, timeline, source, output, *, render_start, start, end, has_audio, video_encoder, preview=False, review=False):
     from moviestar.ffmpeg import _h264_video_args
 
     filters = []
@@ -142,7 +143,7 @@ def _finish_command(spec, timeline, source, output, *, render_start, start, end,
     command = ['ffmpeg', '-v', 'error', '-y', '-i', str(source), '-map', '0:v:0', '-vf', ','.join(filters)]
     if has_audio:
         command += ['-map', '0:a:0', '-af', f'atrim=start={offset}:duration={duration},asetpts=PTS-STARTPTS', '-c:a', 'aac']
-    command += _h264_video_args(False, video_encoder, review=review)
+    command += _h264_video_args(preview, video_encoder, review=review)
     return command + ['-t', str(duration), str(output)]
 
 
@@ -228,6 +229,24 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
         resolved_mix = c._resolve_project_audio_mix(command, spec, timeline.duration_s, c.get_project_dir(), project=project)
         if destination in {Path(track['path']).resolve() for track in resolved_mix.get('tracks', []) if track.get('path')}:
             raise ValueError('spatial video output cannot overwrite an audio asset')
+        if render_size is None and (review or preview):
+            all_structured = bool(render_plans) and all(
+                item['scene'].get('id') in structured for item in render_plans
+            )
+            if all_structured:
+                if review:
+                    render_size = review_direct_raster_size(
+                        timeline.canvas['width'], timeline.canvas['height'],
+                    )
+                elif preview:
+                    render_size = preview_direct_raster_size(
+                        timeline.canvas['width'], timeline.canvas['height'],
+                    )
+        ctx = click.get_current_context(silent=True)
+        if ctx is not None and review:
+            ctx.meta['review_resize_stage'] = (
+                'direct_raster' if render_size is not None else 'after_composition_and_text'
+            )
         context = (nullcontext(str(c.get_project_dir() / 'scene-renders' / 'spatial-plan')) if dry_run
                    else tempfile.TemporaryDirectory(prefix='.moviestar-spatial-', dir=destination.parent))
         with context as temporary:
@@ -250,7 +269,7 @@ def spatial_video_command(*, project, spec, command, output, from_s=0.0, to_s=No
                             or spec.get('opening_transition') or spec.get('closing_transition'))
             finish_command = (_finish_command(spec, timeline, staged, Path(temporary) / 'finished.mp4',
                 render_start=render_start, start=from_s, end=end, has_audio=has_audio,
-                video_encoder=artifacts['video_encoder'], review=render_size is not None) if needs_finish else None)
+                video_encoder=artifacts['video_encoder'], preview=preview, review=review) if needs_finish else None)
             result = {
                 'mode': 'spatial_composition', 'composition_type': 'scenes', 'clock': 'result',
                 'output_fps': timeline.output_fps, 'composition_canvas': timeline.canvas,

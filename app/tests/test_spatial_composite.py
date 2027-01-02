@@ -105,6 +105,66 @@ def test_fractional_placement_preserves_sampling_phase_after_canvas_clip():
     assert np.abs(placed.to_ndarray(format='rgb24').astype(int) - expected).max() <= 1
 
 
+def _float64_bilinear_oracle(pixels, rect, width, height, _subslice=None):
+    from math import ceil, floor
+    x, y = rect['x'], rect['y']
+    left, top = max(0, floor(x)), max(0, floor(y))
+    right, bottom = min(width, ceil(x + rect['width'])), min(height, ceil(y + rect['height']))
+    if _subslice is None:
+        nl, nt, nr, nb = left, top, right, bottom
+    else:
+        y0, y1, x0, x1 = _subslice
+        nl, nt, nr, nb = left + x0, top + y0, left + x1, top + y1
+    sh, sw = pixels.shape[:2]
+    sx = np.clip((np.arange(nl, nr) + .5 - x) * sw / rect['width'] - .5, 0, sw - 1)
+    sy = np.clip((np.arange(nt, nb) + .5 - y) * sh / rect['height'] - .5, 0, sh - 1)
+    x0, y0 = np.floor(sx).astype(np.intp), np.floor(sy).astype(np.intp)
+    x1, y1 = np.minimum(x0 + 1, sw - 1), np.minimum(y0 + 1, sh - 1)
+    wx, wy = (sx - x0)[None, :, None], (sy - y0)[:, None, None]
+    out = ((pixels[y0[:, None], x0] * (1 - wx) + pixels[y0[:, None], x1] * wx) * (1 - wy)
+           + (pixels[y1[:, None], x0] * (1 - wx) + pixels[y1[:, None], x1] * wx) * wy)
+    return np.rint(out).astype(np.uint8)
+
+
+def test_fractional_placement_small_subpixel_weight_matches_float64_oracle():
+    """Guard against coarse fixed-point quantization on tiny subpixel offsets."""
+    from moviestar.spatial_composite import _place_fractional_video
+
+    pixels = np.full((4, 4, 3), 255, dtype=np.uint8)
+    pixels[0, 0] = 0
+    source = av.VideoFrame.from_ndarray(pixels, format='rgb24')
+    rect = {'x': -0.0039, 'y': -0.0039, 'width': 4.0, 'height': 4.0}
+    placed, bounds = _place_fractional_video(source, rect, 4, 4)
+    assert bounds == (0, 0, 4, 4)
+    actual = placed.to_ndarray(format='rgb24')
+    expected = _float64_bilinear_oracle(pixels, rect, 4, 4)
+    assert tuple(expected[0, 0]) == (2, 2, 2)
+    assert tuple(actual[0, 0]) == (2, 2, 2)
+    assert int(np.abs(actual.astype(int) - expected.astype(int)).max()) <= 1
+
+
+@pytest.mark.parametrize('src_size,rect,canvas_size,subslice', [
+    ((64, 48), {'x': -12.37, 'y': 3.19, 'width': 91.5, 'height': 63.25}, (80, 70), None),
+    ((180, 120), {'x': -25.125, 'y': -10.875, 'width': 71.3, 'height': 47.9}, (60, 40), None),
+    ((96, 54), {'x': -48.6667, 'y': 0.0, 'width': 169.3333, 'height': 95.25}, (72, 96), (10, 82, 4, 68)),
+    ((19, 13), {'x': -0.0039, 'y': -0.0039, 'width': 19.0, 'height': 13.0}, (19, 13), None),
+])
+def test_fractional_placement_stays_within_one_lsb_of_float64_oracle(
+    src_size, rect, canvas_size, subslice
+):
+    from moviestar.spatial_composite import _place_fractional_video
+
+    rng = np.random.default_rng(20270102)
+    sw, sh = src_size
+    pixels = rng.integers(0, 256, (sh, sw, 3), dtype=np.uint8)
+    source = av.VideoFrame.from_ndarray(pixels, format='rgb24')
+    placed, _ = _place_fractional_video(source, rect, canvas_size[0], canvas_size[1], _subslice=subslice)
+    actual = placed.to_ndarray(format='rgb24')
+    expected = _float64_bilinear_oracle(pixels, rect, canvas_size[0], canvas_size[1], _subslice=subslice)
+    assert actual.shape == expected.shape
+    assert int(np.abs(actual.astype(int) - expected.astype(int)).max()) <= 1
+
+
 def test_mask_arithmetic_is_bounded_by_visible_media_area(tmp_path,composition,monkeypatch):
     import moviestar.spatial_composite as compositor
     canvas,planes,videos=composition((37,29),[(3,2,10,7),(-4,25,12,10),(50,50,5,5)])

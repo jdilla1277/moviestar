@@ -1523,7 +1523,9 @@ def _review_option(f):
     return click.option(
         "--review", is_flag=True,
         help="720p review profile: fit within 1280x720 (or 720x1280 portrait), "
-        "without upscaling. Preserve authored layout/text, then resize. "
+        "without upscaling. Structured spatial scenes rasterize directly at "
+        "the review size while preserving authored logical layout/text; "
+        "other compositions resize after composition. "
         "Re-encodes with the selected encoder's review settings.",
     )(f)
 
@@ -1636,7 +1638,10 @@ def _attach_review_report(ctx: click.Context, result: dict) -> None:
 def _attach_review_profile_result(ctx: click.Context, result: dict) -> None:
     if not ctx.meta.get("review_profile") or "error" in result:
         return
-    receipt = review_profile_receipt(ctx.meta["video_encoder"])
+    receipt = review_profile_receipt(
+        ctx.meta["video_encoder"],
+        resize_stage=ctx.meta.get("review_resize_stage", "after_composition_and_text"),
+    )
     max_bytes = ctx.meta.get("review_max_bytes")
     if max_bytes is not None and result.get("dry_run"):
         result["size_budget"] = budget_receipt(max_bytes)

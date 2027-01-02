@@ -17,14 +17,18 @@ from time import monotonic
 
 import numpy as np
 
+from moviestar.spatial_layout import default_own_process_group
+
 _IO_TIMEOUT = 60
 _STDERR_LIMIT = 65536
 
 
 class FrameEncoder:
-    def __init__(self, command, *, own_process_group=True):
+    def __init__(self, command, *, own_process_group=None):
         self.command = command
-        self.own_process_group = own_process_group
+        self.own_process_group = (
+            default_own_process_group() if own_process_group is None else bool(own_process_group)
+        )
         self.process = None
         self._pending = Queue(maxsize=1)
         self._errors = deque(maxlen=2)
