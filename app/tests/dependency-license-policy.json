@@ -129,6 +129,14 @@
       "metadata_sha256": "243e0d5e565d5902721f91b9914b712e948a08a66b1e132ee50e8eb8cfdace6a",
       "license": "Unlicense",
       "evidence": "https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE"
+    },
+    "httpx2": {
+      "version": "2.18.4",
+      "metadata_sha256": "7a7cb987b7b5304b16fbd5c59cd5e19c3c566457e5a1631d3062fe6b26e8594c",
+      "license": "BSD-3-Clause AND MIT",
+      "evidence": "https://pypi.org/project/httpx2/2.18.4/#files",
+      "bundled_evidence": "httpx2-2.18.4-py3-none-any.whl: BSD-3-Clause in dist-info/licenses/LICENSE.md, MIT notices in httpx2/_sse.py, httpx2/websockets/__init__.py",
+      "wheel_sha256": "4927c24567c854a0dc8b36fdfad0c112145d201b6471da55e033bb12a1a7f689"
     }
   }
 }
