@@ -49,6 +49,14 @@ def pytest_collection_modifyitems(config, items):
 # -------------------- Fixtures --------------------
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _private_scene_index(tmp_path_factory):
+    # CLI subprocesses must never discover or expire a developer's caches.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MOVIESTAR_CACHE_HOME", str(tmp_path_factory.mktemp("cache-home")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_ffmpeg_capability_cache():
     """Isolate the per-process ``ffmpeg -filters`` cache between tests.

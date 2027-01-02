@@ -427,3 +427,19 @@ def test_native_workflows_share_verified_ffmpeg_setup_and_keep_acceptance_tests(
     for name in ['test_native_interview_browser.py', 'test_native_cuts_browser.py', 'test_native_pip_browser.py']:
         assert name in native
     assert 'continue-on-error' not in native.split('- name: Trace a native cut failure')[0]
+
+
+def test_ffmpeg_apt_uses_only_ubuntu_indexes_when_available(setup, commands, tmp_path, monkeypatch):
+    calls, state = commands
+    sources = tmp_path / "ubuntu.sources"
+    sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\n")
+    monkeypatch.setattr(setup, "UBUNTU_SOURCES", sources)
+    state["installed"] = False
+    assert setup.main([]) == 0
+    apt = [args for args, _ in calls if "apt-get" in args]
+    assert len(apt) == 2
+    for args in apt:
+        assert f"Dir::Etc::sourcelist={sources}" in args
+        assert "Dir::Etc::sourceparts=-" in args
+    assert "APT::Update::Error-Mode=any" in apt[0]
+    assert "APT::Get::List-Cleanup=false" in apt[0]

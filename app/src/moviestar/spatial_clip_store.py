@@ -39,6 +39,7 @@ class Clip:
     height: int
     fps: float
     frames: int
+    b_frames: bool = False
 
 
 def cache_budget() -> int:
@@ -67,16 +68,16 @@ def protect_output(project: Path, output: Path) -> None:
 
 
 @contextmanager
-def _lock(directory: Path, *, exclusive: bool):
+def _lock(directory: Path, *, exclusive: bool, dir_fd: int | None = None):
     if os.name != "posix":
         raise OSError("Directory locking unavailable")
     import fcntl
 
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     try:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -132,30 +133,64 @@ def _stream_manifest(clip: Clip, media, checksum: str) -> str:
         raise ValueError("Expected video only")
     stream = media.streams.video[0]
     codec = stream.codec_context
-    if (codec.name != "h264" or codec.pix_fmt != "yuv420p" or codec.has_b_frames
+    if (codec.name != "h264" or codec.pix_fmt != "yuv420p" or bool(codec.has_b_frames) != clip.b_frames
             or (codec.width, codec.height) != (clip.width, clip.height)
             or not codec.extradata or stream.frames != clip.frames):
         raise ValueError("Incompatible video")
-    tick = float(stream.time_base)
-    count = 0
-    for packet in media.demux(stream):
-        if not packet.size:
-            continue
-        if (packet.pts is None or packet.pts != packet.dts or packet.is_corrupt
-                or (count == 0 and not packet.is_keyframe)
-                or abs(packet.pts * tick - count / clip.fps) > tick / 2
-                or not packet.duration
-                or abs((packet.pts + packet.duration) * tick - (count + 1) / clip.fps) > tick / 2):
-            raise ValueError("Unexpected packet timing")
-        count += 1
-    if count != clip.frames:
-        raise ValueError("Incomplete clip")
+    _verify_packet_grid(media, stream, [clip])
     return canonical_json({
-        "key": clip.key, "sha256": checksum, "frames": count, "fps": clip.fps,
+        "key": clip.key, "sha256": checksum, "frames": clip.frames, "fps": clip.fps,
         "width": codec.width, "height": codec.height, "codec": codec.name,
         "pixel_format": codec.pix_fmt, "time_base": str(stream.time_base),
         "configuration": sha256(codec.extradata).hexdigest(),
     })
+
+
+def verify_assembled_video(path: str, clips: list[Clip]) -> None:
+    """Reject even a single dropped or mistimed packet at a preset join."""
+    import av
+
+    try:
+        with av.open(path, format="mov") as media:
+            if len(media.streams.video) != 1:
+                raise ValueError("Expected one video stream in assembled movie")
+            _verify_packet_grid(media, media.streams.video[0], clips)
+    except av.error.FFmpegError as exc:
+        raise ValueError("Unreadable assembled video") from exc
+
+
+def _verify_packet_grid(media, stream, clips):
+    """Require continuous decode time and each presentation slot exactly once."""
+    tick = float(stream.time_base)
+    fps = clips[0].fps
+    delay = 2 if clips[0].b_frames else 0
+    packets = (p for p in media.demux(stream) if p.size)
+    start = 0
+    for clip in clips:
+        if clip.b_frames != clips[0].b_frames or clip.fps != fps:
+            raise ValueError("Mixed clip timing profiles")
+        seen = bytearray(clip.frames) if delay else None
+        for index in range(start, start + clip.frames):
+            packet = next(packets, None)
+            if packet is None:
+                raise ValueError("Incomplete clip")
+            if (packet.pts is None or packet.dts is None or packet.is_corrupt
+                    or packet.pts < packet.dts or not packet.duration
+                    or abs(packet.dts * tick - (index - delay) / fps) > tick / 2):
+                raise ValueError("Unexpected packet timing")
+            frame = round(packet.pts * tick * fps) if delay else index
+            if (not start <= frame < start + clip.frames
+                    or (index == start and (not packet.is_keyframe or frame != start))
+                    or abs(packet.pts * tick - frame / fps) > tick / 2
+                    or abs((packet.pts + packet.duration) * tick - (frame + 1) / fps) > tick / 2):
+                raise ValueError("Unexpected packet timing")
+            if seen is not None:
+                if seen[frame - start]:
+                    raise ValueError("Duplicate presentation timestamp")
+                seen[frame - start] = 1
+        start += clip.frames
+    if next(packets, None) is not None:
+        raise ValueError("Unexpected extra packets")
 
 
 class _Pins:
@@ -171,10 +206,14 @@ class _Pins:
             self.locks.pop(key).close()
 
 
+def store_root(project: Path) -> Path:
+    return project.absolute() / ".cache" / "scene-video" / "v1"
+
+
 class ClipStore:
     def __init__(self, project: Path, *, budget: int | None = None):
         self.project = project.absolute()
-        self.root = self.project / ".cache" / "scene-video" / "v1"
+        self.root = store_root(self.project)
         self._pins = ContextVar("spatial_clip_pins", default=None)
         self.budget = cache_budget() if budget is None else budget
 

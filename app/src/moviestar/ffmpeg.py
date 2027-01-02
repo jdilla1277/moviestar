@@ -4032,6 +4032,7 @@ def build_render_layout_video_command(
     frame_stream: bool = False,
     review: bool = False,
     stream_copy_compatible: bool = False,
+    preset_b_frames: bool = False,
 ) -> list[str]:
     """Render simultaneous layout slots composited onto one canvas.
 
@@ -4110,10 +4111,14 @@ def build_render_layout_video_command(
         cmd += ["-r", str(output_fps or 30)]
     cmd += _h264_video_args(preview, video_encoder, review=review)
     if stream_copy_compatible:
-        # Zero B-frames eliminates per-clip MP4 edit lists and negative DTS
-        # offsets so `-f concat -c:v copy` preserves exact CFR across cuts,
-        # including 1-frame scenes.
-        cmd += ["-bf", "0"]
+        # Spatial streams and timelines with tiny clips retain zero
+        # reorder delay. Eligible preset timelines opt in as a unit.
+        cmd += ["-bf", "3" if preset_b_frames else "0"]
+        if not external_frames and output_fps and audio_label is None:
+            # A preset overlay graph can emit a trailing frame at the cut.
+            # Direct concat cannot trim it. The preset planner admits only
+            # frame-aligned clips and supplies an exact whole-frame duration.
+            cmd += ["-frames:v", str(round(duration * output_fps))]
     if audio_label is not None:
         cmd += ["-c:a", "aac"]
     # The video filter limits the finite PNG sequence independently. An
@@ -5304,6 +5309,7 @@ def render_layout_video(
     frame_source=None,
     review: bool = False,
     stream_copy_compatible: bool = False,
+    preset_b_frames: bool = False,
 ) -> list[str]:
     """Render simultaneous layout slots composited onto one MP4."""
     for slot in ([] if frame_sequence is not None or frame_source is not None else layout_slots):
@@ -5335,6 +5341,7 @@ def render_layout_video(
         **({'frame_stream': True} if frame_source is not None else {}),
         **({'review': True} if review else {}),
         **({'stream_copy_compatible': True} if stream_copy_compatible else {}),
+        **({'preset_b_frames': True} if preset_b_frames else {}),
     )
     if progress_cb is None:
         progress_cb = lambda line: sys.stderr.write(line + "\n")
