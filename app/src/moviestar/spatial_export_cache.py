@@ -1,4 +1,4 @@
-"""Reuse independently verified silent clips across local spatial exports."""
+"""Reuse independently verified silent clips across local scene exports."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +19,7 @@ class ExportCache:
     clips: list[Clip]
     scenes: list[str]
     misses: list[int] = field(default_factory=list)
+    preset: bool = False
 
     def pin(self):
         return self.store.pin(clip.key for clip in self.clips)
@@ -37,12 +38,14 @@ class ExportCache:
         # Always check authored paths, even when every clip was a hit.
         environment = self.inputs.environment
         if self.misses:
-            environment = spatial_clip_keys.renderer_fingerprint(self.store.project)
+            environment = spatial_clip_keys.renderer_fingerprint(
+                self.store.project, **({"preset": True} if self.preset else {}),
+            )
         if not self.inputs.files_unchanged() or (
             environment is not None and environment != self.inputs.environment
         ):
             if reused:
-                raise SpatialInputsChanged("Spatial inputs changed during export.")
+                raise SpatialInputsChanged("Scene inputs changed during export.")
             return _bypassed("unverified_environment", self.scenes)
         receipt = dict(status="enabled", reason=None, reused=reused, rendered=len(self.misses),
                        rendered_scene_ids=list(dict.fromkeys(self.scenes[i] for i in self.misses)))
@@ -77,7 +80,7 @@ def plan_cache(artifacts, *, project_root: Path, timeline, from_s, to_s, preview
     reason = None
     if not budget:
         reason = "disabled"
-    elif not any(plan.get("spatial_render") for plan in plans):
+    elif not artifacts.get("preset_copy") and not any(plan.get("spatial_render") for plan in plans):
         reason = "non_spatial_composition"
     elif not spatial_clip_keys.eligible_for_reuse(
         **request, stream_copy_scenes=artifacts["stream_copy_scenes"],
@@ -95,11 +98,17 @@ def plan_cache(artifacts, *, project_root: Path, timeline, from_s, to_s, preview
         return None, _bypassed(reason, scenes)
 
     inputs = spatial_clip_keys.ExportInputs()
+    preset = artifacts.get("preset_copy", False)
     try:
-        keys = spatial_clip_keys.plan_export_keys(
-            artifacts=artifacts, project_root=project_root, timeline=timeline,
-            inputs=inputs, dry_run=False, **request,
-        )
+        if preset:
+            from moviestar import preset_clip_keys
+            inputs.environment = spatial_clip_keys.renderer_fingerprint(project_root / "moviestar", preset=True)
+            keys = preset_clip_keys.clip_keys(artifacts, inputs) if inputs.environment else None
+        else:
+            keys = spatial_clip_keys.plan_export_keys(
+                artifacts=artifacts, project_root=project_root, timeline=timeline,
+                inputs=inputs, dry_run=False, **request,
+            )
     except (OSError, ValueError, RuntimeError, ImportError):
         keys = None
     if not keys:
@@ -107,4 +116,4 @@ def plan_cache(artifacts, *, project_root: Path, timeline, from_s, to_s, preview
     clips = [Clip(key, path, *plan["canvas_tuple"], plan["output_fps"], _frame_count(plan))
              for key, path, plan in zip(keys, artifacts["scene_clip_paths"], plans, strict=True)]
     store = ClipStore(project_root / "moviestar", budget=budget)
-    return ExportCache(store, inputs, clips, scenes), None
+    return ExportCache(store, inputs, clips, scenes, preset=preset), None

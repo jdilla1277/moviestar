@@ -136,6 +136,30 @@ def _stream_manifest(clip: Clip, media, checksum: str) -> str:
             or (codec.width, codec.height) != (clip.width, clip.height)
             or not codec.extradata or stream.frames != clip.frames):
         raise ValueError("Incompatible video")
+    _verify_packet_grid(media, stream, clip.frames, clip.fps)
+    return canonical_json({
+        "key": clip.key, "sha256": checksum, "frames": clip.frames, "fps": clip.fps,
+        "width": codec.width, "height": codec.height, "codec": codec.name,
+        "pixel_format": codec.pix_fmt, "time_base": str(stream.time_base),
+        "configuration": sha256(codec.extradata).hexdigest(),
+    })
+
+
+def verify_assembled_video(path: str, clips: list[Clip]) -> None:
+    """Reject even a single dropped or mistimed packet at a preset join."""
+    import av
+
+    try:
+        with av.open(path, format="mov") as media:
+            if len(media.streams.video) != 1:
+                raise ValueError("Expected one video stream in assembled movie")
+            _verify_packet_grid(media, media.streams.video[0],
+                                sum(clip.frames for clip in clips), clips[0].fps)
+    except av.error.FFmpegError as exc:
+        raise ValueError("Unreadable assembled video") from exc
+
+
+def _verify_packet_grid(media, stream, frames, fps):
     tick = float(stream.time_base)
     count = 0
     for packet in media.demux(stream):
@@ -143,19 +167,13 @@ def _stream_manifest(clip: Clip, media, checksum: str) -> str:
             continue
         if (packet.pts is None or packet.pts != packet.dts or packet.is_corrupt
                 or (count == 0 and not packet.is_keyframe)
-                or abs(packet.pts * tick - count / clip.fps) > tick / 2
+                or abs(packet.pts * tick - count / fps) > tick / 2
                 or not packet.duration
-                or abs((packet.pts + packet.duration) * tick - (count + 1) / clip.fps) > tick / 2):
+                or abs((packet.pts + packet.duration) * tick - (count + 1) / fps) > tick / 2):
             raise ValueError("Unexpected packet timing")
         count += 1
-    if count != clip.frames:
+    if count != frames:
         raise ValueError("Incomplete clip")
-    return canonical_json({
-        "key": clip.key, "sha256": checksum, "frames": count, "fps": clip.fps,
-        "width": codec.width, "height": codec.height, "codec": codec.name,
-        "pixel_format": codec.pix_fmt, "time_base": str(stream.time_base),
-        "configuration": sha256(codec.extradata).hexdigest(),
-    })
 
 
 class _Pins:

@@ -6845,6 +6845,8 @@ def _scene_video_render_artifacts(
     video_encoder: str = "auto",
     review: bool = False,
     render_transitions: bool = False,
+    preset_cache: bool = False,
+    dry_run: bool = False,
     render_size: tuple[int, int] | None = None,
 ) -> dict:
     video_encoder = _resolve_video_encoder(command, video_encoder)
@@ -6940,6 +6942,24 @@ def _scene_video_render_artifacts(
         review=review,
         render_size=render_size,
     )
+    preset_copy = False
+    if (preset_cache and not transition_render_plan and video_encoder == "x264"
+            and command == "export" and not preview and not review and not render_size):
+        from moviestar.preset_clip_keys import can_copy
+        from moviestar.spatial_clip_store import cache_budget
+
+        if cache_budget() and can_copy(render_plans):
+            # A simultaneous ordinary export replaces scene-renders/export.
+            # Keep cached inputs private until checks and publication finish.
+            if not dry_run:
+                scratch = click.get_current_context().with_resource(
+                    tempfile.TemporaryDirectory(prefix=".preset-", dir=get_project_dir())
+                )
+                work_dir = Path(scratch) / "clips"
+            preset_copy = stream_copy_scenes = True
+            for plan in render_plans:
+                fps = plan["output_fps"]
+                plan["frame_encode_duration"] = round(plan["video_duration"] * fps) / fps
     scene_review = review and stream_copy_scenes
     scene_clip_paths = [
         work_dir / f"scene_{i + 1:04d}.mp4"
@@ -7053,6 +7073,7 @@ def _scene_video_render_artifacts(
         "review": review,
         "scene_review": scene_review,
         "stream_copy_scenes": stream_copy_scenes,
+        "preset_copy": preset_copy,
         "concat_list_path": concat_list_path,
         "work_dir": work_dir,
         "render_plans": render_plans,
@@ -29052,8 +29073,8 @@ def _warn_scene_cache_bypass(receipt: dict | None, *, quiet: bool) -> None:
         return
     messages = {
         "disabled": "Caching is disabled by MOVIESTAR_SCENE_CACHE_BYTES.",
-        "non_spatial_composition": "Caching requires a spatial composition with hard cuts.",
-        "source_export": "Source exports have no scene clips to reuse. Caching requires a spatial composition.",
+        "non_spatial_composition": "Use a hard-cut spatial composition or eligible frame-aligned two-up or picture-in-picture scenes.",
+        "source_export": "Source exports have no scene clips to reuse. Export a spatial composition or eligible presets.",
         "unsupported_mode": "Caching requires a full-length, full-size export.",
         "unsupported_encoder": "Use --video-encoder x264 to enable scene reuse.",
         "unsupported_plan": "Caching requires only spatial scenes with hard cuts and no finishing pass.",
@@ -29144,7 +29165,7 @@ def _export_scene_layout_composition(
         plan["composition_duration"],
         "export",
     )
-    artifacts = _scene_video_render_artifacts(
+    render_options = dict(
         command="export",
         video_encoder=video_encoder,
         project=project,
@@ -29157,6 +29178,30 @@ def _export_scene_layout_composition(
         review=review,
         audio_join_fade=audio_join_fade,
     )
+    artifacts = _scene_video_render_artifacts(
+        **render_options, dry_run=dry_run,
+        preset_cache=(experimental_scene_cache and not fast and loudness_target is None
+                      and not _audio_mix_is_edited(spec)),
+    )
+    cache_receipt = None
+    if artifacts["preset_copy"]:
+        from moviestar.spatial_export_cache import plan_cache
+        cache, cache_receipt = plan_cache(
+            artifacts, project_root=get_project_dir().parent, timeline=None,
+            from_s=0, to_s=None, preview=preview, review=review, render_size=None,
+            needs_finish=False, dry_run=dry_run,
+        )
+        if cache is not None:
+            artifacts["export_cache"] = cache
+        elif not dry_run:
+            # An unverified environment (including missing PyAV) should
+            # keep the ordinary encoding and audio path, too.
+            artifacts = _scene_video_render_artifacts(**render_options)
+        _warn_scene_cache_bypass(cache_receipt, quiet=quiet)
+    elif experimental_scene_cache:
+        cache_receipt = _non_spatial_cache_report(
+            dry_run=dry_run, quiet=quiet, render_plans=render_plans,
+        )
     if (
         loudness_target is not None
         and not any(artifacts["segment_has_audio"])
@@ -29216,10 +29261,8 @@ def _export_scene_layout_composition(
             for transition in artifacts["transition_render_plan"]
         ],
     }
-    if experimental_scene_cache:
-        base_result["scene_cache"] = _non_spatial_cache_report(
-            dry_run=dry_run, quiet=quiet, render_plans=render_plans,
-        )
+    if cache_receipt is not None:
+        base_result["scene_cache"] = cache_receipt
     if artifacts["audio_dropped_note"] is not None:
         base_result["audio_dropped_note"] = artifacts["audio_dropped_note"]
     _add_audio_join_fade_result(base_result, audio_join_fade)
@@ -29391,20 +29434,34 @@ def _export_scene_layout_composition(
         )
     start_time = time.time()
     try:
-        ffmpeg_cmd = _render_scene_video_artifacts(
-            artifacts=artifacts,
-            abs_output=abs_output,
-            preview=preview,
-            audio_join_fade=audio_join_fade,
-            quiet=quiet,
-        )
+        with ExitStack() as stack:
+            cache = artifacts.get("export_cache")
+            destination = abs_output
+            if cache is not None:
+                # Only replace an existing movie after checking every input
+                # again. Keep staging on the destination filesystem.
+                directory = stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix=".moviestar-export-", dir=output_parent,
+                ))
+                destination = os.path.join(directory, os.path.basename(abs_output))
+            ffmpeg_cmd = _render_scene_video_artifacts(
+                artifacts=artifacts, abs_output=destination, preview=preview,
+                audio_join_fade=audio_join_fade, quiet=quiet,
+            )
+            if cache is not None:
+                from moviestar.spatial_clip_store import verify_assembled_video
+                verify_assembled_video(destination, cache.clips)
+                base_result["scene_cache"] = cache.finish()
+                _warn_scene_cache_bypass(base_result["scene_cache"], quiet=quiet)
+                os.replace(destination, abs_output)
+                ffmpeg_cmd = [*ffmpeg_cmd[:-1], abs_output]
     except FFmpegNotFoundError as exc:
         _error_exit("export", str(exc))
     except FileNotFoundError as exc:
         _error_exit("export", str(exc))
     except FFmpegCapabilityError as exc:
         _ffmpeg_capability_error_exit("export", exc, "Render failed")
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         _error_exit("export", f"Render failed: {exc}")
     elapsed = time.time() - start_time
     if not quiet:
@@ -29642,6 +29699,7 @@ def _export_composition(
     help="Full local x264 spatial exports with hard cuts reuse verified video clips by default. "
     "Use --no-scene-cache to skip reads and writes for this export. "
     "Set MOVIESTAR_SCENE_CACHE_BYTES=0 to disable reuse across exports. "
+    "Opt into preset reuse on aligned two-up and picture-in-picture scenes with --experimental-scene-cache. "
     "Use --experimental-scene-cache with --dry-run to see why an export would bypass reuse. "
     "Private clips use up to 2 GiB per workspace under moviestar/.cache/ by default. "
     "Use clean --scene-cache to inspect or remove clips.",

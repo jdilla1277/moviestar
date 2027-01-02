@@ -1065,14 +1065,31 @@ than x264 bypass reuse. A zero budget takes precedence and reports `disabled`.
 Automatic reuse does not apply to preview, review, watch, source, preset
 or Cloud exports.
 
-The older `--experimental-scene-cache` flag still requests an explicit report
-on every local export route. Use it with `--dry-run` to diagnose eligibility.
-For example, a preset-only `scenes set` project can have hard cuts and use
-x264 while still taking the preset renderer. Its explicit dry run reports
+### Try reuse on two-up and picture-in-picture presets
 
-```json
-{"scene_cache": {"status": "would_bypass", "reason": "non_spatial_composition"}}
+For a local preset project, request reuse on both the first export and the
+revision. Check eligibility before rendering with the first command below.
+
+```sh
+moviestar export --experimental-scene-cache --dry-run --out first.mp4
+moviestar export --experimental-scene-cache --out first.mp4
+# Edit a title, then export again.
+moviestar export --experimental-scene-cache --out revised.mp4
 ```
+
+This experiment requires at least two clips, all using two-up or
+picture-in-picture layouts, with hard cuts on output frames. Use a full-size
+x264 export without animated cameras, spoken-word highlighting, audio mix
+edits, mastering or `--fast`. The local clip verifier needs PyAV (included
+in the spatial extra). Preset rendering does not launch a browser.
+
+The first export encodes silent clips and joins their video directly.
+The next export can reuse unchanged clips, including after a title edit.
+A title spanning a cut affects both clips. Audio is assembled from the
+original sources every time. The encoding and audio paths differ from an
+ordinary export, so the files can differ in size, pixels and audio samples.
+Omit the flag to keep the ordinary preset path. Unsupported preset plans
+report `non_spatial_composition` when explicitly requested.
 
 With that flag, a source export reports `source_export` and zero intermediate
 clips. Explicit requests warn on stderr for bypasses unless you use `--quiet`
