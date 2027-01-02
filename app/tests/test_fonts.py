@@ -27,7 +27,21 @@ class TestBundledFonts:
         font_dir = bundled_font_dir()
         assert (font_dir / "Inter-Regular.ttf").is_file()
         assert (font_dir / "Inter-Bold.ttf").is_file()
+        assert (font_dir / "DMSerifDisplay-Regular.ttf").is_file()
         assert (font_dir / "OFL-LICENSE.txt").is_file()
+        assert (font_dir / "DMSerifDisplay-OFL.txt").is_file()
+
+    def test_dm_serif_display_resolves_bundled_for_normal_and_bold(self):
+        normal = resolve_font("DM Serif Display", "normal")
+        bold = resolve_font("dm serif display", "bold")
+        for resolved in (normal, bold):
+            assert resolved["source"] == "bundled"
+            assert resolved["family"] == "DM Serif Display"
+            assert resolved["font_family"] == "DM Serif Display"
+            assert resolved["ass_family"] == "DM Serif Display"
+            assert resolved["weight"] == "normal"
+            assert Path(resolved["path"]).name == "DMSerifDisplay-Regular.ttf"
+            assert Path(resolved["path"]).is_file()
 
     def test_default_family_resolves_bundled(self):
         font = resolve_font("Inter", "bold")

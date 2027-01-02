@@ -12390,23 +12390,39 @@ class TestOverlays:
         assert "overlays dump" not in result.stdout
         assert "overlays set" not in result.stdout
 
-    def test_rules_add_rejects_mismatched_phrase_cardinality_structurally(
+    def test_rules_add_accepts_n_to_m_replace_and_rejects_empty_side_structurally(
         self, runner, test_video, loaded_project
     ):
         loaded_project(test_video)
+        added = runner.invoke(
+            cli,
+            [
+                "captions", "rules", "add",
+                "--replace", "pop up wall to grids=pop-up VoltaGrids",
+            ],
+        )
+        assert added.exit_code == 0, added.stdout
+        added_data = json.loads(added.stdout)
+        assert added_data["rule"] == {
+            "id": "caption_rule_0001",
+            "type": "replace",
+            "match": ["pop", "up", "wall", "to", "grids"],
+            "replacement": "pop-up VoltaGrids",
+        }
+
         result = runner.invoke(
             cli,
             [
                 "captions", "rules", "add",
-                "--replace", "one two=three four five",
+                "--replace", "one two=",
             ],
         )
         assert result.exit_code == 1
         data = json.loads(result.stdout)
         assert data["command"] == "captions rules add"
-        assert "same number of tokens" in data["error"]
+        assert "MATCH=REPLACEMENT" in data["error"]
         assert data["supported_forms"] == {
-            "replace": "N tokens to N tokens",
+            "replace": "N tokens to M tokens (N >= 1, M >= 1)",
             "merge": "N tokens to 1 token (N >= 2)",
             "split": "1 token to N tokens (N >= 2)",
         }

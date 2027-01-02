@@ -107,9 +107,46 @@ class TestCaptionRules:
         with pytest.raises(ValueError, match="one token into two or more"):
             parse_caption_rule_expression(expression, "split")
 
-    def test_rejects_phrase_replacement_with_different_cardinality(self):
-        with pytest.raises(ValueError, match="same number of tokens"):
-            parse_caption_rule_expression("one two=three four five", "replace")
+    def test_parses_n_to_m_phrase_replacement_and_marks_interpolated_timing(self):
+        rule = parse_caption_rule_expression(
+            "pop up wall to grids=pop-up VoltaGrids", "replace"
+        )
+        assert rule == {
+            "type": "replace",
+            "match": ["pop", "up", "wall", "to", "grids"],
+            "replacement": "pop-up VoltaGrids",
+        }
+        words = [
+            {**_word("Deploying", 0.0, 0.4), "source": "s1", "timing_verified": True},
+            {**_word("pop", 0.4, 0.55), "source": "s1", "timing_verified": True},
+            {**_word("up", 0.55, 0.70), "source": "s1", "timing_verified": True},
+            {**_word("wall", 0.70, 0.85), "source": "s1", "timing_verified": True},
+            {**_word("to", 0.85, 0.95), "source": "s1", "timing_verified": True},
+            {**_word("grids,", 0.95, 1.20), "source": "s1", "timing_verified": True},
+            {**_word("today.", 1.20, 1.60), "source": "s1", "timing_verified": True},
+        ]
+        transformed, report = apply_caption_rules(
+            words, [{"id": "caption_rule_0001", **rule}]
+        )
+        assert [w["text"] for w in transformed] == [
+            "Deploying",
+            "pop-up",
+            "VoltaGrids,",
+            "today.",
+        ]
+        assert [w["timing_verified"] for w in transformed] == [
+            True,
+            False,
+            False,
+            True,
+        ]
+        assert transformed[1]["timing_source"] == "rule_interpolated"
+        assert transformed[2]["timing_source"] == "rule_interpolated"
+        assert transformed[1]["start_s"] == pytest.approx(0.4)
+        assert transformed[1]["end_s"] == pytest.approx(0.8)
+        assert transformed[2]["start_s"] == pytest.approx(0.8)
+        assert transformed[2]["end_s"] == pytest.approx(1.2)
+        assert report["applications_count"] == 1
 
     def test_merge_replaces_tokens_and_spans_their_timing(self):
         words = [

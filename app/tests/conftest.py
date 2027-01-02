@@ -451,6 +451,8 @@ def inject_synthetic_transcript(
     tmp_path: Path,
     words: list[dict],
     segments: list[dict],
+    *,
+    source_id: str | None = None,
 ) -> None:
     """Write a hand-crafted transcript into an already-loaded project.
 
@@ -468,7 +470,11 @@ def inject_synthetic_transcript(
     project_dir = tmp_path / "moviestar"
     project_path = project_dir / "project.json"
     project = json.loads(project_path.read_text())
-    source = project["sources"][0]
+    source = (
+        next(s for s in project["sources"] if s["id"] == source_id)
+        if source_id is not None
+        else project["sources"][0]
+    )
     source_id = source["id"]
 
     transcript = {

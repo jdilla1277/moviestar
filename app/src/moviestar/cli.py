@@ -232,6 +232,7 @@ from moviestar.fonts import (
     add_font,
     default_font_scope,
     list_managed_fonts,
+    normalize_weight,
     project_font_dir,
     resolve_font,
     user_font_dir,
@@ -2511,6 +2512,46 @@ def _freeze_caption_recipe(
     return frozen
 
 
+def _effective_caption_rules(project: dict, recipe: dict | None = None) -> list[dict]:
+    """Combine project-level ``caption_rules`` with optional recipe-scoped
+    ``recipe["rules"]`` (deduplicating by rule ``id`` in order)."""
+    project_rules = list(project.get("caption_rules") or [])
+    recipe_rules = list((recipe or {}).get("rules") or [])
+    if not recipe_rules:
+        return project_rules
+    if not project_rules:
+        return recipe_rules
+    seen_ids = {
+        rule["id"]
+        for rule in project_rules
+        if isinstance(rule, dict) and "id" in rule
+    }
+    return project_rules + [
+        rule
+        for rule in recipe_rules
+        if isinstance(rule, dict) and rule.get("id") not in seen_ids
+    ]
+
+
+def _source_transcript_sha256(
+    project: dict, source_id: str | None, *, project_dir: Path | None = None
+) -> str | None:
+    if not source_id:
+        return None
+    source = next(
+        (s for s in project.get("sources", []) if s.get("id") == source_id),
+        None,
+    )
+    info = (source or {}).get("transcript")
+    if not info or not info.get("path"):
+        return None
+    try:
+        base = project_dir or get_project_dir()
+        return hashlib.sha256((base / info["path"]).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def _caption_cache_fingerprint(
     project: dict, spec: dict, recipe: dict
 ) -> str:
@@ -2542,6 +2583,12 @@ def _caption_cache_fingerprint(
         transcript_sources = {source["id"] for source in project["sources"]}
     if recipe.get("source") is not None:
         transcript_sources = {recipe["source"]}
+    explicit_bindings = recipe.get("transcripts")
+    if isinstance(explicit_bindings, dict):
+        bound_ids = {
+            sid for sid, ref in explicit_bindings.items() if ref is not None
+        }
+        transcript_sources = transcript_sources & bound_ids
     transcript_pins = []
     for source in project["sources"]:
         if source["id"] not in transcript_sources:
@@ -2567,7 +2614,7 @@ def _caption_cache_fingerprint(
             for key, value in recipe.items()
             if key != "cache_fingerprint"
         },
-        "rules": project.get("caption_rules", []),
+        "rules": _effective_caption_rules(project, recipe),
     }
     return hashlib.sha1(
         json.dumps(payload, sort_keys=True, default=str).encode()
@@ -21242,12 +21289,18 @@ def _overlay_style_envelope(
             resolved["stroke_width"], "-moviestar-stroke"
         )
     try:
-        resolve_font(
+        resolved_font = resolve_font(
             resolved.get("font_family", "Inter"),
             resolved.get("font_weight", "normal"),
         )
     except FontResolutionError as exc:
         raise ValueError(str(exc)) from exc
+    if resolved_font["source"] == "bundled":
+        resolved["font_family"] = resolved_font["family"]
+        if resolved_font["weight"] != normalize_weight(
+            resolved.get("font_weight", "normal")
+        ):
+            resolved["font_weight"] = resolved_font["weight"]
     if highlight_color is not None:
         resolved["highlight_color"] = highlight_color
     validate_style_colors(resolved)
@@ -21736,6 +21789,16 @@ def _overlay_view(record: dict) -> dict:
                 **(
                     {"source": token["source"]}
                     if token.get("source") is not None
+                    else {}
+                ),
+                **(
+                    {"timing_verified": bool(token["timing_verified"])}
+                    if "timing_verified" in token
+                    else {}
+                ),
+                **(
+                    {"timing_source": token["timing_source"]}
+                    if token.get("timing_source") is not None
                     else {}
                 ),
             }
@@ -23429,10 +23492,14 @@ def _caption_token_anchor(
             "Re-run 'moviestar captions generate' once to refresh the "
             "track, then retry.",
         )
+    from moviestar.captions import normalize_anchor_word
+
+    sid = token.get("source") or cue.get("source")
     return {
-        "source": token.get("source") or cue.get("source"),
+        "source": sid,
         "source_time_s": round(parse_timecode(source_from), 3),
         "word": token["text"],
+        "expected_word": normalize_anchor_word(token["text"]),
     }
 
 
@@ -23599,10 +23666,12 @@ def captions_break(
             f"Remove it with 'moviestar captions break --remove "
             f"{existing['id']}' if you want the boundary gone.",
         )
+    sha = _source_transcript_sha256(project, anchor["source"])
     edit = {
         "id": _next_caption_edit_id(recipe),
         "op": "break",
         **anchor,
+        **({"transcript_sha256": sha} if sha is not None else {}),
     }
     original_from = parse_timecode(target["from"])
     original_to = parse_timecode(target["to"])
@@ -23743,8 +23812,17 @@ def captions_join(
                 "Run 'moviestar captions dump' to see each cue's text — "
                 "--after-word matches the earlier cue's final word.",
             )
+    from moviestar.captions import _join_boundary_conflict
+
     merged_text = f"{left['text']} {right['text']}"
     merged_span = parse_timecode(right["to"]) - parse_timecode(left["from"])
+    boundary = _join_boundary_conflict(left, right)
+    if boundary is not None:
+        _error_exit_with_hint(
+            command,
+            f"Joining these cues would cross a {boundary} boundary.",
+            "Keep separate caption cues per source, scene, and speaker.",
+        )
     if len(merged_text) > 42 or merged_span > 3.5:
         _error_exit_with_hint(
             command,
@@ -23775,10 +23853,12 @@ def captions_join(
             f"Remove it with 'moviestar captions join --remove "
             f"{existing['id']}' if you want the cues split again.",
         )
+    sha = _source_transcript_sha256(project, anchor["source"])
     edit = {
         "id": _next_caption_edit_id(recipe),
         "op": "join",
         **anchor,
+        **({"transcript_sha256": sha} if sha is not None else {}),
     }
     boundary_s = parse_timecode(left["to"])
     _new_spec, records = _persist_caption_edits(
@@ -23937,20 +24017,39 @@ def captions_suppress(
             )
             + ".",
         )
-    spans = [
-        {
-            "source": source,
-            "from_s": round(min(t for t, _w in hits) - 0.005, 3),
-            "to_s": round(max(t for t, _w in hits) + 0.005, 3),
-        }
-        for source, hits in sorted(covered.items())
-    ]
+    from moviestar.captions import normalize_anchor_word
+
+    spans = []
+    all_expected_words: list[str] = []
+    primary_sha: str | None = None
+    for source, hits in sorted(covered.items()):
+        lo_s = round(min(t for t, _w in hits) - 0.005, 3)
+        hi_s = round(max(t for t, _w in hits) + 0.005, 3)
+        raw_items = _transcript_items_for_source(project, source, command)
+        raw_expected = [
+            normalize_anchor_word(w["text"])
+            for w in raw_items["words"]
+            if lo_s <= float(w["start_s"]) <= hi_s
+        ]
+        all_expected_words.extend(raw_expected)
+        if primary_sha is None:
+            primary_sha = _source_transcript_sha256(project, source)
+        spans.append(
+            {
+                "source": source,
+                "from_s": lo_s,
+                "to_s": hi_s,
+                **({"expected_words": raw_expected} if raw_expected else {}),
+            }
+        )
     words = [w for _source, hits in sorted(covered.items()) for _t, w in hits]
     edit = {
         "id": _next_caption_edit_id(recipe),
         "op": "suppress",
         "spans": spans,
         "words": words,
+        **({"expected_words": all_expected_words} if all_expected_words else {}),
+        **({"transcript_sha256": primary_sha} if primary_sha is not None else {}),
     }
     _new_spec, records = _persist_caption_edits(
         project, spec, recipe, [*recipe.get("edits", []), edit], command
@@ -24416,13 +24515,17 @@ def caption_rules(ctx: click.Context) -> None:
     Generate and add report per-rule counts and warn when a rule
     matched nothing.
 
-    Split rules divide the source and result spans into equal timing
-    slices. Their children have distinct anchors for break/join edits,
-    while suppressing any child suppresses its whole source token.
+    Same-cardinality ``--replace`` rules (`N == M`) keep each matched word's
+    timing and provenance; ``N != M`` replacements with ``M >= 2`` (and
+    ``--split`` rules) divide the matched span into equal timing slices marked
+    ``timing_verified: false``. Interpolated children have distinct anchors for
+    break/join edits, while suppressing any child suppresses its whole source
+    token.
 
     \b
     Examples:
       moviestar captions rules add --replace 'Worse with OpenClaw=works with OpenClaw'
+      moviestar captions rules add --replace 'pop up wall to grids=pop-up VoltaGrids'
       moviestar captions rules add --merge 'ground -truthing=ground-truthing'
       moviestar captions rules add --split 'code=coding agent'
     """
@@ -24438,16 +24541,20 @@ def caption_rules(ctx: click.Context) -> None:
                     "moviestar captions rules add --replace 'wrong=right'",
                     "moviestar captions rules add --replace 'Worse with "
                     "OpenClaw=works with OpenClaw'",
+                    "moviestar captions rules add --replace 'pop up wall to "
+                    "grids=pop-up VoltaGrids'",
                     "moviestar captions rules add --split 'code=coding agent'",
                     "moviestar captions rules list",
                     "moviestar captions rules remove <rule-id>",
                 ],
                 "hint": (
                     "Use --merge for an exact multi-token sequence that should "
-                    "become one timed token, or --replace for an exact "
-                    "same-cardinality N-to-N phrase substitution. Each "
-                    "replacement word keeps its matched word's timing and "
-                    "provenance. Use --split to expand one token; its source "
+                    "become one timed token, or --replace for an exact N-to-M "
+                    "phrase substitution (same-cardinality N-to-N replacements "
+                    "keep each matched word's timing and provenance; N-to-M "
+                    "replacements with M >= 2 divide the matched span into "
+                    "equal timing slices marked timing_verified: false). "
+                    "Use --split to expand one token; its source "
                     "and result spans are divided into equal timing slices. "
                     "Split children have distinct break/join anchors; "
                     "suppression remains atomic to the whole source token. "
@@ -24644,7 +24751,7 @@ def caption_rules_list() -> None:
     "replace_expression",
     default=None,
     help=(
-        "Exact same-cardinality substitution as "
+        "Exact N-to-M word or phrase substitution as "
         "'WRONG PHRASE=RIGHT PHRASE'."
     ),
 )
@@ -24659,7 +24766,13 @@ def caption_rules_add(
     replace_expression: str | None,
     split_expression: str | None,
 ) -> None:
-    """Add one persistent exact-match caption correction."""
+    """Add one persistent exact-match caption correction.
+
+    Same-cardinality ``--replace`` rules (`N == M`) preserve each matched
+    word's timing and provenance; ``N != M`` phrase replacements with ``M >= 2``
+    divide the matched span into equal timing slices marked
+    ``timing_verified: false``.
+    """
     provided = [
         ("merge", merge),
         ("replace", replace_expression),
@@ -24682,11 +24795,11 @@ def caption_rules_add(
         _error_exit_with_hint(
             "captions rules add",
             str(exc),
-            "Use --replace 'A B C=X Y Z' for same-cardinality N-to-N "
+            "Use --replace 'WRONG PHRASE=RIGHT PHRASE' for N-to-M phrase "
             "substitutions, --merge 'A B=AB' for N-to-1 corrections, or "
             "--split 'A=B C' for 1-to-N corrections.",
             supported_forms={
-                "replace": "N tokens to N tokens",
+                "replace": "N tokens to M tokens (N >= 1, M >= 1)",
                 "merge": "N tokens to 1 token (N >= 2)",
                 "split": "1 token to N tokens (N >= 2)",
             },
@@ -24968,6 +25081,26 @@ def _transcript_items_for_source(
             "start_s": w["start"]["seconds"],
             "end_s": w["end"]["seconds"],
             "speaker": w.get("speaker"),
+            "timing_verified": bool(
+                w["timing_verified"]
+                if "timing_verified" in w
+                else (
+                    data["word_timing_verified"]
+                    if data.get("word_timing_verified") is not None
+                    else (
+                        (
+                            data.get("backend") == "faster-whisper"
+                            and not data.get("captions")
+                        )
+                        or data.get("timing_provenance") == "recognized"
+                    )
+                )
+            ),
+            **(
+                {"timing_source": w["timing_source"]}
+                if w.get("timing_source") is not None
+                else {}
+            ),
         }
         for w in data.get("words", [])
         if w.get("text")
@@ -25098,6 +25231,16 @@ def _caption_records_from_cues(
                         if token.get("source_token_start_s") is not None
                         else {}
                     ),
+                    **(
+                        {"timing_verified": bool(token["timing_verified"])}
+                        if "timing_verified" in token
+                        else {}
+                    ),
+                    **(
+                        {"timing_source": token["timing_source"]}
+                        if token.get("timing_source") is not None
+                        else {}
+                    ),
                 }
                 for token in cue["tokens"]
             ]
@@ -25149,12 +25292,51 @@ def _derive_caption_records(
     if range_spec.get("to") is not None:
         range_to = parse_timecode(range_spec["to"])
 
-    caption_rule_values = project.get("caption_rules", [])
+    caption_rule_values = _effective_caption_rules(project, recipe)
+    try:
+        validate_caption_rules(
+            caption_rule_values,
+            where="recipe.rules" if recipe.get("rules") else "project.caption_rules",
+        )
+    except ValueError as exc:
+        _error_exit(command, str(exc))
+
+    explicit_bindings = recipe.get("transcripts")
+    known_source_ids = {s["id"] for s in project.get("sources") or []}
+    bound_source_ids: set[str] | None = None
+    if isinstance(explicit_bindings, dict):
+        unknown_bound = sorted(set(explicit_bindings) - known_source_ids)
+        if unknown_bound:
+            _error_exit(
+                command,
+                f"Unknown source(s) in recipe transcripts binding: "
+                f"{', '.join(unknown_bound)}. Available: "
+                f"{', '.join(sorted(known_source_ids))}.",
+            )
+        bound_source_ids = {
+            sid for sid, ref in explicit_bindings.items() if ref is not None
+        }
+        if not bound_source_ids and not allow_empty:
+            _error_exit(
+                command,
+                "At least one project video source must be bound to a transcript.",
+            )
+
+    effective_source_filter = recipe.get("source")
+    if (
+        effective_source_filter is None
+        and spec.get("composition") is None
+        and bound_source_ids is not None
+        and len(project.get("sources") or []) == 1
+        and project["sources"][0]["id"] in bound_source_ids
+    ):
+        effective_source_filter = project["sources"][0]["id"]
+
     windows, notes, source_rule, warnings = _caption_audio_windows(
         project=project,
         spec=spec,
         command=command,
-        source_filter=recipe.get("source"),
+        source_filter=effective_source_filter,
     )
     if not windows and not allow_empty:
         _error_exit_with_hint(
@@ -25164,6 +25346,18 @@ def _derive_caption_records(
             "Check audio routing with 'moviestar status', or pass "
             "--source <id> to pick the transcript explicitly.",
         )
+
+    unbound_routed_sources: list[str] = []
+    if bound_source_ids is not None:
+        unbound_routed_sources = sorted(
+            {w["source"] for w in windows if w["source"] not in bound_source_ids}
+        )
+        windows = [w for w in windows if w["source"] in bound_source_ids]
+        for unbound_sid in unbound_routed_sources:
+            notes.append(
+                f"Source '{unbound_sid}' has no bound transcript; its audio "
+                "windows emit zero captions."
+            )
 
     needed_sources = sorted({window["source"] for window in windows})
     transcripts = {
@@ -25232,7 +25426,13 @@ def _derive_caption_records(
     )
     cues.sort(key=lambda cue: (cue["from_s"], cue["to_s"]))
     cues = rebalance_orphan_cues(cues)
-    cues = apply_join_edits(apply_break_edits(cues, recipe_edits), recipe_edits)
+    from moviestar.captions import apply_break_edits_with_report
+
+    cues, _break_report, break_warnings = apply_break_edits_with_report(
+        cues, recipe_edits
+    )
+    cues = apply_join_edits(cues, recipe_edits)
+    warnings.extend(break_warnings)
     cues.sort(key=lambda cue: (cue["from_s"], cue["to_s"]))
     if not cues and not allow_empty:
         _error_exit_with_hint(
@@ -25281,6 +25481,7 @@ def _derive_caption_records(
         "warnings": warnings,
         "source_rule": source_rule,
         "needed_sources": needed_sources,
+        "unbound_sources": unbound_routed_sources,
         "cues": cues,
         "cue_rules": cue_rules,
         "caption_rules_report": caption_rules_report,
@@ -25502,7 +25703,8 @@ def captions_generate(
     caption_rules_report = meta["caption_rules_report"]
     warnings.extend(
         _caption_rule_unmatched_warnings(
-            caption_rule_values, caption_rules_report["unmatched_rule_ids"]
+            _effective_caption_rules(project, recipe),
+            caption_rules_report["unmatched_rule_ids"],
         )
     )
     unmapped = meta["unmapped"]

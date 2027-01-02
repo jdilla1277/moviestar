@@ -733,7 +733,9 @@
             "properties": {
               "text": { "type": "string" },
               "from": { "$ref": "#/$defs/timecode" },
-              "to": { "$ref": "#/$defs/timecode" }
+              "to": { "$ref": "#/$defs/timecode" },
+              "timing_verified": { "type": "boolean" },
+              "timing_source": { "type": "string" }
             }
           }
         }

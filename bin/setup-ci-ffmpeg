@@ -18,6 +18,7 @@ from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
+UBUNTU_SOURCES = Path("/etc/apt/sources.list.d/ubuntu.sources")
 FILTERS = {
     "drawtext", "ass", "subtitles", "concat", "overlay", "xfade", "aresample", "atempo",
 }
@@ -113,6 +114,16 @@ Dialogue: 0,0:00:00.00,0:00:00.25,Default,,0,0,0,,CI
     print("FFmpeg filters, encoders, and generated-media smoke check passed.", flush=True)
 
 
+def ubuntu_index_options():
+    # The hosted runner also registers unrelated repositories (e.g. Microsoft).
+    # Their rate limits must not block FFmpeg. Scope this invocation only and
+    # preserve other indexes for subsequent steps on the runner.
+    if not UBUNTU_SOURCES.is_file():
+        return []
+    return ["-o", f"Dir::Etc::sourcelist={UBUNTU_SOURCES}", "-o", "Dir::Etc::sourceparts=-",
+            "-o", "APT::Get::List-Cleanup=false"]
+
+
 def verify_cached_archives(runner, cache):
     # APT can accept an existing archive on size alone. A restored cache is
     # only a download hint: check SHA256 against freshly authenticated indexes
@@ -133,7 +144,7 @@ def verify_cached_archives(runner, cache):
     expected = {}
     if packages:
         try:
-            metadata = runner.run(["apt-cache", "show", *packages])
+            metadata = runner.run(["apt-cache", "show", *ubuntu_index_options(), *packages])
             for paragraph in metadata.split("\n\n"):
                 fields = dict(
                     line.split(": ", 1) for line in paragraph.splitlines()
@@ -231,7 +242,7 @@ def main(argv=None):
                 raise RuntimeError(str(exc)) from exc
             print(f"Preinstalled FFmpeg is unavailable or unsuitable: {exc}", flush=True)
         print("Installing Ubuntu's FFmpeg package with bounded apt waits (update 45s, install 120s).", flush=True)
-        apt = ["apt-get", "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=15",
+        apt = ["apt-get", *ubuntu_index_options(), "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=15",
                "-o", "Acquire::https::Timeout=15", "-o", "DPkg::Lock::Timeout=15"]
         if args.apt_cache is not None:
             cache = args.apt_cache.resolve()
