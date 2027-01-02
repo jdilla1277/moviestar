@@ -32,6 +32,11 @@
       "license": "Apache-2.0 OR BSD-3-Clause",
       "evidence": "https://github.com/pyca/cryptography/blob/main/LICENSE"
     },
+    "httpx2": {
+      "metadata_sha256": "7a7cb987b7b5304b16fbd5c59cd5e19c3c566457e5a1631d3062fe6b26e8594c",
+      "license": "BSD-3-Clause AND MIT",
+      "evidence": "https://github.com/pydantic/httpx2/blob/main/LICENSE.md"
+    },
     "numpy": {
       "metadata_sha256": "ceec730a7e7641cc0d16bca8dd083d729dcd726c10ae8e4aa10376fbc2ef8136",
       "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",

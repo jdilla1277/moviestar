@@ -1,10 +1,11 @@
 """Font resolution for the overlay renderer.
 
-Moviestar bundles Inter (SIL OFL 1.1 — see fonts/OFL-LICENSE.txt) so the
-built-in style presets render identically on every machine. Any other
-family resolves against system fonts; a family that can't be found is a
-structured failure, never a silent substitution — exported video must
-not quietly change its look between machines.
+Moviestar bundles Inter (SIL OFL 1.1 — see fonts/OFL-LICENSE.txt) and
+DM Serif Display (SIL OFL 1.1 — see fonts/DMSerifDisplay-OFL.txt) so built-in
+styles render identically on every machine. Any other family resolves against
+system fonts; a family that can't be found is a structured failure, never a
+silent substitution — exported video must not quietly change its look between
+machines.
 """
 
 from __future__ import annotations
@@ -24,10 +25,17 @@ class FontResolutionError(Exception):
 
 DEFAULT_FONT_FAMILY = "Inter"
 
-_BUNDLED_FILES = {
-    "bold": "Inter-Bold.ttf",
-    "normal": "Inter-Regular.ttf",
+_BUNDLED_FAMILIES: dict[str, dict[str, str]] = {
+    DEFAULT_FONT_FAMILY: {
+        "bold": "Inter-Bold.ttf",
+        "normal": "Inter-Regular.ttf",
+    },
+    "DM Serif Display": {
+        "normal": "DMSerifDisplay-Regular.ttf",
+    },
 }
+
+_BUNDLED_FILES = _BUNDLED_FAMILIES[DEFAULT_FONT_FAMILY]
 
 _FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
 _MANIFEST_FILE = "fonts.json"
@@ -292,13 +300,14 @@ def _managed_font_entries(project_dir: Path | None = None) -> list[dict]:
 def list_managed_fonts() -> list[dict]:
     bundled = [
         {
-            "family": DEFAULT_FONT_FAMILY,
-            "font_family": DEFAULT_FONT_FAMILY,
+            "family": family,
+            "font_family": family,
             "weight": weight,
             "path": str(bundled_font_dir() / filename),
             "source": "bundled",
         }
-        for weight, filename in _BUNDLED_FILES.items()
+        for family, faces in _BUNDLED_FAMILIES.items()
+        for weight, filename in faces.items()
     ]
     return sorted(
         bundled + _managed_font_entries(),
@@ -376,18 +385,19 @@ def resolve_font(family: str, weight: object = "normal", *, project_dir: Path | 
     silently.
     """
     face = normalize_weight(weight)
-    if _normalize_family(family) == _normalize_family(DEFAULT_FONT_FAMILY):
-        path = bundled_font_dir() / _BUNDLED_FILES[face]
-        return {
-            "family": DEFAULT_FONT_FAMILY,
-            "font_family": DEFAULT_FONT_FAMILY,
-            "ass_family": DEFAULT_FONT_FAMILY,
-            "weight": face,
-            "path": str(path),
-            "source": "bundled",
-        }
-
     wanted = _normalize_family(family)
+    for bundled_family, faces in _BUNDLED_FAMILIES.items():
+        if wanted == _normalize_family(bundled_family):
+            resolved_face = face if face in faces else next(iter(faces))
+            path = bundled_font_dir() / faces[resolved_face]
+            return {
+                "family": bundled_family,
+                "font_family": bundled_family,
+                "ass_family": bundled_family,
+                "weight": resolved_face,
+                "path": str(path),
+                "source": "bundled",
+            }
     managed = [
         entry
         for entry in _managed_font_entries(project_dir)

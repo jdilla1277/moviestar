@@ -28,6 +28,8 @@ class TestBundledFonts:
         assert (font_dir / "Inter-Regular.ttf").is_file()
         assert (font_dir / "Inter-Bold.ttf").is_file()
         assert (font_dir / "OFL-LICENSE.txt").is_file()
+        assert (font_dir / "DMSerifDisplay-Regular.ttf").is_file()
+        assert (font_dir / "DMSerifDisplay-OFL.txt").is_file()
 
     def test_default_family_resolves_bundled(self):
         font = resolve_font("Inter", "bold")
@@ -37,9 +39,30 @@ class TestBundledFonts:
         assert Path(font["path"]).name == "Inter-Bold.ttf"
         assert Path(font["path"]).is_file()
 
+    def test_dm_serif_display_resolves_bundled(self):
+        normal = resolve_font("DM Serif Display", "normal")
+        assert normal["source"] == "bundled"
+        assert normal["family"] == "DM Serif Display"
+        assert normal["weight"] == "normal"
+        assert Path(normal["path"]).name == "DMSerifDisplay-Regular.ttf"
+        assert Path(normal["path"]).is_file()
+
+        bold = resolve_font("dm serif display", "bold")
+        assert bold["source"] == "bundled"
+        assert bold["family"] == "DM Serif Display"
+        assert bold["weight"] == "normal"
+        assert Path(bold["path"]).name == "DMSerifDisplay-Regular.ttf"
+
+        listed = list_managed_fonts()
+        assert any(
+            item["family"] == "DM Serif Display" and item["source"] == "bundled"
+            for item in listed
+        )
+
     def test_family_match_ignores_case_and_spacing(self):
         assert resolve_font("inter")["source"] == "bundled"
         assert resolve_font(" INTER ")["source"] == "bundled"
+        assert resolve_font(" dm serif display ")["source"] == "bundled"
 
     def test_normal_weight_resolves_regular_file(self):
         font = resolve_font("Inter", "normal")

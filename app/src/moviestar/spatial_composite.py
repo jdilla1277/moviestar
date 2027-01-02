@@ -183,8 +183,9 @@ def _place_fractional_video(source, rect, width, height, *, _subslice=None, _scr
     integer bounding box. Map pixel centers through the original rectangle,
     clamping outside centers to the edge texel as Chrome does. Cropping to the
     canvas therefore cannot change sampling phase. Intermediate arrays remain
-    bounded to a cache-resident row block using exact 7-bit fixed-point uint16
-    separable bilinear interpolation (max 255 * 128 + 64 = 32704 <= 65535).
+    bounded to a cache-resident row block using float32 separable bilinear
+    interpolation while keeping gathers uint8-to-uint8 for NumPy 1.24+
+    safe-casting compatibility.
     """
     x, y = rect['x'], rect['y']
     left, top = max(0, floor(x)), max(0, floor(y))
@@ -211,14 +212,12 @@ def _place_fractional_video(source, rect, width, height, *, _subslice=None, _scr
     x1 = np.minimum(x0 + 1, source.width - 1)
     x_min, x_max = int(x0[0]), int(x1[-1]) + 1
     lx0, lx1 = x0 - x_min, x1 - x_min
-    wx = np.rint((sx - x0) * 128.0).astype(np.uint16)[None, :, None]
-    wx0 = np.uint16(128) - wx
+    wx = (sx - x0).astype(np.float32)[None, :, None]
     sy = np.clip((np.arange(nt, nb) + .5 - y) * source.height / rect['height'] - .5,
                  0, source.height - 1)
     y0 = np.floor(sy).astype(np.intp)
     y1 = np.minimum(y0 + 1, source.height - 1)
-    wy = np.rint((sy - y0) * 128.0).astype(np.uint16)[:, None, None]
-    wy0 = np.uint16(128) - wy
+    wy = (sy - y0).astype(np.float32)[:, None, None]
     if _scratch is not None:
         placed = _scratch.placed_frame(_slot, pw, ph)
     else:
@@ -226,10 +225,10 @@ def _place_fractional_video(source, rect, width, height, *, _subslice=None, _scr
         np.frombuffer(placed.planes[0], dtype=np.uint8).fill(0)
     target = np.frombuffer(placed.planes[0], dtype=np.uint8).reshape(ph, placed.planes[0].line_size)
     chunk_rows = 64
-    v_buf = np.empty((min(chunk_rows, ph), pw, 3), dtype=np.uint16)
-    v_tmp = np.empty((min(chunk_rows, ph), pw, 3), dtype=np.uint16)
+    v_buf = np.empty((min(chunk_rows, ph), pw, 3), dtype=np.float32)
+    v_tmp = np.empty((min(chunk_rows, ph), pw, 3), dtype=np.float32)
     u8_buf = np.empty((min(chunk_rows, ph), pw, 3), dtype=np.uint8)
-    h_buf = h_tmp = None
+    g_buf = h_buf = h_tmp = None
     for start in range(0, ph, chunk_rows):
         end = min(start + chunk_rows, ph)
         n = end - start
@@ -246,24 +245,25 @@ def _place_fractional_video(source, rect, width, height, *, _subslice=None, _scr
             ry0, ry1 = sy0 - ym0, sy1 - ym0
             m = span
         if h_buf is None or h_buf.shape[0] < m:
-            h_buf = np.empty((m, pw, 3), dtype=np.uint16)
-            h_tmp = np.empty((m, pw, 3), dtype=np.uint16)
-        hb, ht = h_buf[:m], h_tmp[:m]
-        np.take(sub, lx0, axis=1, out=hb)
-        hb *= wx0
-        np.take(sub, lx1, axis=1, out=ht)
+            g_buf = np.empty((m, pw, 3), dtype=np.uint8)
+            h_buf = np.empty((m, pw, 3), dtype=np.float32)
+            h_tmp = np.empty((m, pw, 3), dtype=np.float32)
+        gb, hb, ht = g_buf[:m], h_buf[:m], h_tmp[:m]
+        np.take(sub, lx0, axis=1, out=gb)
+        np.copyto(hb, gb)
+        np.take(sub, lx1, axis=1, out=gb)
+        np.copyto(ht, gb)
+        ht -= hb
         ht *= wx
         hb += ht
-        hb += 64
-        hb >>= 7
         vb, vt = v_buf[:n], v_tmp[:n]
         np.take(hb, ry0, axis=0, out=vb)
-        vb *= wy0[start:end]
         np.take(hb, ry1, axis=0, out=vt)
+        vt -= vb
         vt *= wy[start:end]
         vb += vt
-        vb += 64
-        vb >>= 7
+        np.rint(vb, out=vb)
+        np.clip(vb, 0.0, 255.0, out=vb)
         np.copyto(u8_buf[:n], vb, casting='unsafe')
         target[start:end, :pw * 3] = u8_buf[:n].reshape(n, pw * 3)
     converted = (_scratch.to_gbrp16(_slot, pw, ph).reformat(placed, format='gbrp16le')
