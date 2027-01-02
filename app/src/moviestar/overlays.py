@@ -638,12 +638,32 @@ def plan_overlays(
             "width": math.ceil(ink_right) - math.floor(ink_left),
             "height": int(round(est_h)),
         }
-        if (
-            ink_left < 0
-            or bounds_y < 0
-            or ink_right > width
-            or bounds_y + est_h > height
-        ):
+        canvas_overflow_raw = max(
+            0.0,
+            -ink_left,
+            -bounds_y,
+            ink_right - width,
+            (bounds_y + est_h) - height,
+        )
+        canvas_overflow_px = (
+            int(math.ceil(canvas_overflow_raw))
+            if canvas_overflow_raw > 0.0
+            else 0
+        )
+        max_line_advance = max(
+            (line["advance_width"] for line in text_metrics["lines"]),
+            default=0.0,
+        )
+        max_width_overflow_px = 0
+        if max_width_px is not None:
+            effective_max_width = max(0.0, max_width_px)
+            line_excess = max_line_advance - effective_max_width
+            if line_excess > 1e-6:
+                max_width_overflow_px = int(math.ceil(line_excess))
+
+        overflow: dict | None = None
+        is_caption = record.get("kind") == "caption"
+        if canvas_overflow_px > 0:
             warnings.append(
                 f"{oid}: estimated text block "
                 f"{estimated_bounds['width']}x{estimated_bounds['height']} at "
@@ -651,6 +671,44 @@ def plan_overlays(
                 f"overflow the {width}x{height} canvas. Shorten the text, "
                 f"reduce font-size, or adjust max-width/position."
             )
+            overflow = {
+                "kind": "canvas_bounds",
+                "code": (
+                    "captions_canvas_overflow"
+                    if is_caption
+                    else "overlay_canvas_overflow"
+                ),
+                "overflow_px": canvas_overflow_px,
+                "canvas_overflow_px": canvas_overflow_px,
+                "max_width_overflow_px": max_width_overflow_px,
+                "max_width_px": (
+                    round(max_width_px, 2) if max_width_px is not None else None
+                ),
+                "estimated_bounds": estimated_bounds,
+                "lines": list(lines),
+            }
+        elif max_width_overflow_px > 0:
+            assert max_width_px is not None
+            warnings.append(
+                f"{oid}: shaped line advance ({math.ceil(max_line_advance)}px) "
+                f"exceeds max-width ({math.floor(max(0.0, max_width_px))}px) "
+                f"by {max_width_overflow_px}px. Reduce font-size, widen "
+                f"max-width, or split the long token."
+            )
+            overflow = {
+                "kind": "max_width",
+                "code": (
+                    "captions_line_exceeds_max_width"
+                    if is_caption
+                    else "overlay_line_exceeds_max_width"
+                ),
+                "overflow_px": max_width_overflow_px,
+                "canvas_overflow_px": 0,
+                "max_width_overflow_px": max_width_overflow_px,
+                "max_width_px": round(max_width_px, 2),
+                "estimated_bounds": estimated_bounds,
+                "lines": list(lines),
+            }
 
         highlight_plan = None
         if record.get("highlight", {}).get("mode") == "spoken-word":
@@ -711,6 +769,7 @@ def plan_overlays(
                 "opacity": opacity,
                 "anchor": anchor,
                 "estimated_bounds": estimated_bounds,
+                "overflow": overflow,
                 "from_result": o_from,
                 "to_result": o_to,
                 "enable_from": round(max(o_from, window_from) - window_from, 6),
@@ -734,11 +793,22 @@ def plan_overlays(
 
     collisions = _find_overlay_collisions(plans, window_from, window_to)
     warnings.extend(collision["message"] for collision in collisions)
+    overflows = [
+        {
+            "id": plan["id"],
+            "from_result": plan["from_result"],
+            "to_result": plan["to_result"],
+            **plan["overflow"],
+        }
+        for plan in plans
+        if plan.get("overflow") is not None
+    ]
     return {
         "plans": plans,
         "fonts": sorted(fonts.values(), key=lambda f: (f["family"], f["weight"])),
         "warnings": warnings,
         "collisions": collisions,
+        "overflows": overflows,
     }
 
 
@@ -786,6 +856,11 @@ def overlay_plan_summary(plan: dict) -> dict:
         "opacity": plan["opacity"],
         "estimated_bounds": plan["estimated_bounds"],
         **(
+            {"overflow": plan["overflow"]}
+            if plan.get("overflow") is not None
+            else {}
+        ),
+        **(
             {"timing": _timing_summary(plan["timing"])}
             if plan.get("timing")
             else {}
@@ -803,3 +878,231 @@ def overlay_plan_summary(plan: dict) -> dict:
             else {}
         ),
     }
+
+
+def truncate_utf8_bytes(text: str, max_bytes: int = 80) -> str:
+    """Truncate ``text`` cleanly on a Unicode codepoint boundary so its UTF-8
+    encoding never exceeds ``max_bytes``."""
+    collapsed = " ".join(str(text).split())
+    encoded = collapsed.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return collapsed
+    if max_bytes <= 3:
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
+    prefix = encoded[: max_bytes - 3].decode("utf-8", errors="ignore").rstrip()
+    return prefix + "..."
+
+
+def summarize_caption_overflows(
+    records: list[dict],
+    canvas: tuple[int, int],
+    *,
+    result_duration_s: float | None = None,
+    max_items: int = 5,
+    max_buckets: int = 8,
+) -> tuple[dict, list[dict]]:
+    """Measure HarfBuzz canvas and single-token max-width overflow across all
+    active caption records in ``O(N)`` time (planning each cue independently so
+    thousands of cues never trigger ``O(N^2)`` collision checks).
+
+    Returns ``(overflows_summary, aggregated_warnings)`` where
+    ``aggregated_warnings`` emits at most one entry per warning ``code``.
+    """
+    offenders: list[dict] = []
+    canvas_count = 0
+    max_width_only_count = 0
+    max_line_count = 0
+    first_canvas_offender: dict | None = None
+    first_max_width_offender: dict | None = None
+    canvas_span_ms: list[int] | None = None
+    max_width_span_ms: list[int] | None = None
+
+    for cue_index, record in enumerate(records):
+        from_s = parse_timecode(record["from"])
+        to_s = parse_timecode(record["to"])
+        if to_s <= from_s:
+            continue
+        plan = plan_overlays([record], canvas, from_s, to_s)["plans"][0]
+        max_line_count = max(max_line_count, len(plan["lines"]))
+        overflow = plan.get("overflow")
+        if overflow is None:
+            continue
+        from_ms = round(from_s * 1000)
+        to_ms = round(to_s * 1000)
+        tokens = record.get("tokens") or []
+        source_from_tc = (
+            tokens[0].get("source_from")
+            if tokens and isinstance(tokens[0], dict)
+            else None
+        )
+        source_from_ms = (
+            round(parse_timecode(source_from_tc) * 1000)
+            if source_from_tc is not None
+            else None
+        )
+        item = {
+            "cue_index": cue_index,
+            "result_range_ms": [from_ms, to_ms],
+            "source_id": record.get("source"),
+            "source_from_ms": source_from_ms,
+            "text_preview": truncate_utf8_bytes(record.get("text", ""), 80),
+            "lines": [
+                truncate_utf8_bytes(line, 80) for line in plan["lines"][:3]
+            ],
+            "kind": overflow["kind"],
+            "overflow_px": overflow["overflow_px"],
+            "estimated_bounds": overflow["estimated_bounds"],
+        }
+        offenders.append(item)
+        if overflow["kind"] == "canvas_bounds":
+            canvas_count += 1
+            if (
+                first_canvas_offender is None
+                or item["overflow_px"] > first_canvas_offender["overflow_px"]
+            ):
+                first_canvas_offender = item
+            if canvas_span_ms is None:
+                canvas_span_ms = [from_ms, to_ms]
+            else:
+                canvas_span_ms = [
+                    min(canvas_span_ms[0], from_ms),
+                    max(canvas_span_ms[1], to_ms),
+                ]
+        else:
+            max_width_only_count += 1
+            if (
+                first_max_width_offender is None
+                or item["overflow_px"] > first_max_width_offender["overflow_px"]
+            ):
+                first_max_width_offender = item
+            if max_width_span_ms is None:
+                max_width_span_ms = [from_ms, to_ms]
+            else:
+                max_width_span_ms = [
+                    min(max_width_span_ms[0], from_ms),
+                    max(max_width_span_ms[1], to_ms),
+                ]
+
+    total = len(offenders)
+    worst_px = max((item["overflow_px"] for item in offenders), default=0)
+    affected_span = (
+        [
+            min(item["result_range_ms"][0] for item in offenders),
+            max(item["result_range_ms"][1] for item in offenders),
+        ]
+        if offenders
+        else None
+    )
+    ranked = sorted(
+        offenders, key=lambda item: (-item["overflow_px"], item["cue_index"])
+    )
+    kept_items = ranked[: max(0, max_items)]
+
+    total_ms = (
+        max(1, round(result_duration_s * 1000))
+        if result_duration_s is not None and result_duration_s > 0
+        else (affected_span[1] if affected_span else 0)
+    )
+    buckets: list[dict] = []
+    if offenders and max_buckets > 0 and total_ms > 0:
+        bucket_count = min(max_buckets, max(1, total))
+        for b_idx in range(bucket_count):
+            b_start = (total_ms * b_idx) // bucket_count
+            b_end = (
+                total_ms
+                if b_idx == bucket_count - 1
+                else (total_ms * (b_idx + 1)) // bucket_count
+            )
+            in_bucket = [
+                item
+                for item in offenders
+                if (
+                    b_start <= item["result_range_ms"][0] < b_end
+                    or (
+                        b_idx == bucket_count - 1
+                        and item["result_range_ms"][0] >= b_start
+                    )
+                )
+            ]
+            if not in_bucket:
+                continue
+            worst = max(
+                in_bucket,
+                key=lambda item: (item["overflow_px"], -item["cue_index"]),
+            )
+            buckets.append(
+                {
+                    "result_range_ms": [b_start, max(b_end, worst["result_range_ms"][1])],
+                    "overflow_cue_count": len(in_bucket),
+                    "worst_cue_index": worst["cue_index"],
+                    "worst_result_ms": worst["result_range_ms"][0],
+                    "worst_source_id": worst["source_id"],
+                    "worst_source_ms": worst["source_from_ms"],
+                    "worst_overflow_px": worst["overflow_px"],
+                }
+            )
+
+    remediation_hint = (
+        "Reduce placement.size / CSS font-size, add a break or replace/split "
+        "rule on the long token, or widen placement.width."
+        if total
+        else None
+    )
+    summary = {
+        "total_cue_count": total,
+        "canvas_bounds_cue_count": canvas_count,
+        "max_width_only_cue_count": max_width_only_count,
+        "omitted_cue_count": total - len(kept_items),
+        "truncated": total > len(kept_items),
+        "worst_overflow_px": worst_px,
+        "affected_result_span_ms": affected_span,
+        "remediation_hint": remediation_hint,
+        "buckets": buckets,
+        "items": kept_items,
+        "max_line_count": max_line_count,
+    }
+
+    aggregated_warnings: list[dict] = []
+    if canvas_count and first_canvas_offender is not None:
+        aggregated_warnings.append(
+            {
+                "code": "captions_canvas_overflow",
+                "severity": "warning",
+                "affected_cue_count": canvas_count,
+                "affected_result_span_ms": canvas_span_ms,
+                "worst_cue_index": first_canvas_offender["cue_index"],
+                "worst_overflow_px": first_canvas_offender["overflow_px"],
+                "message": (
+                    f"{canvas_count} caption cue(s) extend outside the "
+                    f"{canvas[0]}x{canvas[1]} canvas (worst overflow "
+                    f"{first_canvas_offender['overflow_px']}px at cue "
+                    f"#{first_canvas_offender['cue_index']})."
+                ),
+                "hint": (
+                    "Reduce placement.size or CSS font-size, split long "
+                    "tokens, or adjust placement margins."
+                ),
+            }
+        )
+    if max_width_only_count and first_max_width_offender is not None:
+        aggregated_warnings.append(
+            {
+                "code": "captions_line_exceeds_max_width",
+                "severity": "warning",
+                "affected_cue_count": max_width_only_count,
+                "affected_result_span_ms": max_width_span_ms,
+                "worst_cue_index": first_max_width_offender["cue_index"],
+                "worst_overflow_px": first_max_width_offender["overflow_px"],
+                "message": (
+                    f"{max_width_only_count} caption cue(s) contain an "
+                    "unbreakable token wider than max-width (worst overflow "
+                    f"{first_max_width_offender['overflow_px']}px at cue "
+                    f"#{first_max_width_offender['cue_index']})."
+                ),
+                "hint": (
+                    "Reduce font-size, widen placement.width, or split the "
+                    "long token with a replace/split rule."
+                ),
+            }
+        )
+    return summary, aggregated_warnings

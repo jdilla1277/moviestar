@@ -1,7 +1,8 @@
 """Font resolution for the overlay renderer.
 
-Moviestar bundles Inter (SIL OFL 1.1 — see fonts/OFL-LICENSE.txt) so the
-built-in style presets render identically on every machine. Any other
+Moviestar bundles Inter and DM Serif Display (SIL OFL 1.1 — see
+fonts/OFL-LICENSE.txt and fonts/DMSerifDisplay-OFL.txt) so the built-in style
+presets and serif caption styles render identically on every machine. Any other
 family resolves against system fonts; a family that can't be found is a
 structured failure, never a silent substitution — exported video must
 not quietly change its look between machines.
@@ -23,11 +24,19 @@ class FontResolutionError(Exception):
 
 
 DEFAULT_FONT_FAMILY = "Inter"
+BUNDLED_FONT_FAMILIES = ("DM Serif Display", "Inter")
 
-_BUNDLED_FILES = {
-    "bold": "Inter-Bold.ttf",
-    "normal": "Inter-Regular.ttf",
+_BUNDLED_FAMILIES: dict[str, dict[str, str]] = {
+    DEFAULT_FONT_FAMILY: {
+        "bold": "Inter-Bold.ttf",
+        "normal": "Inter-Regular.ttf",
+    },
+    "DM Serif Display": {
+        "normal": "DMSerifDisplay-Regular.ttf",
+    },
 }
+
+_BUNDLED_FILES = _BUNDLED_FAMILIES[DEFAULT_FONT_FAMILY]
 
 _FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
 _MANIFEST_FILE = "fonts.json"
@@ -292,13 +301,14 @@ def _managed_font_entries(project_dir: Path | None = None) -> list[dict]:
 def list_managed_fonts() -> list[dict]:
     bundled = [
         {
-            "family": DEFAULT_FONT_FAMILY,
-            "font_family": DEFAULT_FONT_FAMILY,
+            "family": family,
+            "font_family": family,
             "weight": weight,
             "path": str(bundled_font_dir() / filename),
             "source": "bundled",
         }
-        for weight, filename in _BUNDLED_FILES.items()
+        for family, faces in _BUNDLED_FAMILIES.items()
+        for weight, filename in faces.items()
     ]
     return sorted(
         bundled + _managed_font_entries(),
@@ -367,27 +377,44 @@ def _scan_font_dirs(family: str, weight: str, font_dirs: list[Path]) -> str | No
     return None
 
 
-def resolve_font(family: str, weight: object = "normal", *, project_dir: Path | None = None) -> dict:
+def resolve_font(
+    family: str,
+    weight: object = "normal",
+    *,
+    project_dir: Path | None = None,
+    bundled_only: bool = False,
+) -> dict:
     """Resolve a font family + weight to a concrete font file.
 
     Returns ``{"family", "weight", "path", "source"}`` where source is
-    ``bundled`` or ``system``. Raises :class:`FontResolutionError` when
-    the family isn't available — the renderer never substitutes fonts
-    silently.
+    ``bundled`` or ``system`` (or ``project``/``user``). When ``bundled_only``
+    is ``True`` (Cloud deterministic validation), only bundled SIL-OFL families
+    are admitted. Single-weight bundled display faces (such as
+    ``DM Serif Display``) deterministically resolve bold requests to their
+    bundled Regular face and report ``weight: "normal"``. Raises
+    :class:`FontResolutionError` when the family isn't available — the renderer
+    never substitutes fonts silently.
     """
     face = normalize_weight(weight)
-    if _normalize_family(family) == _normalize_family(DEFAULT_FONT_FAMILY):
-        path = bundled_font_dir() / _BUNDLED_FILES[face]
-        return {
-            "family": DEFAULT_FONT_FAMILY,
-            "font_family": DEFAULT_FONT_FAMILY,
-            "ass_family": DEFAULT_FONT_FAMILY,
-            "weight": face,
-            "path": str(path),
-            "source": "bundled",
-        }
-
     wanted = _normalize_family(family)
+    for canonical_family, faces in _BUNDLED_FAMILIES.items():
+        if wanted == _normalize_family(canonical_family):
+            resolved_weight = face if face in faces else "normal"
+            path = bundled_font_dir() / faces[resolved_weight]
+            return {
+                "family": canonical_family,
+                "font_family": canonical_family,
+                "ass_family": canonical_family,
+                "weight": resolved_weight,
+                "path": str(path),
+                "source": "bundled",
+            }
+    if bundled_only:
+        bundled_list = ", ".join(f"'{name}'" for name in BUNDLED_FONT_FAMILIES)
+        raise FontResolutionError(
+            f"Font family {family!r} is not one of Moviestar's bundled "
+            f"deterministic fonts ({bundled_list})."
+        )
     managed = [
         entry
         for entry in _managed_font_entries(project_dir)
@@ -440,9 +467,10 @@ def resolve_font(family: str, weight: object = "normal", *, project_dir: Path | 
             "source": "system",
         }
 
+    bundled_list = ", ".join(f"'{name}'" for name in BUNDLED_FONT_FAMILIES)
     raise FontResolutionError(
         f"Font family {family!r} was not found on this system. Moviestar "
-        f"bundles '{DEFAULT_FONT_FAMILY}' for deterministic rendering — "
+        f"bundles {bundled_list} for deterministic rendering — "
         f"drop the font-family override, or set "
         f"\"font-family: {DEFAULT_FONT_FAMILY}\" in --css."
     )

@@ -1029,6 +1029,30 @@ def _validate_caption_recipes(recipes, where: str) -> None:
         edits = recipe.get("edits", [])
         if not isinstance(edits, list):
             raise SpecValidationError(f"{r_where}.edits: must be an array")
+        if "rules" in recipe and recipe["rules"] is not None:
+            from moviestar.captions import validate_caption_rules
+
+            try:
+                validate_caption_rules(recipe["rules"], where=f"{r_where}.rules")
+            except ValueError as exc:
+                raise SpecValidationError(str(exc)) from exc
+        if "transcripts" in recipe and recipe["transcripts"] is not None:
+            transcripts_map = recipe["transcripts"]
+            if not isinstance(transcripts_map, dict):
+                raise SpecValidationError(
+                    f"{r_where}.transcripts: must be an object mapping source_id to transcript reference or null"
+                )
+            for src_key, ref_val in transcripts_map.items():
+                if not isinstance(src_key, str) or not src_key:
+                    raise SpecValidationError(
+                        f"{r_where}.transcripts: keys must be non-empty source_id strings"
+                    )
+                if ref_val is not None and (
+                    not isinstance(ref_val, str) or not ref_val.strip()
+                ):
+                    raise SpecValidationError(
+                        f"{r_where}.transcripts.{src_key}: must be a non-empty string or null"
+                    )
 
 
 def _validate_motion_range(value, where: str, expected_space: str) -> None:
@@ -1310,6 +1334,19 @@ def _validate_overlay(
                 _require_field(token, field, token_where)
             parse_timecode_string(token["from"], f"{token_where}.from")
             parse_timecode_string(token["to"], f"{token_where}.to")
+            if (
+                "source_token_froms" in token
+                and token["source_token_froms"] is not None
+            ):
+                raw_froms = token["source_token_froms"]
+                if not isinstance(raw_froms, list) or not raw_froms:
+                    raise SpecValidationError(
+                        f"{token_where}.source_token_froms: must be a non-empty array"
+                    )
+                for k, anchor_tc in enumerate(raw_froms):
+                    parse_timecode_string(
+                        anchor_tc, f"{token_where}.source_token_froms[{k}]"
+                    )
 
 
 def overlay_id_prefix(kind: str) -> str:
