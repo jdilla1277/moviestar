@@ -54,12 +54,14 @@ time-mapping, rendering, and structured verification data.
 - Preview expensive or replacing operations with `--dry-run`. Review resolved
   ranges, durations, warnings, output paths, and FFmpeg plans before applying.
 - Full local x264 spatial exports with hard cuts reuse unchanged video clips
-  automatically. Keep the same workspace between revisions.
+  automatically. Eligible frame-aligned two-up and picture-in-picture presets
+  also reuse clips by default. Keep the same workspace between revisions.
   Check `export --dry-run` for `scene_cache.status` and report `reused` and `rendered`
   counts or the bypass reason. For an independent reference, use
   `--no-scene-cache`. Check installed help first on older versions that
-  require `--experimental-scene-cache` to opt in. Preset and source exports
-  cannot reuse clips. Keep private `moviestar/.cache/` files local (2 GiB
+  require `--experimental-scene-cache` to opt in. Source exports cannot
+  reuse clips. Full local exports expire clips after 14 days of inactivity
+  across indexed projects. Keep private `moviestar/.cache/` files local (2 GiB
   default per workspace). Inspect with `clean --scene-cache --dry-run`.
 - Remember the clocks: `trim` is result-time, `find` reports both source and
   result ranges, and composition ranges are documented per command. Never

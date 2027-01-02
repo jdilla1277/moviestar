@@ -1032,8 +1032,9 @@ acceptance remain separate work before release.
 
 ### Incremental export
 
-Full-length local exports of spatial scenes with hard cuts reuse verified video
-clips automatically when the encoder resolves to x264. Keep the workspace
+Full-length local x264 exports automatically reuse verified video clips for
+spatial scenes with hard cuts and eligible two-up and picture-in-picture
+presets. Keep the workspace
 between edits. The first export can store up to 2 GiB of private video in
 `moviestar/.cache/`. Use `--no-scene-cache` to skip cache reads and writes
 for one export, or set `MOVIESTAR_SCENE_CACHE_BYTES=0` to disable reuse
@@ -1054,7 +1055,7 @@ audio again. A change in a shared style or cue can affect multiple scenes.
 The [revision benchmark](../experiments/spatial_export_cache/README.md)
 measures first exports, unchanged repeats and one-word edits separately.
 
-Full local spatial exports and their dry runs include `scene_cache` in JSON
+Full local spatial and supported preset exports and their dry runs include `scene_cache` in JSON
 unless you specify `--no-scene-cache`.
 Dry runs report `would_enable` or `would_bypass` without reading the cache or
 checking runtime fingerprints. Real runs report `enabled` or `bypassed`, a
@@ -1062,17 +1063,47 @@ checking runtime fingerprints. Real runs report `enabled` or `bypassed`, a
 `rendered_scene_ids`. A scene with speed changes may span several clips.
 Transitions, mixed layouts, plans needing a finishing pass and encoders other
 than x264 bypass reuse. A zero budget takes precedence and reports `disabled`.
-Automatic reuse does not apply to preview, review, watch, source, preset
-or Cloud exports.
+Automatic reuse does not apply to preview, review, watch, source or Cloud
+exports.
 
-The older `--experimental-scene-cache` flag still requests an explicit report
-on every local export route. Use it with `--dry-run` to diagnose eligibility.
-For example, a preset-only `scenes set` project can have hard cuts and use
-x264 while still taking the preset renderer. Its explicit dry run reports
+### Two-up and picture-in-picture presets
 
-```json
-{"scene_cache": {"status": "would_bypass", "reason": "non_spatial_composition"}}
+Check eligibility with a dry run, then export twice in the same workspace.
+
+```sh
+moviestar export --dry-run --out first.mp4
+moviestar export --out first.mp4
+# Edit a title, then export again.
+moviestar export --out revised.mp4
 ```
+
+Automatic preset reuse requires at least two clips, all using two-up or
+picture-in-picture layouts, with hard cuts on output frames. Use a full-size
+x264 export without animated cameras, spoken-word highlighting, audio mix
+edits, mastering or `--fast`. The local clip verifier needs PyAV (included
+in the spatial extra). Preset rendering does not launch a browser.
+
+The first export encodes silent clips and joins their video directly.
+The next export can reuse unchanged clips, including after a title edit.
+A title spanning a cut affects both clips. Audio is assembled from the
+original sources every time. The encoding and audio paths differ from an
+ordinary export, so the files can differ in size, pixels and audio samples.
+For better compression, preset exports allow B-frames when every clip has
+at least three frames. A one- or two-frame clip changes the decoder's timing,
+so its presence disables B-frames across the whole export. Crossing that
+threshold can invalidate all previously cached clips. Moviestar checks
+decode order and presentation timestamps at every join before replacing
+the output.
+
+Use `--no-scene-cache` to keep the ordinary preset path. If the final video
+fails the join timing check, Moviestar retries once with the ordinary encoder
+and reports `verification_failed`. It checks the inputs before and after the
+retry. If they changed, the previous output stays intact.
+
+Use `--experimental-scene-cache` for explicit bypass warnings. Other layouts and single
+clips report `non_spatial_composition`. For supported layouts, check for
+`unsupported_mode`, `unsupported_encoder` or `unsupported_plan` to see
+why the requested export bypassed reuse.
 
 With that flag, a source export reports `source_export` and zero intermediate
 clips. Explicit requests warn on stderr for bypasses unless you use `--quiet`
@@ -1083,6 +1114,22 @@ when every clip was reused. It rechecks the renderer only when saving new
 clips. If that check times out after a mix of hits and misses, the export
 keeps the reuse counts and reports `write_skipped_reason` as
 `unverified_environment`. The new clips are left out of the cache.
+
+### Automatic expiration
+
+A full local export checks for clips unused for 14 days, including clips
+from other projects. Each successful reuse restarts that clip's clock.
+Returning to an expired scene rebuilds it from the sources. A busy clip is
+skipped until a later export. There is no background process. If you stop
+exporting, no cleanup runs.
+
+Moviestar keeps a private index of cache paths and directory identities in
+`~/.cache/moviestar/scene-stores-v1/` (or under `MOVIESTAR_CACHE_HOME`).
+The index contains no footage. An older project joins on its next full
+local export. No drive scan is needed. Dry runs, preview, review, fast,
+Cloud and `--no-scene-cache` exports skip cleanup, as does a zero cache budget.
+Expiration applies only to the private clips and their manifests. Source
+media, project edits and exported movies are untouched.
 
 ### Cleaning private scene video
 

@@ -87,7 +87,7 @@ def _font_paths(project_dir):
     return paths
 
 
-def renderer_fingerprint(project_dir: Path) -> str | None:
+def renderer_fingerprint(project_dir: Path, *, preset: bool = False) -> str | None:
     """Sample once per export and recheck before publishing cached work.
 
     Inventory stamps include resolved path, inode, size, mtime and ctime.
@@ -98,23 +98,31 @@ def renderer_fingerprint(project_dir: Path) -> str | None:
         if not cpu:
             return None
         import av
-        import numpy
-
-        tools = _tool_paths()
+        if preset:
+            # Presets use FFmpeg for pixels and PyAV for clip verification.
+            tools = {name: Path(shutil.which(name) or "") for name in ("ffmpeg", "ffprobe")}
+            if not all(path.is_file() for path in tools.values()):
+                return None
+            numpy_version = None
+        else:
+            import numpy
+            numpy_version = numpy.__version__
+            tools = _tool_paths()
         # Wrapper executables can stay unchanged across runtime upgrades.
         with ThreadPoolExecutor(max_workers=3) as pool:
-            chrome = pool.submit(_version, tools["chrome"], "--version")
+            chrome = None if preset else pool.submit(_version, tools["chrome"], "--version")
             ffmpeg = pool.submit(_version, tools["ffmpeg"], "-version")
             x264 = pool.submit(_x264_version, tools["ffmpeg"])
             files = _font_paths(project_dir)
-            versions = {"chrome": chrome.result(), "ffmpeg": ffmpeg.result(), "x264": x264.result()}
+            versions = {"chrome": chrome.result() if chrome else None, "ffmpeg": ffmpeg.result(), "x264": x264.result()}
         files.update(p for p in Path(__file__).parent.iterdir() if p.suffix in {".py", ".mjs"})
         return canonical_digest({
             "cpu": cpu,
             "platform": tuple(os.uname()),
             "python": sys.version,
-            "media": (av.__version__, av.library_versions, numpy.__version__),
-            "encoder": [*_h264_video_args(False, "x264"), "-bf", "0"],
+            "media": (av.__version__, av.library_versions, numpy_version),
+            # Preset keys already include the exact per-scene FFmpeg command.
+            "encoder": "preset" if preset else [*_h264_video_args(False, "x264"), "-bf", "0"],
             "tools": {name: file_stamp(path) for name, path in tools.items()},
             "versions": versions,
             "files": [file_stamp(path) for path in sorted(files)],
