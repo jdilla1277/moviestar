@@ -120,6 +120,7 @@ For final delivered AAC loudness and true-peak acceptance
 (`stage: "final_encoded_aac"` and `acceptance_met`), render the saved revision
 through [Cloud rendering](cloud-renders.md) (matching local
 `moviestar probe FINAL.mp4 --loudness`).
-Cloud jobs require account enrollment and an active compatible worker runtime;
-current Cloud capabilities remain the authority:
+Cloud audio-only inspection jobs are self-serve on eligible accounts under plan
+allowances when an active compatible worker runtime is available; current Cloud
+capabilities remain the authority:
 [saved dialogue controls](cloud-saved-audio.md) and [rendering](cloud-renders.md).

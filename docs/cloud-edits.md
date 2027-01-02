@@ -1,9 +1,9 @@
 # Read, validate, save and undo Cloud edits
 
-Services also advertise [saved dialogue controls and audio dry runs](cloud-saved-audio.md)
-through the same commands. Single-source trims, undo, and `audio_source` dialogue
-controls are self-serve on eligible accounts under plan allowances; saved
-`audio_mastering` and layered `audio_track_*` writes remain in private preview.
+Services also advertise [saved dialogue controls, layered tracks, and mastering](cloud-saved-audio.md)
+through the same commands. Single-source trims, undo, `audio_source` dialogue
+controls, saved `audio_mastering`, and fixed-time layered `audio_track_*` writes
+are self-serve on eligible accounts under plan allowances.
 For [multi-source clip assemblies](#assemble-clips-from-multiple-sources) and
 interior cuts, check that the service advertises `join` before applying edits.
 
@@ -138,9 +138,9 @@ those instructions, **not media correctness**. `input_bytes` and `output` remain
 `not_checked`, and `execution_ready` is false. This path does not render, download,
 or establish verified media dependency pins. Each real change creates one
 unmetered saved-edit Activity record; replay, read and validation create none.
-Single-source trims, undo, and `audio_source` dialogue controls are self-serve
-by default on eligible accounts under plan allowances; saved mastering and
-layered audio tracks remain in private preview.
+Single-source trims, undo, `audio_source` dialogue controls, saved mastering,
+and fixed-time layered audio tracks are self-serve by default on eligible
+accounts under plan allowances.
 
 Local `moviestar trim --dry-run ...` and `moviestar undo --dry-run` show proposed
 ranges without writing the spec. Ordinary local commands stay local.
