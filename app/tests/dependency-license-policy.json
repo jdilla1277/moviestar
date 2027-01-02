@@ -52,6 +52,14 @@
           "evidence": "https://github.com/numpy/numpy/blob/v2.2.6/tools/wheels/LICENSE_osx.txt",
           "bundled_evidence": "https://github.com/numpy/numpy/blob/v2.2.6/LICENSES_bundled.txt",
           "linux_evidence": "https://github.com/numpy/numpy/blob/v2.2.6/tools/wheels/LICENSE_linux.txt"
+        },
+        {
+          "version": "2.6.0",
+          "metadata_sha256": "c8069e01a48fa6380a9592b9a19ec8b3ae49bec294f1c6c84069c684b7e21fc9",
+          "license": "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0",
+          "evidence": "https://pypi.org/project/numpy/2.6.0/#files",
+          "linux_evidence": "numpy-2.6.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl, numpy-2.6.0.dist-info/licenses/LICENSE.txt (OpenBLAS, LAPACK and GCC runtime with GCC-exception-3.1)",
+          "wheel_sha256": "9c1737987e8ec612b39a357447e3a6a4d5dbb385b05aa234ea913b2dacd3ecf4"
         }
       ]
     },
