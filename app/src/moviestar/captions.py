@@ -237,6 +237,78 @@ def _match_rule(candidate: list[dict], rule: dict) -> list[tuple[str, str]] | No
     return affixes
 
 
+def _contributing_source_starts(words: list[dict]) -> list[float]:
+    """Collect all contributing raw transcript word ``start_s`` anchors in
+    order across ``words`` so multi-token ``merge`` / ``replace`` / ``split``
+    outputs preserve every raw word needed for atomic suppression."""
+    starts: list[float] = []
+    seen: set[float] = set()
+    for word in words:
+        raw_list = word.get("source_token_starts_s")
+        if isinstance(raw_list, list) and raw_list:
+            items = [round(float(val), 3) for val in raw_list if val is not None]
+        elif word.get("source_token_start_s") is not None:
+            items = [round(float(word["source_token_start_s"]), 3)]
+        elif word.get("source_start_s") is not None:
+            items = [round(float(word["source_start_s"]), 3)]
+        else:
+            items = []
+        for ts in items:
+            if ts not in seen:
+                seen.add(ts)
+                starts.append(ts)
+    return starts
+
+
+def _same_rule_window(candidate: list[dict]) -> bool:
+    """Return True iff ``candidate`` stays within one continuous source,
+    speaker, scene, and routed source-time window (never matching or
+    interpolating across scene cuts, interior cuts, or reordered clips)."""
+    if not candidate:
+        return False
+    first = candidate[0]
+    for prev, curr in zip(candidate, candidate[1:]):
+        if (
+            curr.get("source") != first.get("source")
+            or curr.get("speaker") != first.get("speaker")
+            or curr.get("scene") != first.get("scene")
+            or curr.get("window_id") != first.get("window_id")
+        ):
+            return False
+        prev_src_start = prev.get("source_start_s")
+        curr_src_start = curr.get("source_start_s")
+        if prev_src_start is not None and curr_src_start is not None:
+            p_ss = float(prev_src_start)
+            c_ss = float(curr_src_start)
+            if c_ss < p_ss - 1e-3:
+                return False
+            p_rs = float(prev["start_s"])
+            p_re = float(prev["end_s"])
+            c_rs = float(curr["start_s"])
+            c_re = float(curr["end_s"])
+            if prev.get("source_end_s") is not None:
+                p_se = float(prev["source_end_s"])
+                c_se = float(curr.get("source_end_s", c_ss))
+                src_gap = c_ss - p_se
+                res_gap = c_rs - p_re
+                speeds: list[float] = []
+                if (p_re - p_rs) >= 0.01 and (p_se - p_ss) > 0:
+                    speeds.append((p_se - p_ss) / (p_re - p_rs))
+                if (c_re - c_rs) >= 0.01 and (c_se - c_ss) > 0:
+                    speeds.append((c_se - c_ss) / (c_re - c_rs))
+                if not speeds:
+                    speeds.append(1.0)
+                if not any(
+                    abs(src_gap - k * res_gap) <= max(0.006, 0.006 * k)
+                    for k in speeds
+                ):
+                    return False
+            else:
+                if abs((c_ss - p_ss) - (c_rs - p_rs)) > 0.006:
+                    return False
+    return True
+
+
 def apply_caption_rules(
     words: list[dict], rules: list[dict]
 ) -> tuple[list[dict], dict]:
@@ -245,9 +317,11 @@ def apply_caption_rules(
     Rules run in stored order and each rule scans left-to-right using
     non-overlapping matches. Tokens match case-sensitively but ignore
     leading/trailing punctuation on the transcript word, which is kept in
-    the output. A match cannot cross a source or speaker boundary.
-    Split timing is interpolated evenly in both result and source time. Each
-    child keeps the parent transcript token's start as its suppression identity.
+    the output. A match cannot cross a source, speaker, scene, or
+    discontinuous source-window boundary.
+    Split and N-to-M timing is interpolated evenly in both result and source
+    time while carrying every contributing raw transcript word start anchor
+    for atomic suppression.
     """
     validate_caption_rules(rules)
     transformed = copy.deepcopy(words)
@@ -263,15 +337,12 @@ def apply_caption_rules(
         index = 0
         while index < len(transformed):
             candidate = transformed[index : index + match_len]
-            same_boundary = bool(candidate) and all(
-                word.get("source") == candidate[0].get("source")
-                and word.get("speaker") == candidate[0].get("speaker")
-                for word in candidate
-            )
+            same_boundary = _same_rule_window(candidate)
             affixes = _match_rule(candidate, rule) if same_boundary else None
             if affixes is not None:
                 lead, trail = affixes[0][0], affixes[-1][1]
                 rep_len = len(replacement_tokens)
+                raw_starts = _contributing_source_starts(candidate)
                 if rule["type"] == "merge" or (
                     rule["type"] == "replace" and rep_len == 1 and match_len > 1
                 ):
@@ -284,6 +355,12 @@ def apply_caption_rules(
                         replacement["source_end_s"] = candidate[-1][
                             "source_end_s"
                         ]
+                    if raw_starts:
+                        replacement["source_token_start_s"] = raw_starts[0]
+                        if len(raw_starts) > 1:
+                            replacement["source_token_starts_s"] = list(
+                                raw_starts
+                            )
                     if any("timing_verified" in w for w in candidate):
                         all_verified = all(
                             bool(w.get("timing_verified")) for w in candidate
@@ -311,8 +388,10 @@ def apply_caption_rules(
                     result_end = float(last_word["end_s"])
                     source_start = first.get("source_start_s")
                     source_end = last_word.get("source_end_s")
-                    source_token_start = first.get(
-                        "source_token_start_s", source_start
+                    source_token_start = (
+                        raw_starts[0]
+                        if raw_starts
+                        else first.get("source_token_start_s", source_start)
                     )
                     for split_index, replacement_text in enumerate(
                         replacement_tokens
@@ -353,6 +432,10 @@ def apply_caption_rules(
                             replacement["source_token_start_s"] = (
                                 source_token_start
                             )
+                            if len(raw_starts) > 1:
+                                replacement["source_token_starts_s"] = list(
+                                    raw_starts
+                                )
                         replacement["timing_verified"] = False
                         replacement["timing_source"] = "rule_interpolated"
                         output.append(replacement)
@@ -543,6 +626,11 @@ def map_words_through_windows(
                         if window.get("scene") is not None
                         else {}
                     ),
+                    **(
+                        {"window_id": window["window_id"]}
+                        if window.get("window_id") is not None
+                        else {}
+                    ),
                     "source": source,
                     **(
                         {"speaker": word["speaker"]}
@@ -632,6 +720,15 @@ def group_words_into_cues(words: list[dict]) -> list[dict]:
                         **(
                             {"source_token_start_s": w["source_token_start_s"]}
                             if w.get("source_token_start_s") is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "source_token_starts_s": list(
+                                    w["source_token_starts_s"]
+                                )
+                            }
+                            if w.get("source_token_starts_s")
                             else {}
                         ),
                         **(
@@ -891,10 +988,13 @@ def summarize_caption_timing_provenance(
 
 def _suppress_edit_spans(edit: dict) -> list[dict]:
     """Normalize local `spans` (`from_s`/`to_s`) and Cloud (`from_ms`/`to_ms`)
-    suppression edits into `{"source", "from_s", "to_s", "expected_words"}`."""
+    suppression edits into
+    `{"source", "from_s", "to_s", "expected_words", "transcript_sha256"}`."""
     if "spans" in edit:
+        raw_spans = edit.get("spans") or []
+        single_span = len(raw_spans) == 1
         normalized = []
-        for span in edit.get("spans") or []:
+        for span in raw_spans:
             source = span.get("source") if "source" in span else span.get("source_id")
             from_s = (
                 span["from_ms"] / 1000.0
@@ -906,12 +1006,23 @@ def _suppress_edit_spans(edit: dict) -> list[dict]:
                 if "to_ms" in span
                 else float(span["to_s"])
             )
+            span_expected = (
+                span["expected_words"]
+                if span.get("expected_words") is not None
+                else (edit.get("expected_words") if single_span else None)
+            )
+            span_sha = (
+                span["transcript_sha256"]
+                if span.get("transcript_sha256") is not None
+                else (edit.get("transcript_sha256") if single_span else None)
+            )
             normalized.append(
                 {
                     "source": source,
                     "from_s": from_s,
                     "to_s": to_s,
-                    "expected_words": span.get("expected_words"),
+                    "expected_words": span_expected,
+                    "transcript_sha256": span_sha,
                 }
             )
         return normalized
@@ -932,6 +1043,7 @@ def _suppress_edit_spans(edit: dict) -> list[dict]:
             "from_s": from_s,
             "to_s": to_s,
             "expected_words": edit.get("expected_words"),
+            "transcript_sha256": edit.get("transcript_sha256"),
         }
     ]
 
@@ -1183,20 +1295,28 @@ def _join_boundary_conflict(left: dict, right: dict) -> str | None:
 
 
 def apply_join_edits_with_report(
-    cues: list[dict], edits: list[dict], *, strict_limits: bool = False
+    cues: list[dict],
+    edits: list[dict],
+    *,
+    strict_limits: bool = False,
+    strict_edit_ids: set[str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Merge adjacent cues at word-anchored join edits.
 
-    When ``strict_limits`` is ``True`` (authoring/validation), a matched join
-    that exceeds ``MAX_CUE_CHARS``, ``MAX_CUE_SECONDS``, or crosses a
-    ``source``/``scene``/``speaker`` boundary raises :class:`CaptionJoinLimitError`
-    with exact measurements instead of silently becoming a no-op.
+    When ``strict_limits`` is ``True`` (or an edit's ``id`` is in
+    ``strict_edit_ids``), a matched join that exceeds ``MAX_CUE_CHARS``,
+    ``MAX_CUE_SECONDS``, or crosses a ``source``/``scene``/``speaker`` boundary
+    raises :class:`CaptionJoinLimitError` with exact measurements instead of
+    silently becoming a no-op.
     """
     cues = list(cues)
     report: list[dict] = []
     for edit in edits:
         if edit.get("op") != "join":
             continue
+        enforce_strict = strict_limits or (
+            strict_edit_ids is not None and edit.get("id") in strict_edit_ids
+        )
         source, time_s, expected_word, _token_index = _point_edit_anchor(edit)
         status = "dormant_no_match"
         observed_words: list[str] = []
@@ -1242,7 +1362,7 @@ def apply_join_edits_with_report(
                         f"within {MAX_CUE_CHARS} chars and {MAX_CUE_SECONDS}s."
                     ),
                 }
-                if strict_limits:
+                if enforce_strict:
                     why = (
                         f"crosses {boundary} boundary"
                         if boundary is not None
@@ -1434,133 +1554,206 @@ def validate_caption_edit_targets(
     conflicts: list[dict] = []
     confirmed_suppressions: list[dict] = []
 
-    # Pass 1: validate suppressions against raw source transcript words.
+    # Pass 1: validate every span of every suppress edit against its own
+    # source's raw transcript words (including multi-span suppressions where
+    # an earlier span's source is unbound or unchanged).
+    fully_dropped_suppress_ids: set[str | None] = set()
     for edit in edits:
         if edit.get("op") != "suppress":
             continue
         updated = copy.deepcopy(edit)
         eid = updated.get("id")
-        is_new = eid in added_ids or (
-            updated.get("expected_words") is None
-            and all(
-                s.get("expected_words") is None
-                for s in (updated.get("spans") or [])
-            )
-            and updated.get("transcript_sha256") is None
-        )
+        has_spans_list = "spans" in updated
         spans = _suppress_edit_spans(updated)
-        sid = spans[0]["source"] if spans else None
-        if sid not in active_bound:
-            if is_new:
-                raise CaptionAnchorError(
-                    "caption_source_unbound",
-                    f"Cannot add caption edit on unbound source {sid!r}.",
-                    details={"source_id": sid, "edit_id": eid},
-                )
-            resolved_edits.append(updated)
-            continue
-
-        current_sha = sha_map.get(sid)
-        source_words = raw_words_by_source.get(sid, [])
-        span = spans[0]
-        lo, hi = span["from_s"], span["to_s"]
-        from_ms, to_ms = round(lo * 1000), round(hi * 1000)
-        covered = [
-            w for w in source_words if lo <= float(w["start_s"]) <= hi
-        ]
-        observed_norm = [normalize_anchor_word(w["text"]) for w in covered]
-        observed_raw = [w["text"] for w in covered]
-        expected_raw = span.get("expected_words")
-        expected_norm = (
-            [normalize_anchor_word(w) for w in expected_raw]
-            if expected_raw is not None
-            else None
+        edit_explicitly_new = eid in added_ids
+        edit_all_uninitialized = all(
+            sp.get("expected_words") is None
+            and sp.get("transcript_sha256") is None
+            for sp in spans
         )
-
-        if is_new:
-            if not covered:
+        if not spans:
+            if edit_explicitly_new or edit_all_uninitialized:
                 raise CaptionAnchorError(
                     "caption_anchor_not_found",
-                    f"No transcript words found in {sid!r} between "
-                    f"{from_ms} ms and {to_ms} ms.",
-                    details={
-                        "edit_id": eid,
-                        "source_id": sid,
-                        "span_ms": [from_ms, to_ms],
-                        "nearest_words": _nearest_words_around(
-                            source_words, (lo + hi) / 2
-                        ),
-                    },
+                    "Suppress edit contains no target spans.",
+                    details={"edit_id": eid},
                 )
-            if expected_norm is not None and expected_norm != observed_norm:
-                raise CaptionAnchorError(
-                    "caption_anchor_mismatch",
-                    f"Expected {expected_raw!r} in {sid!r} at "
-                    f"{from_ms}..{to_ms} ms, found {observed_raw!r}.",
-                    details={
-                        "edit_id": eid,
-                        "source_id": sid,
-                        "span_ms": [from_ms, to_ms],
-                        "expected_words": expected_raw,
-                        "observed_words": observed_raw,
-                    },
-                )
-            if "spans" in updated and updated["spans"]:
-                updated["spans"][0]["expected_words"] = observed_norm
-            updated["expected_words"] = observed_norm
-            if current_sha is not None:
-                updated["transcript_sha256"] = current_sha
             resolved_edits.append(updated)
-            confirmed_suppressions.append(updated)
             continue
 
-        # Retained edit on a bound source: check target statelessly across
-        # direct swaps (v1 -> v2) and unbind/rebind (v1 -> null -> v2).
-        sha_changed = (
-            current_sha is not None
-            and updated.get("transcript_sha256") != current_sha
-        ) or updated.get("transcript_sha256") is None
-        if expected_norm is not None and observed_norm == expected_norm:
-            if current_sha is not None:
-                updated["transcript_sha256"] = current_sha
-            resolved_edits.append(updated)
-            confirmed_suppressions.append(updated)
-        elif eid in rebind_ids:
-            if not covered:
-                raise CaptionAnchorError(
-                    "caption_anchor_not_found",
-                    f"Cannot confirm_rebind {eid!r}: 0 words at "
-                    f"{from_ms}..{to_ms} ms in {sid!r}.",
-                    details={
+        kept_raw_spans: list[dict] = []
+        confirmed_raw_spans: list[dict] = []
+        single_dropped = False
+
+        for span_idx, span in enumerate(spans):
+            sid = span["source"]
+            raw_span = (
+                copy.deepcopy(updated["spans"][span_idx])
+                if has_spans_list
+                else None
+            )
+            expected_raw = span.get("expected_words")
+            span_prev_sha = span.get("transcript_sha256")
+            span_is_new = edit_explicitly_new or (
+                expected_raw is None and span_prev_sha is None
+            )
+
+            if sid not in active_bound:
+                if edit_explicitly_new or edit_all_uninitialized:
+                    raise CaptionAnchorError(
+                        "caption_source_unbound",
+                        f"Cannot add caption edit on unbound source {sid!r}.",
+                        details={"source_id": sid, "edit_id": eid},
+                    )
+                if raw_span is not None:
+                    kept_raw_spans.append(raw_span)
+                continue
+
+            current_sha = sha_map.get(sid)
+            source_words = raw_words_by_source.get(sid, [])
+            lo, hi = span["from_s"], span["to_s"]
+            from_ms, to_ms = round(lo * 1000), round(hi * 1000)
+            covered = [
+                w for w in source_words if lo <= float(w["start_s"]) <= hi
+            ]
+            observed_norm = [normalize_anchor_word(w["text"]) for w in covered]
+            observed_raw = [w["text"] for w in covered]
+            expected_norm = (
+                [normalize_anchor_word(w) for w in expected_raw]
+                if expected_raw is not None
+                else None
+            )
+
+            def _bind_span(words_norm: list[str], sha_val: str | None) -> None:
+                if raw_span is not None:
+                    raw_span["expected_words"] = words_norm
+                    if sha_val is not None:
+                        raw_span["transcript_sha256"] = sha_val
+                    kept_raw_spans.append(raw_span)
+                    confirmed_raw_spans.append(raw_span)
+                else:
+                    updated["expected_words"] = words_norm
+                    if sha_val is not None:
+                        updated["transcript_sha256"] = sha_val
+                    confirmed_raw_spans.append(
+                        {
+                            "source": sid,
+                            "from_s": lo,
+                            "to_s": hi,
+                            "expected_words": words_norm,
+                            **(
+                                {"transcript_sha256": sha_val}
+                                if sha_val is not None
+                                else {}
+                            ),
+                        }
+                    )
+
+            if span_is_new:
+                if not covered:
+                    raise CaptionAnchorError(
+                        "caption_anchor_not_found",
+                        f"No transcript words found in {sid!r} between "
+                        f"{from_ms} ms and {to_ms} ms.",
+                        details={
+                            "edit_id": eid,
+                            "source_id": sid,
+                            "span_ms": [from_ms, to_ms],
+                            "nearest_words": _nearest_words_around(
+                                source_words, (lo + hi) / 2
+                            ),
+                        },
+                    )
+                if expected_norm is not None and expected_norm != observed_norm:
+                    raise CaptionAnchorError(
+                        "caption_anchor_mismatch",
+                        f"Expected {expected_raw!r} in {sid!r} at "
+                        f"{from_ms}..{to_ms} ms, found {observed_raw!r}.",
+                        details={
+                            "edit_id": eid,
+                            "source_id": sid,
+                            "span_ms": [from_ms, to_ms],
+                            "expected_words": expected_raw,
+                            "observed_words": observed_raw,
+                        },
+                    )
+                _bind_span(observed_norm, current_sha)
+                continue
+
+            # Retained span on a bound source: check target statelessly across
+            # direct swaps (v1 -> v2) and unbind/rebind (v1 -> null -> v2).
+            sha_changed = (
+                current_sha is not None and span_prev_sha != current_sha
+            ) or span_prev_sha is None
+            if expected_norm is not None and observed_norm == expected_norm:
+                _bind_span(expected_norm, current_sha)
+            elif eid in rebind_ids:
+                if not covered:
+                    raise CaptionAnchorError(
+                        "caption_anchor_not_found",
+                        f"Cannot confirm_rebind {eid!r}: 0 words at "
+                        f"{from_ms}..{to_ms} ms in {sid!r}.",
+                        details={
+                            "edit_id": eid,
+                            "source_id": sid,
+                            "span_ms": [from_ms, to_ms],
+                        },
+                    )
+                _bind_span(observed_norm, current_sha)
+            elif sha_changed or (covered and expected_norm != observed_norm):
+                conflicts.append(
+                    {
                         "edit_id": eid,
+                        "op": "suppress",
                         "source_id": sid,
                         "span_ms": [from_ms, to_ms],
-                    },
+                        "expected_words": expected_raw or [],
+                        "observed_words": observed_raw,
+                        "candidate_remaps": _candidate_remaps(
+                            source_words, expected_norm or [], (lo + hi) / 2
+                        ),
+                    }
                 )
-            if "spans" in updated and updated["spans"]:
-                updated["spans"][0]["expected_words"] = observed_norm
-            updated["expected_words"] = observed_norm
-            if current_sha is not None:
-                updated["transcript_sha256"] = current_sha
-            resolved_edits.append(updated)
-            confirmed_suppressions.append(updated)
-        elif sha_changed or (covered and expected_norm != observed_norm):
-            conflicts.append(
-                {
-                    "edit_id": eid,
-                    "op": "suppress",
-                    "source_id": sid,
-                    "span_ms": [from_ms, to_ms],
-                    "expected_words": expected_raw or [],
-                    "observed_words": observed_raw,
-                    "candidate_remaps": _candidate_remaps(
-                        source_words, expected_norm or [], (lo + hi) / 2
-                    ),
-                }
+                if anchor_conflict_resolution == "drop_conflicting":
+                    if not has_spans_list:
+                        single_dropped = True
+                elif raw_span is not None:
+                    kept_raw_spans.append(raw_span)
+            elif raw_span is not None:
+                kept_raw_spans.append(raw_span)
+
+        if confirmed_raw_spans:
+            confirmed_suppressions.append(
+                {"id": eid, "op": "suppress", "spans": confirmed_raw_spans}
             )
-            if anchor_conflict_resolution != "drop_conflicting":
-                resolved_edits.append(updated)
+
+        if has_spans_list:
+            if not kept_raw_spans:
+                fully_dropped_suppress_ids.add(eid)
+                continue
+            updated["spans"] = kept_raw_spans
+            agg_expected = [
+                w
+                for sp in kept_raw_spans
+                for w in (sp.get("expected_words") or [])
+            ]
+            if agg_expected:
+                updated["expected_words"] = agg_expected
+            span_sources = {
+                sp.get("source") if "source" in sp else sp.get("source_id")
+                for sp in kept_raw_spans
+            }
+            if len(span_sources) == 1:
+                only_sha = kept_raw_spans[0].get("transcript_sha256")
+                if only_sha is not None:
+                    updated["transcript_sha256"] = only_sha
+            else:
+                updated.pop("transcript_sha256", None)
+            resolved_edits.append(updated)
         else:
+            if single_dropped:
+                fully_dropped_suppress_ids.add(eid)
+                continue
             resolved_edits.append(updated)
 
     # Pass 2: validate break/join edits against post-rule source tokens,
@@ -1569,12 +1762,7 @@ def validate_caption_edit_targets(
     suppressed_by_id = {
         e.get("id"): e for e in resolved_edits if e.get("op") == "suppress"
     }
-    dropped_suppress_ids = {
-        c["edit_id"]
-        for c in conflicts
-        if c["op"] == "suppress"
-        and anchor_conflict_resolution == "drop_conflicting"
-    }
+    dropped_suppress_ids = fully_dropped_suppress_ids
 
     final_edits: list[dict] = []
     for edit in edits:

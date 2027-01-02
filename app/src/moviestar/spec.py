@@ -1334,6 +1334,19 @@ def _validate_overlay(
                 _require_field(token, field, token_where)
             parse_timecode_string(token["from"], f"{token_where}.from")
             parse_timecode_string(token["to"], f"{token_where}.to")
+            if (
+                "source_token_froms" in token
+                and token["source_token_froms"] is not None
+            ):
+                raw_froms = token["source_token_froms"]
+                if not isinstance(raw_froms, list) or not raw_froms:
+                    raise SpecValidationError(
+                        f"{token_where}.source_token_froms: must be a non-empty array"
+                    )
+                for k, anchor_tc in enumerate(raw_froms):
+                    parse_timecode_string(
+                        anchor_tc, f"{token_where}.source_token_froms[{k}]"
+                    )
 
 
 def overlay_id_prefix(kind: str) -> str:

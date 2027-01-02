@@ -712,3 +712,365 @@ class TestFontsCueLimitsAndOverflowDiagnostics:
         truncated = truncate_utf8_bytes("字" * 40, 80)
         assert len(truncated.encode("utf-8")) <= 80
         assert truncated.endswith("...")
+
+
+class TestPR473ReviewRegressions:
+    """Regressions for the four review findings on PR #473."""
+
+    def test_suppressing_n_to_m_or_n_to_1_correction_leaves_only_neighbors(
+        self, test_video, tmp_path, monkeypatch
+    ):
+        runner = CliRunner()
+        monkeypatch.chdir(tmp_path)
+        _invoke(
+            runner,
+            "load",
+            test_video,
+            "--as",
+            "src_0",
+            "--no-frames",
+            "--no-transcribe",
+        )
+        words = [
+            make_word("Deploying", 0.05, 0.25),
+            make_word("pop", 0.30, 0.50),
+            make_word("up", 0.50, 0.70),
+            make_word("wall", 0.70, 0.90),
+            make_word("to", 0.90, 1.10),
+            make_word("grids", 1.10, 1.30),
+            make_word("today.", 1.35, 1.75),
+        ]
+        segments = [
+            make_segment("Deploying pop up wall to grids today.", 0.05, 1.75)
+        ]
+        inject_synthetic_transcript(tmp_path, words, segments)
+        _invoke(
+            runner,
+            "scenes",
+            "set",
+            "--canvas",
+            "short",
+            "--scene",
+            "intro=single",
+            "--slot",
+            "intro:main=src_0",
+            "--from",
+            "0",
+            "--to",
+            "1.9",
+            "--audio-from",
+            "intro=src_0",
+        )
+        _invoke(
+            runner,
+            "captions",
+            "rules",
+            "add",
+            "--replace",
+            "pop up wall to grids=pop-up VoltaGrids",
+        )
+        _invoke(runner, "captions", "generate")
+        stored_spec = json.loads(
+            (tmp_path / "moviestar" / "spec.json").read_text()
+        )
+        volta_tokens = [
+            tok
+            for ov in stored_spec["overlays"]
+            for tok in ov["tokens"]
+            if tok["text"] in {"pop-up", "VoltaGrids"}
+        ]
+        assert len(volta_tokens) == 2
+        for tok in volta_tokens:
+            assert len(tok["source_token_froms"]) == 5
+
+        suppressed = _invoke(
+            runner, "captions", "suppress", "--from", "0.3", "--to", "1.3"
+        )
+        assert suppressed["suppressed_words"] == ["pop-up", "VoltaGrids"]
+        dumped = _invoke(runner, "captions", "dump")
+        # Suppressing the 1.0s phrase leaves a 1.1s silence gap (> CUE_GAP_SECONDS),
+        # so only the two neighboring words remain as two clean cues.
+        assert [cue["text"] for cue in dumped["cues"]] == [
+            "Deploying",
+            "today.",
+        ]
+
+        # Also verify N -> 1 (replace 2 -> 1) removes all contributing raw words.
+        _invoke(
+            runner,
+            "captions",
+            "suppress",
+            "--remove",
+            suppressed["edit"]["id"],
+        )
+        _invoke(runner, "captions", "rules", "remove", "caption_rule_0001")
+        _invoke(
+            runner,
+            "captions",
+            "rules",
+            "add",
+            "--replace",
+            "wall to=Volta",
+        )
+        _invoke(runner, "captions", "generate")
+        sup_n1 = _invoke(
+            runner, "captions", "suppress", "--from", "0.70", "--to", "1.10"
+        )
+        assert sup_n1["suppressed_words"] == ["Volta"]
+        dumped_n1 = _invoke(runner, "captions", "dump")
+        assert [cue["text"] for cue in dumped_n1["cues"]] == [
+            "Deploying pop up grids today."
+        ]
+
+    def test_multispan_suppress_verifies_every_span_including_when_first_source_is_unbound(
+        self,
+    ):
+        words_a_v1 = [
+            {"text": "hello", "start_s": 0.50, "end_s": 0.80},
+            {"text": "um", "start_s": 1.00, "end_s": 1.20},
+        ]
+        words_b_v1 = [
+            {"text": "uh", "start_s": 2.00, "end_s": 2.20},
+            {"text": "world", "start_s": 2.30, "end_s": 2.60},
+        ]
+        words_b_v2 = [
+            {"text": "not", "start_s": 2.00, "end_s": 2.20},
+            {"text": "world", "start_s": 2.30, "end_s": 2.60},
+        ]
+        authored, conflicts = validate_caption_edit_targets(
+            [
+                {
+                    "id": "edit_multi",
+                    "op": "suppress",
+                    "spans": [
+                        {"source": "A", "from_s": 1.00, "to_s": 1.20},
+                        {"source": "B", "from_s": 2.00, "to_s": 2.20},
+                    ],
+                }
+            ],
+            raw_words_by_source={"A": words_a_v1, "B": words_b_v1},
+            bound_sources={"A", "B"},
+            transcript_sha256_by_source={"A": "sha_a1", "B": "sha_b1"},
+        )
+        assert conflicts == []
+        assert authored[0]["spans"][0]["expected_words"] == ["um"]
+        assert authored[0]["spans"][0]["transcript_sha256"] == "sha_a1"
+        assert authored[0]["spans"][1]["expected_words"] == ["uh"]
+        assert authored[0]["spans"][1]["transcript_sha256"] == "sha_b1"
+
+        # Passive derivation never silently removes "not" on B after B changes.
+        passive = apply_suppressions(
+            {"A": words_a_v1, "B": words_b_v2}, authored
+        )
+        assert [w["text"] for w in passive["A"]] == ["hello"]
+        assert [w["text"] for w in passive["B"]] == ["not", "world"]
+
+        # Swapping only B's transcript fails default validation on B's span.
+        with pytest.raises(CaptionAnchorError) as swap_b_err:
+            validate_caption_edit_targets(
+                authored,
+                raw_words_by_source={"A": words_a_v1, "B": words_b_v2},
+                bound_sources={"A", "B"},
+                transcript_sha256_by_source={"A": "sha_a1", "B": "sha_b2"},
+            )
+        assert swap_b_err.value.reason == "transcript_swap_anchor_conflict"
+        assert swap_b_err.value.details["conflicts"][0]["source_id"] == "B"
+        assert swap_b_err.value.details["conflicts"][0]["expected_words"] == ["uh"]
+        assert swap_b_err.value.details["conflicts"][0]["observed_words"] == ["not"]
+
+        # Unbinding A while swapping B still checks B's span and rejects!
+        with pytest.raises(CaptionAnchorError) as unbound_first_err:
+            validate_caption_edit_targets(
+                authored,
+                raw_words_by_source={"B": words_b_v2},
+                bound_sources={"B"},
+                transcript_sha256_by_source={"B": "sha_b2"},
+            )
+        assert unbound_first_err.value.reason == "transcript_swap_anchor_conflict"
+        assert unbound_first_err.value.details["conflicts"][0]["source_id"] == "B"
+
+    def test_cli_captions_join_rejects_speaker_and_same_source_scene_boundaries_without_mutating_spec(
+        self, test_video, tmp_path, monkeypatch
+    ):
+        runner = CliRunner()
+        monkeypatch.chdir(tmp_path)
+        _invoke(
+            runner,
+            "load",
+            test_video,
+            "--as",
+            "src_0",
+            "--no-frames",
+            "--no-transcribe",
+        )
+        words = [
+            {**make_word("one", 0.10, 0.40), "speaker": "SPEAKER_A"},
+            {**make_word("two", 0.45, 0.80), "speaker": "SPEAKER_A"},
+            {**make_word("three", 0.95, 1.30), "speaker": "SPEAKER_B"},
+            {**make_word("four", 1.35, 1.70), "speaker": "SPEAKER_B"},
+        ]
+        segments = [make_segment("one two three four", 0.10, 1.70)]
+        inject_synthetic_transcript(tmp_path, words, segments)
+
+        # 1) Cross-speaker boundary on a single scene.
+        _invoke(
+            runner,
+            "scenes",
+            "set",
+            "--canvas",
+            "short",
+            "--scene",
+            "talk=single",
+            "--slot",
+            "talk:main=src_0",
+            "--from",
+            "0",
+            "--to",
+            "1.9",
+            "--audio-from",
+            "talk=src_0",
+        )
+        _invoke(runner, "captions", "generate")
+        spec_path = tmp_path / "moviestar" / "spec.json"
+        spec_before_speaker = spec_path.read_bytes()
+
+        res_speaker = runner.invoke(
+            cli, ["captions", "join", "--after-word", "two"]
+        )
+        assert res_speaker.exit_code == 1, res_speaker.stdout
+        err_speaker = json.loads(res_speaker.stdout)
+        assert "speaker boundary" in err_speaker["error"]
+        assert spec_path.read_bytes() == spec_before_speaker
+
+        # 2) Same-source scene boundary (same speaker across scene_a -> scene_b).
+        same_spk_words = [
+            make_word("one", 0.10, 0.40),
+            make_word("two", 0.45, 0.80),
+            make_word("three", 1.05, 1.35),
+            make_word("four", 1.40, 1.75),
+        ]
+        inject_synthetic_transcript(tmp_path, same_spk_words, segments)
+        _invoke(
+            runner,
+            "scenes",
+            "set",
+            "--canvas",
+            "short",
+            "--scene",
+            "scene_a=single",
+            "--slot",
+            "scene_a:main=src_0",
+            "--from",
+            "0",
+            "--to",
+            "0.9",
+            "--audio-from",
+            "scene_a=src_0",
+            "--scene",
+            "scene_b=single",
+            "--slot",
+            "scene_b:main=src_0",
+            "--from",
+            "0.9",
+            "--to",
+            "1.9",
+            "--audio-from",
+            "scene_b=src_0",
+        )
+        _invoke(runner, "captions", "generate")
+        spec_before_scene = spec_path.read_bytes()
+
+        res_scene = runner.invoke(
+            cli, ["captions", "join", "--after-word", "two"]
+        )
+        assert res_scene.exit_code == 1, res_scene.stdout
+        err_scene = json.loads(res_scene.stdout)
+        assert "scene boundary" in err_scene["error"]
+        assert spec_path.read_bytes() == spec_before_scene
+
+    def test_rules_do_not_match_or_interpolate_across_scene_cuts_or_reordered_windows(
+        self,
+    ):
+        from moviestar.captions import map_words_through_windows
+
+        raw_words = {
+            "s1": [
+                {"text": "wall", "start_s": 1.00, "end_s": 1.20},
+                {"text": "pop", "start_s": 10.00, "end_s": 10.20},
+                {"text": "up", "start_s": 10.20, "end_s": 10.40},
+            ]
+        }
+        # Reordered same-source cut: scene A plays 10.0-10.5s, scene B plays 1.0-1.5s.
+        reordered_windows = [
+            {
+                "source": "s1",
+                "source_from": 10.0,
+                "source_to": 10.5,
+                "result_from": 0.0,
+                "scene": "scene_a",
+            },
+            {
+                "source": "s1",
+                "source_from": 1.0,
+                "source_to": 1.5,
+                "result_from": 0.5,
+                "scene": "scene_b",
+            },
+        ]
+        mapped, _unmapped = map_words_through_windows(
+            raw_words, reordered_windows
+        )
+        rule = {
+            "id": "rule_cross_cut",
+            "type": "replace",
+            "match": ["pop", "up", "wall"],
+            "replacement": "pop-up wall",
+        }
+        transformed, report = apply_caption_rules(mapped, [rule])
+        assert report["applications_count"] == 0
+        assert [w["text"] for w in transformed] == ["pop", "up", "wall"]
+        assert [w["source_start_s"] for w in transformed] == [10.0, 10.2, 1.0]
+        assert [w["scene"] for w in transformed] == [
+            "scene_a",
+            "scene_a",
+            "scene_b",
+        ]
+        cues = group_words_into_cues(transformed)
+        assert [(c["scene"], c["text"]) for c in cues] == [
+            ("scene_a", "pop up"),
+            ("scene_b", "wall"),
+        ]
+
+        # Forward interior cut without named scenes (edited single-source timeline
+        # cutting out [1.5, 10.0)) must also reject cross-cut rule interpolation.
+        interior_cut_windows = [
+            {
+                "source": "s1",
+                "source_from": 0.8,
+                "source_to": 1.5,
+                "result_from": 0.0,
+            },
+            {
+                "source": "s1",
+                "source_from": 10.0,
+                "source_to": 10.6,
+                "result_from": 0.7,
+            },
+        ]
+        mapped_cut, _ = map_words_through_windows(
+            {
+                "s1": [
+                    {"text": "pop", "start_s": 1.00, "end_s": 1.20},
+                    {"text": "up", "start_s": 1.20, "end_s": 1.45},
+                    {"text": "wall", "start_s": 10.05, "end_s": 10.30},
+                ]
+            },
+            interior_cut_windows,
+        )
+        transformed_cut, report_cut = apply_caption_rules(mapped_cut, [rule])
+        assert report_cut["applications_count"] == 0
+        assert [w["source_start_s"] for w in transformed_cut] == [
+            1.0,
+            1.2,
+            10.05,
+        ]

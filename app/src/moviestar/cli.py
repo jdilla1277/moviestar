@@ -23394,7 +23394,13 @@ def _next_caption_edit_id(recipe: dict) -> str:
 
 
 def _persist_caption_edits(
-    project: dict, spec: dict, recipe: dict, edits: list[dict], command: str
+    project: dict,
+    spec: dict,
+    recipe: dict,
+    edits: list[dict],
+    command: str,
+    *,
+    strict_join_ids: set[str] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Persist a recipe's new edit list and re-derive its cues.
 
@@ -23409,7 +23415,13 @@ def _persist_caption_edits(
         ),
         "cache_fingerprint": None,
     }
-    records, _meta = _derive_caption_records(project, spec, updated, command)
+    records, _meta = _derive_caption_records(
+        project,
+        spec,
+        updated,
+        command,
+        strict_join_ids=strict_join_ids,
+    )
     updated["cache_fingerprint"] = _caption_cache_fingerprint(
         project, spec, updated
     )
@@ -23501,6 +23513,19 @@ def _caption_token_anchor(
         "word": token["text"],
         "expected_word": normalize_anchor_word(token["text"]),
     }
+
+
+def _caption_token_source_anchors(
+    token: dict, cue: dict, command: str
+) -> list[float]:
+    """Return all contributing raw transcript word source-clock ``start_s``
+    anchors for ``token`` so suppressing a merged, split, or N-to-M replaced
+    phrase drops every underlying source word."""
+    raw_froms = token.get("source_token_froms")
+    if isinstance(raw_froms, list) and raw_froms:
+        return [round(parse_timecode(tc), 3) for tc in raw_froms]
+    anchor = _caption_token_anchor(token, cue, command, source_token=True)
+    return [anchor["source_time_s"]]
 
 
 def _duplicate_caption_edit(
@@ -23862,7 +23887,12 @@ def captions_join(
     }
     boundary_s = parse_timecode(left["to"])
     _new_spec, records = _persist_caption_edits(
-        project, spec, recipe, [*recipe.get("edits", []), edit], command
+        project,
+        spec,
+        recipe,
+        [*recipe.get("edits", []), edit],
+        command,
+        strict_join_ids={edit["id"]},
     )
     merged = next(
         (
@@ -23966,7 +23996,8 @@ def captions_suppress(
             "Pass a result-time range, e.g. --from 0:01.2 --to 0:02.0. "
             "Run 'moviestar captions dump' to see cue ranges.",
         )
-    covered: dict[str, list[tuple[float, str]]] = {}
+    covered: dict[str, list[float]] = {}
+    words: list[str] = []
     covered_split_token = False
     for cue in cues:
         for token in cue.get("tokens", []):
@@ -23977,15 +24008,13 @@ def captions_suppress(
                 continue
             if source_id is not None and token_source != source_id:
                 continue
-            anchor = _caption_token_anchor(
-                token, cue, command, source_token=True
-            )
+            raw_anchors = _caption_token_source_anchors(token, cue, command)
             covered_split_token = covered_split_token or (
                 token.get("source_token_from") is not None
+                or token.get("source_token_froms") is not None
             )
-            covered.setdefault(token_source, []).append(
-                (anchor["source_time_s"], token["text"])
-            )
+            covered.setdefault(token_source, []).extend(raw_anchors)
+            words.append(token["text"])
     if not covered:
         existing_suppressions = [
             edit
@@ -24021,10 +24050,10 @@ def captions_suppress(
 
     spans = []
     all_expected_words: list[str] = []
-    primary_sha: str | None = None
-    for source, hits in sorted(covered.items()):
-        lo_s = round(min(t for t, _w in hits) - 0.005, 3)
-        hi_s = round(max(t for t, _w in hits) + 0.005, 3)
+    span_shas: list[str] = []
+    for source, anchor_times in sorted(covered.items()):
+        lo_s = round(min(anchor_times) - 0.005, 3)
+        hi_s = round(max(anchor_times) + 0.005, 3)
         raw_items = _transcript_items_for_source(project, source, command)
         raw_expected = [
             normalize_anchor_word(w["text"])
@@ -24032,24 +24061,33 @@ def captions_suppress(
             if lo_s <= float(w["start_s"]) <= hi_s
         ]
         all_expected_words.extend(raw_expected)
-        if primary_sha is None:
-            primary_sha = _source_transcript_sha256(project, source)
+        source_sha = _source_transcript_sha256(project, source)
+        if source_sha is not None:
+            span_shas.append(source_sha)
         spans.append(
             {
                 "source": source,
                 "from_s": lo_s,
                 "to_s": hi_s,
                 **({"expected_words": raw_expected} if raw_expected else {}),
+                **(
+                    {"transcript_sha256": source_sha}
+                    if source_sha is not None
+                    else {}
+                ),
             }
         )
-    words = [w for _source, hits in sorted(covered.items()) for _t, w in hits]
     edit = {
         "id": _next_caption_edit_id(recipe),
         "op": "suppress",
         "spans": spans,
         "words": words,
         **({"expected_words": all_expected_words} if all_expected_words else {}),
-        **({"transcript_sha256": primary_sha} if primary_sha is not None else {}),
+        **(
+            {"transcript_sha256": span_shas[0]}
+            if len(spans) == 1 and span_shas
+            else {}
+        ),
     }
     _new_spec, records = _persist_caption_edits(
         project, spec, recipe, [*recipe.get("edits", []), edit], command
@@ -25232,6 +25270,16 @@ def _caption_records_from_cues(
                         else {}
                     ),
                     **(
+                        {
+                            "source_token_froms": [
+                                format_timecode(ts)["text"]
+                                for ts in token["source_token_starts_s"]
+                            ]
+                        }
+                        if token.get("source_token_starts_s")
+                        else {}
+                    ),
+                    **(
                         {"timing_verified": bool(token["timing_verified"])}
                         if "timing_verified" in token
                         else {}
@@ -25270,6 +25318,7 @@ def _caption_records_from_cues(
 def _derive_caption_records(
     project: dict, spec: dict, recipe: dict, command: str,
     *, allow_empty: bool = False, project_dir: Path | None = None,
+    strict_join_ids: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
     """Derive one track's cue records from its recipe against the
     current compiled timeline.
@@ -25373,6 +25422,9 @@ def _derive_caption_records(
             return False
         return True
 
+    tagged_windows = [
+        {**w, "window_id": win_idx} for win_idx, w in enumerate(windows)
+    ]
     recipe_edits = recipe.get("edits") or []
     word_sources = {sid for sid in needed_sources if transcripts[sid]["words"]}
     mapped_words, unmapped = map_words_through_windows(
@@ -25380,7 +25432,7 @@ def _derive_caption_records(
             {sid: transcripts[sid]["words"] for sid in word_sources},
             recipe_edits,
         ),
-        [w for w in windows if w["source"] in word_sources],
+        [w for w in tagged_windows if w["source"] in word_sources],
     )
     mapped_words, caption_rules_report = apply_caption_rules(
         [word for word in mapped_words if in_range(word)], caption_rule_values
@@ -25426,12 +25478,55 @@ def _derive_caption_records(
     )
     cues.sort(key=lambda cue: (cue["from_s"], cue["to_s"]))
     cues = rebalance_orphan_cues(cues)
-    from moviestar.captions import apply_break_edits_with_report
+    from moviestar.captions import (
+        CaptionJoinLimitError,
+        apply_break_edits_with_report,
+        apply_join_edits_with_report,
+    )
 
     cues, _break_report, break_warnings = apply_break_edits_with_report(
         cues, recipe_edits
     )
-    cues = apply_join_edits(cues, recipe_edits)
+    try:
+        cues, join_report = apply_join_edits_with_report(
+            cues,
+            recipe_edits,
+            strict_edit_ids=strict_join_ids,
+        )
+    except CaptionJoinLimitError as exc:
+        boundary = exc.details.get("boundary")
+        if boundary is not None:
+            _error_exit_with_hint(
+                command,
+                f"Joining these cues would cross a {boundary} boundary.",
+                "Keep separate caption cues per source, scene, and speaker.",
+            )
+        merged_chars = exc.details.get("merged_chars")
+        merged_span_s = round(
+            float(exc.details.get("merged_duration_ms", 0)) / 1000.0, 2
+        )
+        _error_exit_with_hint(
+            command,
+            f"Joining these cues would exceed cue limits "
+            f"({merged_chars} chars, {merged_span_s}s; limits "
+            "are 42 chars / 3.5s).",
+            "Cue limits keep captions readable at the viewer's clock. "
+            "Break a neighboring cue first, or leave the boundary.",
+        )
+    if strict_join_ids:
+        unapplied = [
+            item
+            for item in join_report
+            if item.get("id") in strict_join_ids
+            and item.get("status") != "applied"
+        ]
+        if unapplied:
+            _error_exit_with_hint(
+                command,
+                "Could not join those cues on the current derived timeline.",
+                "Run 'moviestar captions generate' or 'moviestar captions dump' "
+                "to refresh and inspect current cue boundaries, then retry.",
+            )
     warnings.extend(break_warnings)
     cues.sort(key=lambda cue: (cue["from_s"], cue["to_s"]))
     if not cues and not allow_empty:

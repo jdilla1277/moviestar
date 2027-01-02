@@ -734,6 +734,13 @@
               "text": { "type": "string" },
               "from": { "$ref": "#/$defs/timecode" },
               "to": { "$ref": "#/$defs/timecode" },
+              "source": { "type": "string" },
+              "source_from": { "$ref": "#/$defs/timecode" },
+              "source_token_from": { "$ref": "#/$defs/timecode" },
+              "source_token_froms": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/timecode" }
+              },
               "timing_verified": { "type": "boolean" },
               "timing_source": { "type": "string" }
             }
