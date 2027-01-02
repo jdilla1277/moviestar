@@ -272,12 +272,26 @@ def test_dry_run_static_eligibility_and_fallback_rules(video_project, tmp_path):
         assert argv[argv.index('-bf') + 1] == '0'
     assert not (tmp_path / 'moviestar' / 'scene-renders').exists()
 
-    # 2. export --review (review=True, render_size=None) MUST fall back to REVIEW_VIDEO_FILTER + CRF 23.
+    # 2. export --review on structured spatial scenes uses M4 direct raster + stream-copy CRF 23.
     dry_review = _invoke(['export', '--review', '--out', 'review.mp4', '--dry-run', '--video-encoder', 'x264'])
-    ff_rev = dry_review['ffmpeg_command']
+    assert dry_review['render_profile']['resize_stage'] == 'direct_raster'
+    assert dry_review['ffmpeg_command'][dry_review['ffmpeg_command'].index('-c:v') + 1] == 'copy'
+    for scene_cmd in dry_review['scene_render_commands']:
+        argv = scene_cmd['command']
+        assert argv[argv.index('-crf') + 1] == '23'
+        assert argv[argv.index('-bf') + 1] == '0'
+
+    # 2b. Mixed spatial + preset with export --review falls back to REVIEW_VIDEO_FILTER + CRF 23.
+    mixed_rev_spec = deepcopy(spec)
+    del mixed_rev_spec['spatial']['scenes']['second']
+    save_spec(mixed_rev_spec, cwd=tmp_path)
+    dry_mixed_review = _invoke(['export', '--review', '--out', 'mixed-review.mp4', '--dry-run', '--video-encoder', 'x264'])
+    assert dry_mixed_review['render_profile']['resize_stage'] == 'after_composition_and_text'
+    ff_rev = dry_mixed_review['ffmpeg_command']
     assert REVIEW_VIDEO_FILTER in ' '.join(ff_rev)
     assert ff_rev[ff_rev.index('-c:v') + 1] == 'libx264'
     assert ff_rev[ff_rev.index('-crf') + 1] == '23'
+    save_spec(spec, cwd=tmp_path)
 
     # 3. Internal transition MUST fall back to filtergraph re-encode.
     trans_spec = deepcopy(spec)

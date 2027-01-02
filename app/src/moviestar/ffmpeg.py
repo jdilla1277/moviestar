@@ -4069,8 +4069,12 @@ def build_render_layout_video_command(
 
     # Overlays burn in at canvas resolution, before any preview
     # downscale, so preview and full renders show identical text.
+    # Direct-raster spatial previews already arrive at even (width, 480) frames.
+    needs_preview_scale = preview and not (
+        external_frames and canvas[1] == 480 and canvas[0] >= 2 and canvas[0] % 2 == 0
+    )
     composed_label = "vlaid" if overlay_plans else (
-        "vraw" if preview else "outv"
+        "vraw" if needs_preview_scale else "outv"
     )
     if not external_frames:
         filter_parts = _layout_filter_parts(
@@ -4087,7 +4091,7 @@ def build_render_layout_video_command(
                 canvas,
                 duration,
                 input_label=composed_label,
-                output_label="vraw" if preview else "outv",
+                output_label="vraw" if needs_preview_scale else "outv",
                 highlight_ass=highlight_ass,
             )
         )
@@ -4097,7 +4101,7 @@ def build_render_layout_video_command(
         audio_speed=audio_speed,
     )
     filter_parts.extend(audio_parts)
-    if preview:
+    if needs_preview_scale:
         filter_parts.append("[vraw]scale=-2:480[outv]")
 
     cmd += ["-filter_complex", ";".join(filter_parts), "-map", "[outv]"]

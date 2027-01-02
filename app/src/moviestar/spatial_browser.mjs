@@ -24,6 +24,9 @@ const args = [
 if (process.getuid?.() === 0 || process.env.MOVIESTAR_CHROME_NO_SANDBOX === '1') {
   args.unshift('--no-sandbox');
 }
+if (process.env.MOVIESTAR_CHROME_DISABLE_DEV_SHM_USAGE === '1') {
+  args.unshift('--disable-dev-shm-usage');
+}
 // Only startup metadata is recorded: no scene requests, HTML, or CDP payloads.
 const diagnosticsArg = process.argv.find(arg => arg.startsWith('--startup-diagnostics='));
 const diagnosticsPath = diagnosticsArg ? diagnosticsArg.slice('--startup-diagnostics='.length) : '';

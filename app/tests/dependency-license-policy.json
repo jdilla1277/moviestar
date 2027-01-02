@@ -52,6 +52,12 @@
           "evidence": "https://github.com/numpy/numpy/blob/v2.2.6/tools/wheels/LICENSE_osx.txt",
           "bundled_evidence": "https://github.com/numpy/numpy/blob/v2.2.6/LICENSES_bundled.txt",
           "linux_evidence": "https://github.com/numpy/numpy/blob/v2.2.6/tools/wheels/LICENSE_linux.txt"
+        },
+        {
+          "version": "2.6.0",
+          "metadata_sha256": "c8069e01a48fa6380a9592b9a19ec8b3ae49bec294f1c6c84069c684b7e21fc9",
+          "license": "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0",
+          "evidence": "https://github.com/numpy/numpy/blob/v2.6.0/LICENSE.txt"
         }
       ]
     },
