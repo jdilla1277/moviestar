@@ -4,20 +4,30 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from moviestar.cli import cli
-from moviestar.render_profiles import REVIEW_VIDEO_FILTER
+from moviestar.render_profiles import REVIEW_VIDEO_FILTER, review_direct_raster_size
 from tests.test_spatial_video import video_project
 from tests.test_spatial_render import project
 
 
 @pytest.mark.parametrize('command,args', [('export', []), ('watch', ['--from', '0', '--to', '.4'])])
-def test_spatial_review_resizes_final_picture_not_authored_scene(video_project, command, args):
+def test_spatial_review_uses_direct_raster_without_mutating_authored_scene(video_project, command, args):
+    spec, _ = video_project
+    before = Path('moviestar/spec.json').read_bytes()
+    canvas = spec['composition_canvas']
+    expected_w, expected_h = review_direct_raster_size(canvas['width'], canvas['height'])
     result = CliRunner().invoke(cli, [command, *args, '--review', '--dry-run', '--out', 'review.mp4'])
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
     assert data['mode'] == 'spatial_composition'
     assert data['clock'] == 'result'
-    assert REVIEW_VIDEO_FILTER in ' '.join(data['ffmpeg_command'])
-    assert all(REVIEW_VIDEO_FILTER not in ' '.join(scene['command']) for scene in data['scene_render_commands'])
+    assert data['render_profile']['resize_stage'] == 'direct_raster'
+    assert REVIEW_VIDEO_FILTER not in ' '.join(data['ffmpeg_command'])
+    assert data['scene_render_commands']
+    for scene in data['scene_render_commands']:
+        argv = scene['command']
+        assert argv[argv.index('-video_size') + 1] == f'{expected_w}x{expected_h}'
+        assert REVIEW_VIDEO_FILTER not in ' '.join(argv)
+    assert Path('moviestar/spec.json').read_bytes() == before
 
 
 def test_spatial_review_default_output_does_not_reuse_full_export_name(video_project):
